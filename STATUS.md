@@ -1,20 +1,22 @@
 # STATUS — LAFhvst 운영 (24h 상주)
 
-갱신: 2026-11-03 21:0x KST · 담당: main 오케스트레이터
+갱신: 2026-11-03 21:50 KST · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
-- 현재: 서버 정상(pid 6640, `127.0.0.1:17363` GET `/api/settings`·`/api/dashboard/live` 200). 소스 217/폴더 83.
-- 다음: 재시작 백로그(130건 대기, 실제 동시 8) 소진 확인 → 트위터 쿠키 재로그인 안내 → 7h 점검 루프.
-- 검증: `pytest tests -q` 153 passed(브랜치 워크트리), main 재실행 152 passed + 1 flaky(단독 재실행 통과), `py_compile`/`node --check` OK, Friend 탭 브라우저 실측.
-- 블로커: Twitter `AuthRequired`(프로파일 1 쿠키 만료, 2026-10-12 이후) — 사용자 재로그인 필요. 서버 재시작은 수집 소진 후.
-- 최근커밋: `9b96c81` merge friends/peer-sync (+ `9f683f8`).
+- 현재: 서버 정상(pid 6640, `127.0.0.1:17363` GET `/api/settings`·`/api/dashboard/live` 200). 소스 217/폴더 83, 오류 131(대부분 Twitter 인증).
+- 다음: 재시작 백로그(130건 대기, 실제 동시 8) 소진 → 수집 0일 때 새 코드로 재시작 → 트위터 재로그인 안내.
+- 검증: `pytest tests -q` 153 passed, `py_compile`/`node --check` OK, Friend 탭·초대 생성 브라우저 실측, 대시보드 큐 상태 스모크 통과.
+- 블로커: Twitter `AuthRequired`(프로파일 1이 인증 실패로 자동 `잠금`, 쿠키 2026-10-12) — 사용자 재로그인 필요. 17363 재시작은 수집 소진 후.
+- 최근커밋: `eb50546` 큐/실행 분리 수정 · `cc7549a` 운영문서 · `9b96c81` friends merge.
 
 ## 즉시 조치 완료
 1. **Friends/Peer 작업 병합**: grand-dog 워크트리(base `427a31d`, +2,810줄, 미커밋) → `friends-wip.patch` 보존 후 main 기준 새 워크트리(`.paseo/worktrees/grand-dog-v2`)에 `git apply --3way` 재적용. 충돌 3파일(server.py 6블록, index.html, style.css) 해소.
 2. **인증/권한/전송 테스트 추가**: `tests/test_peer_api.py` (29건) — 토큰 403/401, 소유자/친구 역할, 5종 권한 게이트, 경로 탈출 차단, sha1/크기 검증, 초대→요청→수락 핸드셰이크, 실제 uvicorn HTTP 왕복(ping/manifest/download/upload).
 3. 전체 스위트 153 passed → `git merge --no-ff` (`9b96c81`). 셸 캐시 `v3→v4`, 자산 `?v=64→65`, `peer.js` 셸 캐시 등록.
 4. **문서/도구 커밋 결정**: `docs/HANDOFF.md`, `docs/RECOMMEND_PAGE_PLAN.md`, `tools/server_autostart.ps1` 는 운영에 유용 → 커밋(비밀값 없음 확인). `friends-wip.patch` 는 병합 성공으로 삭제(재생성: `git diff 427a31d..9f683f8`).
-5. `STATUS.md`(본 문서) 고정.
+5. **대시보드 큐 오표기 수정**(`eb50546`): `_running` 이 세마포어 대기까지 포함해 "동시 130/8" 로 보이던 문제. `_active`(세마포어 보유) 분리 → `scheduler.running`/`running_sources` 는 실제 실행 수, 큐는 `running|queued`, 홈 목록은 대기 행에 스피너 없이 `대기` 배지. 자산 `?v=66`, 셸 캐시 `v5`.
+6. **상주 워치독**: 작업 스케줄러에 `LAFhvst Server Watchdog`(5분 간격, `tools\server_autostart.ps1`) 등록. 포트가 이미 LISTENING 이면 즉시 종료(중복 기동 없음, 실행 확인). 2026-10-19 이후 서버가 조용히 죽어 2주간 백로그가 쌓인 재발 방지.
+7. `STATUS.md`(본 문서) 고정 + 7h 하트비트(`lafhvst-7h-ops`, KST 기준 `0 */7` — 21:00→00:00 간격만 3h).
 
 ## 베이스라인 (2026-11-03 20:29 기동 직후)
 | 항목 | 값 |
@@ -44,16 +46,18 @@
    - `curl /api/dashboard/live | queue 길이 0` 및 `tasklist` gallery-dl 0 확인.
    - `netstat -ano | findstr :17363` 로 pid 확인(LAFhvst python 인지 확인) → `taskkill /PID <pid> /F`.
    - `tools\server_autostart.ps1` 실행(로그 회전 + 백그라운드 기동) → `GET /api/settings` 200, `netstat` LISTENING 확인.
+   - 워치독이 5분 내 자동 기동하므로 수동 실행은 즉시 반영이 필요할 때만 한다(포트 선점 시 스크립트가 스스로 종료).
    - 재기동 후 `_running` 백로그가 다시 쌓이는지 확인(정상: 마지막 시도가 오래된 소스만).
 5. **롤백**: 문제 커밋이면 `git revert <hash>`(또는 `git reset --hard <직전 정상>` 후 재기동). DB 스키마는 `core/database.py` `_MIGRATIONS` 가 forward-only 이므로 DB 백업(`lafhvst.db` + `-wal`) 없이 되돌리지 않는다.
 6. **시간 규칙**: KST 15:00–19:00 신규 작업/장기 실행 금지, 14:30 체크포인트. 상주 서버는 계속 구동.
 
 ## 알려진 이슈 / 다음 작업
-- [ ] `scheduler.running` 이 대기 작업까지 포함해 130으로 표시(실제 프로세스 8). 대시보드 표기 개선 후보(`_running` vs semaphore 보유 집합 분리).
-- [ ] Twitter 쿠키 재로그인(프로필 1, `data/profiles/prof_twi_1/cookies.txt` 2026-10-12) — 사용자 작업.
-- [ ] 재시작 백로그 소진 후 Friends 기능 프로덕션 반영(현재 17363 은 병합 전 코드).
+- [x] `scheduler.running` 이 대기 작업까지 포함해 130으로 표시(실제 프로세스 8) — `_active` 분리(`eb50546`). **재시작 후** 17363 에 반영된다.
+- [ ] Twitter 쿠키 재로그인(프로필 1, `data/profiles/prof_twi_1/cookies.txt` 2026-10-12). 인증 실패가 반복되면 `gdl_executor` 가 프로파일을 `잠금` 으로 바꾸므로, 재로그인 후 프로필 상태도 `정상` 으로 되돌려야 한다.
+- [ ] 재시작 백로그 소진 후 Friends 기능 프로덕션 반영(현재 17363 은 병합 전 코드). 워치독이 재기동하면 자동 반영된다.
 - [ ] `gallery-dl_error.log` 453KB / open 로그 5,554건 정리 정책 결정(자동 resolve 금지, 수동 승인).
 
 ## 참고
 - 자동 시작: `tools\server_autostart.ps1` + 사용자 Startup `LAFhvst Server.lnk`.
+- 상주 워치독: `schtasks /Query /TN "LAFhvst Server Watchdog"` (5분 간격, 중복 기동 없음). 해제: `schtasks /Delete /TN "LAFhvst Server Watchdog" /F`.
 - worktree: `.paseo\worktrees\grand-dog-v2`(브랜치 `friends/peer-sync`, main 에 병합됨) / 구 `.paseo\worktrees\0uxg08fp\grand-dog` 는 보존(미커밋 상태 그대로, 병합으로 내용 중복).
