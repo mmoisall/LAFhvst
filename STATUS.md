@@ -1,13 +1,13 @@
 # STATUS — LAFhvst 운영 (24h 상주)
 
-갱신: 2026-11-03 21:50 KST · 담당: main 오케스트레이터
+갱신: 2026-11-03 21:00 KST (7h 점검 #1) · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
-- 현재: 서버 정상(pid 6640, `127.0.0.1:17363` GET `/api/settings`·`/api/dashboard/live` 200). 소스 217/폴더 83, 오류 131(대부분 Twitter 인증).
-- 다음: **14:00 통제 재시작 슬롯**에 새 코드 반영(아래 운영 지침) → 트위터 재로그인 안내.
-- 검증: `pytest tests -q` 153 passed, `py_compile`/`node --check` OK, Friend 탭·초대 생성 브라우저 실측, 대시보드 큐 상태 스모크 통과.
-- 블로커(사용자 조치): **Twitter 프로필 1 재로그인** — `AuthRequired`(쿠키 2026-10-12), 인증 실패 누적으로 상태 `잠금`. 재로그인 후 상태 `정상` 복구 필요.
-- 최근커밋: `eb50546` 큐/실행 분리 수정 · `cc7549a` 운영문서 · `9b96c81` friends merge.
+- 현재: 서버 정상(pid 6640, `/api/settings`·`/api/dashboard/live` 200), 소스 217/폴더 83, 큐 130→91 감소 중(active 8), `server.err` 오류 없음, 디스크 C 304G·D 541G 여유.
+- 다음: 큐 소진 확인 → **14:00 통제 재시작 슬롯**에 새 코드 반영(§참고 2) → 트위터 재로그인 안내.
+- 검증(최근 변경 `3f9d041`까지): `pytest tests -q` 153 passed, `py_compile`/`node --check` OK, Friend 탭·초대 생성 브라우저 실측, 대시보드 큐 스모크 통과.
+- 블로커(사용자 조치): **Twitter 프로필 1 재로그인** — `AuthRequired`(쿠키 2026-10-12, 최근 1h 61건), 상태 `잠금`. e621 451 5건은 VPN 필요(문서화된 한계).
+- 최근커밋: `3f9d041` 운영지침 · `eb50546` 큐/실행 분리 · `9b96c81` friends merge.
 
 ## 즉시 조치 완료
 1. **Friends/Peer 작업 병합**: grand-dog 워크트리(base `427a31d`, +2,810줄, 미커밋) → `friends-wip.patch` 보존 후 main 기준 새 워크트리(`.paseo/worktrees/grand-dog-v2`)에 `git apply --3way` 재적용. 충돌 3파일(server.py 6블록, index.html, style.css) 해소.
@@ -56,6 +56,9 @@
 - [ ] Twitter 쿠키 재로그인(프로필 1, `data/profiles/prof_twi_1/cookies.txt` 2026-10-12). 인증 실패가 반복되면 `gdl_executor` 가 프로파일을 `잠금` 으로 바꾸므로, 재로그인 후 프로필 상태도 `정상` 으로 되돌려야 한다.
 - [ ] 재시작 백로그 소진 후 Friends 기능 프로덕션 반영(현재 17363 은 병합 전 코드). 워치독이 재기동하면 자동 반영된다.
 - [ ] `gallery-dl_error.log` 453KB / open 로그 5,554건 정리 정책 결정(자동 resolve 금지, 수동 승인).
+
+## 점검이력 (7h)
+- 2026-11-03 21:00 #1 — `/api/settings` 200, `/api/dashboard/live` 200. 큐 91(구코드라 전부 `running` 표기, 실제 gallery-dl 8), open 5,554→5,630(최근 1h: run 156 / auth 61 / system 69 / network 2 / title 1). `log/server.err` 200B(기동 로그만), `gallery-dl_error.log` 473KB(단일 URL 수집 재시도 로그). 디스크 C 304G·D 541G. 워치독 Ready(21:03 차기). 코드 오류 없음 → 변경/재시작 없음.
 
 ## 참고
 1. `lafhvst-7h-ops` 하트비트 유지: KST 00/07/14/21시 hvst 전용 점검(런북 §7h).
