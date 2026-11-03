@@ -12,6 +12,9 @@ from . import browser_manager, error_logger, metadata, models, utils
 from .database import get_session
 
 _ERROR_CODE_RE = re.compile(r"(?:code|error[_\s-]?code)[\s:=#-]*(\d{2,6})", re.IGNORECASE)
+# HTTP 상태 코드는 숫자 경계로만 매칭한다. 파일명/타임스탬프의 숫자열(예: 042915)이
+# 우연히 "429" 를 포함해 오탐이 되던 문제 방지.
+_STATUS_HINT_RE = re.compile(r"(?<!\d)(?:403|404|429|500|502|503)(?!\d)")
 _ERROR_HINTS = (
     "error",
     "exception",
@@ -24,12 +27,6 @@ _ERROR_HINTS = (
     "unavailable",
     "timed out",
     "timeout",
-    "403",
-    "404",
-    "429",
-    "500",
-    "502",
-    "503",
 )
 
 
@@ -552,7 +549,10 @@ def parse_output(stdout: str, stderr: str) -> dict:
                     )
                 continue
         lowered = line.lower()
-        if any(hint in lowered for hint in _ERROR_HINTS):
+        # gallery-dl 의 `# <path>` 는 "건너뜀(이미 존재/필터)" 표시이지 오류가 아니다.
+        if line.startswith("#"):
+            continue
+        if any(hint in lowered for hint in _ERROR_HINTS) or _STATUS_HINT_RE.search(line):
             add_error(extract_error_code(line), line)
 
     return {"records": records, "errors": errors}
