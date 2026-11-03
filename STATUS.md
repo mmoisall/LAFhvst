@@ -4,9 +4,9 @@
 
 ## 요약 (5줄)
 - 현재: 서버 정상(pid 6640, `127.0.0.1:17363` GET `/api/settings`·`/api/dashboard/live` 200). 소스 217/폴더 83, 오류 131(대부분 Twitter 인증).
-- 다음: 재시작 백로그(130건 대기, 실제 동시 8) 소진 → 수집 0일 때 새 코드로 재시작 → 트위터 재로그인 안내.
+- 다음: **14:00 통제 재시작 슬롯**에 새 코드 반영(아래 운영 지침) → 트위터 재로그인 안내.
 - 검증: `pytest tests -q` 153 passed, `py_compile`/`node --check` OK, Friend 탭·초대 생성 브라우저 실측, 대시보드 큐 상태 스모크 통과.
-- 블로커: Twitter `AuthRequired`(프로파일 1이 인증 실패로 자동 `잠금`, 쿠키 2026-10-12) — 사용자 재로그인 필요. 17363 재시작은 수집 소진 후.
+- 블로커(사용자 조치): **Twitter 프로필 1 재로그인** — `AuthRequired`(쿠키 2026-10-12), 인증 실패 누적으로 상태 `잠금`. 재로그인 후 상태 `정상` 복구 필요.
 - 최근커밋: `eb50546` 큐/실행 분리 수정 · `cc7549a` 운영문서 · `9b96c81` friends merge.
 
 ## 즉시 조치 완료
@@ -42,7 +42,7 @@
 2. **수정 기준** — 코드/설정 오류로 원인이 확정되고 재현 가능하면 직접 수정. 판단 불가/외부(사이트·계정) 문제면 격리 후 보고.
    - 금지: `data\`, `lafhvst.db` 삭제, 타 저장소 수정, 17363 비-LAFhvst 프로세스 kill, 비밀값 커밋.
 3. **검증 게이트**(변경 시 필수): `.venv\Scripts\python.exe -m pytest tests -q` → `py_compile server.py main.py scheduler.py` → `node --check frontend/js/*.js` → 서버 기동 후 `/api/settings` 200.
-4. **재시작 절차**(수집 0일 때만)
+4. **재시작 절차** — 기본은 "수집 0일 때만". 단, 새 코드 반영이 밀리면 **다음 14:00 슬롯에 통제 재시작**한다(아래 §참고 2: 스케줄러 off → active stop → gallery-dl 0 → kill/재기동 → 검증 → on).
    - `curl /api/dashboard/live | queue 길이 0` 및 `tasklist` gallery-dl 0 확인.
    - `netstat -ano | findstr :17363` 로 pid 확인(LAFhvst python 인지 확인) → `taskkill /PID <pid> /F`.
    - `tools\server_autostart.ps1` 실행(로그 회전 + 백그라운드 기동) → `GET /api/settings` 200, `netstat` LISTENING 확인.
@@ -58,6 +58,8 @@
 - [ ] `gallery-dl_error.log` 453KB / open 로그 5,554건 정리 정책 결정(자동 resolve 금지, 수동 승인).
 
 ## 참고
+1. `lafhvst-7h-ops` 하트비트 유지: KST 00/07/14/21시 hvst 전용 점검(런북 §7h).
+2. 재시작 정책: "수집 0"을 무기한 대기하지 않고 **다음 14:00 슬롯에 통제 재시작** — `POST /api/scheduler/toggle {"enabled":false}` → active 소스 `POST /api/sources/{id}/stop` → gallery-dl 0 확인 → 17363 pid 확인 후 kill → `tools\server_autostart.ps1` → `/api/settings` 200 + `scheduler.running ≤ 8`(실제 동시수) 확인 → `{"enabled":true}` 재개. 실패 시 즉시 scheduler 재개 후 BLOCKED 보고. 사용자가 그 전에 재부팅하면 로그온 자동 시작으로 새 코드가 올라오므로 재시작 생략. Twitter 프로필 1 재로그인은 최상단 블로커로 유지(사용자 조치).
 - 자동 시작: `tools\server_autostart.ps1` + 사용자 Startup `LAFhvst Server.lnk`.
 - 상주 워치독: `schtasks /Query /TN "LAFhvst Server Watchdog"` (5분 간격, 중복 기동 없음). 해제: `schtasks /Delete /TN "LAFhvst Server Watchdog" /F`.
 - worktree: `.paseo\worktrees\grand-dog-v2`(브랜치 `friends/peer-sync`, main 에 병합됨) / 구 `.paseo\worktrees\0uxg08fp\grand-dog` 는 보존(미커밋 상태 그대로, 병합으로 내용 중복).
