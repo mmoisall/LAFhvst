@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import hmac
 import io
 import json
 import mimetypes
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 from urllib.parse import quote
@@ -28,12 +30,14 @@ from core import (
     browser_watcher,
     error_logger,
     favicons,
+    friends,
     gdl_executor,
     pixiv_auth,
     kde,
     metadata,
     models,
     notifier,
+    peer_sync,
     post_index,
     remote_access,
     remote_crypto,
@@ -153,6 +157,20 @@ DEFAULT_SETTINGS = {
     "notifyOnSuccess": False,
     "notifyOnError": True,
     "notifyMinIntervalSec": 60,
+    "peerToken": "",
+    "peerNodeId": "",
+    "peerNodeName": "",
+    "peerNodeUrl": "",
+    "peerNodes": [],
+    "peerVerify": True,
+    "peerOverwrite": False,
+    "peerAutoSync": False,
+    "peerAutoSyncHours": 6,
+    "peerSyncAlt": True,
+    "peerLastSyncAt": "",
+    "friendInvites": [],
+    "friendPresenceEnabled": True,
+    "friendAutoSync": False,
 }
 SETTINGS = dict(DEFAULT_SETTINGS)
 
@@ -332,6 +350,105 @@ class WatcherTogglePayload(BaseModel):
     sites: list[str] | None = None
 
 
+class PeerNodePayload(BaseModel):
+    id: str | None = None
+    name: str | None = None
+    url: str | None = None
+    token: str | None = None
+    enabled: bool = True
+
+
+class PeerConfigPayload(BaseModel):
+    token: str | None = None
+    name: str | None = None
+    node_url: str | None = None
+    nodes: list[PeerNodePayload] | None = None
+    verify: bool | None = None
+    overwrite: bool | None = None
+    auto_sync: bool | None = None
+    auto_sync_hours: float | None = None
+    sync_alt: bool | None = None
+
+
+class PeerSyncPayload(BaseModel):
+    node_id: str | None = None
+    dry_run: bool = False
+    overwrite: bool | None = None
+    sites: list[str] | None = None
+
+
+class PeerNodeIdPayload(BaseModel):
+    node_id: str | None = None
+
+
+class FriendNodeInfo(BaseModel):
+    node_id: str = ""
+    name: str = ""
+    url: str = ""
+    token: str = ""
+
+
+class FriendInvitePayload(BaseModel):
+    hours: float | None = None
+    memo: str | None = None
+
+
+class FriendRequestPayload(BaseModel):
+    secret: str = ""
+    request_token: str = ""
+    memo: str | None = None
+    node: FriendNodeInfo = FriendNodeInfo()
+
+
+class FriendAcceptPayload(BaseModel):
+    request_token: str = ""
+    node: FriendNodeInfo = FriendNodeInfo()
+
+
+class FriendRemovePayload(BaseModel):
+    node_id: str = ""
+
+
+class FriendUpdatePayload(BaseModel):
+    name: str | None = None
+    url: str | None = None
+    memo: str | None = None
+    their_token: str | None = None
+    my_token: str | None = None
+    permissions: dict | None = None
+    options: dict | None = None
+
+
+class FriendSyncPayload(BaseModel):
+    dry_run: bool = False
+    overwrite: bool | None = None
+    pull: bool | None = None
+    push: bool | None = None
+    sites: list[str] | None = None
+
+
+class FriendCollectPayload(BaseModel):
+    site: str | None = None
+    key: str | None = None
+    url: str | None = None
+    folder_id: int | None = None
+    message: str | None = None
+
+
+class FriendInviteCodePayload(BaseModel):
+    code: str = ""
+
+
+class FriendSettingsPayload(BaseModel):
+    presence_enabled: bool | None = None
+    auto_sync: bool | None = None
+    verify: bool | None = None
+    overwrite: bool | None = None
+    sync_alt: bool | None = None
+    name: str | None = None
+    node_url: str | None = None
+
+
 def _normalize_item_config(value) -> dict:
     """전역 아이템 기본 config: args(추가 실행 옵션)는 기본값에서 제외."""
     if not isinstance(value, dict):
@@ -406,7 +523,10 @@ async def lifespan(_app: FastAPI):
         models.reset_running_status()
     except Exception:
         pass
-    scheduler.start_scheduler(_start_collection, lambda: SETTINGS, _alt_scheduler_tick)
+    scheduler.start_scheduler(
+        _start_collection, lambda: SETTINGS, _alt_scheduler_tick, _peer_scheduler_tick,
+        _friend_scheduler_tick,
+    )
     if browser_manager.is_available():
         try:
             await asyncio.to_thread(browser_manager.cleanup_previous_browsers)
@@ -3713,6 +3833,1479 @@ def post_thumbnail(post_row_id: int, request: Request, full: int = 0) -> FileRes
             serve_path = thumb
             media_type = "image/jpeg"
     return FileResponse(serve_path, media_type=media_type)
+
+
+# ============================================================ 피어 동기화 (peer)
+# 두 LAFhvst 인스턴스가 같은 소스(site/key)의 아카이브를 비교해 서로의 공백을
+# HTTP 로 주고받는다. 피어 API(/api/peer/*) 는 토큰 헤더로 인증하고,
+# 설정/실행 API 는 로컬(loopback) 클라이언트만 호출할 수 있다.
+_PEER_STATE: dict = {"running": False, "progress": {}, "report": None}
+
+
+def _peer_node_id() -> str:
+    node_id = str(SETTINGS.get("peerNodeId") or "").strip()
+    if not node_id:
+        node_id = uuid.uuid4().hex[:12]
+        SETTINGS["peerNodeId"] = node_id
+        models.update_app_settings({"peerNodeId": node_id})
+    return node_id
+
+
+def _peer_node_name() -> str:
+    return str(SETTINGS.get("peerNodeName") or "").strip() or socket.gethostname()
+
+
+def _peer_node_url(request: Request | None = None) -> str:
+    """상대가 나에게 접속할 때 쓸 주소(설정 우선, 없으면 LAN 주소 추정)."""
+    configured = str(SETTINGS.get("peerNodeUrl") or "").strip()
+    if configured:
+        try:
+            return peer_sync.normalize_base_url(configured)
+        except peer_sync.PeerError:
+            pass
+    port = 17363
+    if request is not None and request.url.port:
+        port = request.url.port
+    addresses = utils.local_ipv4_addresses()
+    host = addresses[0] if addresses else "127.0.0.1"
+    return "http://%s:%s" % (host, port)
+
+
+def _peer_node_info(request: Request | None = None) -> dict:
+    return {
+        "node_id": _peer_node_id(),
+        "name": _peer_node_name(),
+        "url": _peer_node_url(request),
+        "version": updater.current_version(),
+    }
+
+
+def _has_friends() -> bool:
+    session = _session()
+    try:
+        return bool(session.execute(select(models.Friend)).scalars().first())
+    finally:
+        session.close()
+
+
+def _owner_token() -> str:
+    return str(SETTINGS.get("peerToken") or "")
+
+
+def _peer_auth(request: Request) -> dict:
+    """토큰 헤더로 호출자를 판별한다(소유자 또는 친구). 실패 시 401/403.
+
+    반환: ``{"role","friend","permissions"}`` — permissions 는 **내가 그 호출자에게**
+    허용한 범위다.
+    """
+    if not _owner_token() and not _has_friends():
+        raise HTTPException(
+            status_code=403,
+            detail="피어 API 가 비활성화되어 있습니다. 설정에서 토큰을 만들거나 친구를 추가하세요.",
+        )
+    provided = request.headers.get(peer_sync.TOKEN_HEADER) or ""
+    session = _session()
+    try:
+        caller = friends.resolve_caller(session, provided, _owner_token())
+        if caller["role"] is None:
+            raise HTTPException(status_code=401, detail="피어 토큰이 올바르지 않습니다.")
+        if caller["role"] == "friend" and caller["friend"] is not None:
+            friends.touch_seen(session, caller["friend"])
+        return caller
+    finally:
+        session.close()
+
+
+def _require_permission(caller: dict, key: str) -> None:
+    if caller.get("role") == "owner":
+        return
+    if not (caller.get("permissions") or {}).get(key):
+        label = friends.PERMISSION_LABELS.get(key, key)
+        raise HTTPException(status_code=403, detail="친구가 허용하지 않은 기능입니다: " + label)
+
+
+def _peer_find_source(session, site: str, key: str) -> dict | None:
+    return peer_sync.find_local_source(session, site, key)
+
+
+def _peer_normalize_nodes(raw) -> list[dict]:
+    result: list[dict] = []
+    seen: set[str] = set()
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            url = peer_sync.normalize_base_url(item.get("url"))
+        except peer_sync.PeerError:
+            continue
+        node_id = str(item.get("id") or "").strip()
+        if not node_id or node_id in seen:
+            node_id = uuid.uuid4().hex[:8]
+        seen.add(node_id)
+        result.append(
+            {
+                "id": node_id,
+                "name": str(item.get("name") or url).strip() or url,
+                "url": url,
+                "token": str(item.get("token") or ""),
+                "enabled": bool(item.get("enabled", True)),
+            }
+        )
+    return result
+
+
+def _peer_find_node(node_id) -> dict | None:
+    if not node_id:
+        return None
+    for node in SETTINGS.get("peerNodes") or []:
+        if str(node.get("id")) == str(node_id):
+            return node
+    return None
+
+
+def _peer_config_payload(request: Request) -> dict:
+    port = request.url.port or 17363
+    peers = [
+        {
+            "id": node.get("id"),
+            "name": node.get("name"),
+            "url": node.get("url"),
+            "token": node.get("token") or "",
+            "enabled": bool(node.get("enabled", True)),
+        }
+        for node in SETTINGS.get("peerNodes") or []
+    ]
+    return {
+        "enabled": bool(_owner_token()),
+        "token": _owner_token(),
+        "node_id": _peer_node_id(),
+        "name": _peer_node_name(),
+        "node_url": str(SETTINGS.get("peerNodeUrl") or ""),
+        "urls": ["http://%s:%s" % (ip, port) for ip in utils.local_ipv4_addresses()],
+        "local_url": str(request.base_url).rstrip("/"),
+        "nodes": peers,
+        "verify": bool(SETTINGS.get("peerVerify", True)),
+        "overwrite": bool(SETTINGS.get("peerOverwrite", False)),
+        "auto_sync": bool(SETTINGS.get("peerAutoSync", False)),
+        "auto_sync_hours": float(SETTINGS.get("peerAutoSyncHours") or 6),
+        "sync_alt": bool(SETTINGS.get("peerSyncAlt", True)),
+        "last_sync_at": SETTINGS.get("peerLastSyncAt") or "",
+        "running": bool(_PEER_STATE.get("running")),
+        "progress": _PEER_STATE.get("progress") or {},
+        "report": _PEER_STATE.get("report"),
+    }
+
+
+def _peer_alt_configured(config) -> bool:
+    if not isinstance(config, dict):
+        return False
+    for key in ("alt_paths", "cmb_paths", "alt_mode", "cmb_mode", "alt_schedule", "cmb_schedule"):
+        if config.get(key):
+            return True
+    return False
+
+
+def _peer_after_source(site: str, key: str, directory: str, entry: dict) -> None:
+    """수신/송신 후처리: 게시물 인덱스 갱신 + (설정 시) 대체경로 재동기화."""
+    source_id = None
+    config = {}
+    session = _session()
+    try:
+        item = _peer_find_source(session, site, key)
+        if item is not None:
+            source = session.get(models.Source, item["id"])
+            if source is not None:
+                source_id = source.id
+                config = models._load_json(source.config)
+                post_index.refresh_source(session, models.source_to_dict(session, source))
+    finally:
+        session.close()
+    if source_id is None:
+        return
+    if not SETTINGS.get("peerSyncAlt", True) or not _peer_alt_configured(config):
+        return
+    try:
+        _run_alt_sync("source", source_id, "both", False)
+    except Exception:
+        pass
+
+
+def _peer_run_sync(nodes: list[dict], options: dict, progress) -> dict:
+    reports = []
+    for node in nodes:
+        reports.append(
+            peer_sync.sync_peer(
+                node, options, progress=progress, on_source_done=_peer_after_source
+            )
+        )
+    moment = datetime.now().isoformat(timespec="seconds")
+    SETTINGS["peerLastSyncAt"] = moment
+    models.update_app_settings({"peerLastSyncAt": moment})
+    for report in reports:
+        peer_id = str((report.get("peer") or {}).get("id") or "")
+        if peer_id.startswith("friend:"):
+            try:
+                _touch_friend_synced(peer_id.split(":", 1)[1])
+            except Exception:
+                pass
+    summary = {"at": moment, "reports": reports}
+    _PEER_STATE["report"] = summary
+    return summary
+
+
+def _peer_start_sync(nodes: list[dict], options: dict) -> dict:
+    if _PEER_STATE.get("running"):
+        return {"ok": False, "error": "이미 동기화가 실행 중입니다."}
+    selected = [node for node in nodes if node.get("enabled", True)]
+    if not selected:
+        return {"ok": False, "error": "활성화된 피어가 없습니다."}
+    options = dict(options or {})
+    options.setdefault("verify", bool(SETTINGS.get("peerVerify", True)))
+    if options.get("overwrite") is None:
+        options["overwrite"] = bool(SETTINGS.get("peerOverwrite", False))
+    _PEER_STATE["running"] = True
+    _PEER_STATE["progress"] = {"phase": "starting", "message": "동기화 준비", "done": 0, "total": len(selected)}
+
+    def progress(event: dict) -> None:
+        _PEER_STATE["progress"] = dict(event or {})
+
+    async def runner() -> None:
+        try:
+            await asyncio.to_thread(_peer_run_sync, selected, options, progress)
+        except Exception as exc:  # pragma: no cover - 방어적
+            _PEER_STATE["report"] = {"at": datetime.now().isoformat(timespec="seconds"), "error": str(exc)}
+        finally:
+            _PEER_STATE["running"] = False
+            _PEER_STATE["progress"] = {"phase": "idle", "message": ""}
+
+    asyncio.create_task(runner())
+    return {"ok": True, "started": True, "nodes": [node.get("id") for node in selected]}
+
+
+async def _peer_scheduler_tick() -> None:
+    """자동 동기화: 설정된 주기가 지났으면 활성 피어와 동기화한다."""
+    if not SETTINGS.get("peerAutoSync"):
+        return
+    if _PEER_STATE.get("running"):
+        return
+    nodes = [node for node in SETTINGS.get("peerNodes") or [] if node.get("enabled", True)]
+    if not nodes:
+        return
+    hours = float(SETTINGS.get("peerAutoSyncHours") or 6)
+    last_raw = str(SETTINGS.get("peerLastSyncAt") or "")
+    if last_raw:
+        try:
+            last = datetime.fromisoformat(last_raw)
+            if (datetime.now() - last).total_seconds() < max(0.25, hours) * 3600:
+                return
+        except ValueError:
+            pass
+    _peer_start_sync(nodes, {"verify": bool(SETTINGS.get("peerVerify", True))})
+
+
+# ---- 피어 API (상대 인스턴스가 호출) --------------------------------------
+@app.get("/api/peer/ping")
+def peer_ping(request: Request) -> dict:
+    caller = _peer_auth(request)
+    return {
+        "ok": True,
+        "app": "LAFhvst",
+        "version": updater.current_version(),
+        "name": _peer_node_name(),
+        "node_id": _peer_node_id(),
+        "role": caller.get("role"),
+        "allows": caller.get("permissions") or {},
+    }
+
+
+@app.get("/api/peer/sources")
+def peer_sources(request: Request) -> dict:
+    caller = _peer_auth(request)
+    _require_permission(caller, "share_sources")
+    session = _session()
+    try:
+        items = peer_sync.local_sources(session)
+    finally:
+        session.close()
+    return {
+        "sources": [
+            {
+                "site": item["site"],
+                "key": item["key"],
+                "name": item["name"],
+                "exists": bool(item.get("exists")),
+            }
+            for item in items
+            if item["site"] and item["key"]
+        ]
+    }
+
+
+@app.get("/api/peer/manifest")
+def peer_manifest(request: Request, site: str = Query(...), key: str = Query("")) -> dict:
+    caller = _peer_auth(request)
+    _require_permission(caller, "share_sources")
+    session = _session()
+    try:
+        item = _peer_find_source(session, site, key)
+    finally:
+        session.close()
+    if item is None:
+        raise HTTPException(status_code=404, detail="소스를 찾을 수 없습니다: %s:%s" % (site, key))
+    return peer_sync.build_manifest(item["directory"], item["site"], item["key"], item["name"])
+
+
+@app.get("/api/peer/file")
+def peer_file(
+    request: Request,
+    site: str = Query(...),
+    key: str = Query(""),
+    rel: str = Query(...),
+) -> FileResponse:
+    caller = _peer_auth(request)
+    _require_permission(caller, "share_files")
+    session = _session()
+    try:
+        item = _peer_find_source(session, site, key)
+    finally:
+        session.close()
+    if item is None:
+        raise HTTPException(status_code=404, detail="소스를 찾을 수 없습니다: %s:%s" % (site, key))
+    path = peer_sync.safe_join(item["directory"], rel)
+    if path is None or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="파일을 찾을 수 없습니다.")
+    size = os.path.getsize(path)
+    sha1 = peer_sync.sha1_file(path)
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        headers={peer_sync.SHA1_HEADER: sha1, peer_sync.SIZE_HEADER: str(size)},
+    )
+
+
+def _peer_receive_target(site: str, key: str, rel: str) -> str:
+    session = _session()
+    try:
+        item = _peer_find_source(session, site, key)
+    finally:
+        session.close()
+    if item is None:
+        raise HTTPException(status_code=404, detail="소스를 찾을 수 없습니다: %s:%s" % (site, key))
+    target = peer_sync.safe_join(item["directory"], rel)
+    if target is None:
+        raise HTTPException(status_code=400, detail="잘못된 상대경로입니다: " + str(rel))
+    return target
+
+
+def _peer_remove_quiet(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+@app.post("/api/peer/file", status_code=201)
+async def peer_receive(
+    request: Request,
+    site: str = Query(...),
+    key: str = Query(""),
+    rel: str = Query(...),
+    sha1: str = Query(""),
+    size: int = Query(0),
+) -> dict:
+    caller = _peer_auth(request)
+    _require_permission(caller, "allow_upload")
+    target = await asyncio.to_thread(_peer_receive_target, site, key, rel)
+    parent = os.path.dirname(target)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    temp = target + ".part." + uuid.uuid4().hex[:8]
+    digest = hashlib.sha1()
+    written = 0
+    try:
+        with open(temp, "wb") as handle:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                handle.write(chunk)
+                digest.update(chunk)
+                written += len(chunk)
+    except Exception as exc:
+        _peer_remove_quiet(temp)
+        raise HTTPException(status_code=500, detail="수신 실패: %s" % exc)
+    if size and int(size) != written:
+        _peer_remove_quiet(temp)
+        raise HTTPException(status_code=400, detail="크기 불일치(%s != %s)" % (written, size))
+    actual = digest.hexdigest()
+    if sha1 and actual.lower() != sha1.strip().lower():
+        _peer_remove_quiet(temp)
+        raise HTTPException(status_code=400, detail="무결성 검증 실패(sha1)")
+    try:
+        os.replace(temp, target)
+    except OSError as exc:
+        _peer_remove_quiet(temp)
+        raise HTTPException(status_code=500, detail="저장 실패: %s" % exc)
+    return {"ok": True, "rel": rel, "size": written, "sha1": actual}
+
+
+# ---- 로컬 설정/실행 API (loopback 전용) -----------------------------------
+@app.get("/api/peer/config")
+def peer_config(request: Request) -> dict:
+    _require_local_client(request)
+    return _peer_config_payload(request)
+
+
+@app.post("/api/peer/config")
+def peer_config_save(request: Request, payload: PeerConfigPayload) -> dict:
+    _require_local_client(request)
+    updates: dict = {}
+    if payload.token is not None:
+        updates["peerToken"] = payload.token.strip()
+    if payload.name is not None:
+        updates["peerNodeName"] = payload.name.strip()
+    if payload.node_url is not None:
+        url = payload.node_url.strip()
+        updates["peerNodeUrl"] = peer_sync.normalize_base_url(url) if url else ""
+    if payload.nodes is not None:
+        updates["peerNodes"] = _peer_normalize_nodes(
+            [item.model_dump() for item in payload.nodes]
+        )
+    if payload.verify is not None:
+        updates["peerVerify"] = bool(payload.verify)
+    if payload.overwrite is not None:
+        updates["peerOverwrite"] = bool(payload.overwrite)
+    if payload.auto_sync is not None:
+        updates["peerAutoSync"] = bool(payload.auto_sync)
+    if payload.auto_sync_hours is not None:
+        updates["peerAutoSyncHours"] = max(0.25, float(payload.auto_sync_hours))
+    if payload.sync_alt is not None:
+        updates["peerSyncAlt"] = bool(payload.sync_alt)
+    if updates:
+        SETTINGS.update(updates)
+        models.update_app_settings(updates)
+    return _peer_config_payload(request)
+
+
+@app.post("/api/peer/token/regenerate")
+def peer_token_regenerate(request: Request) -> dict:
+    _require_local_client(request)
+    token = uuid.uuid4().hex + uuid.uuid4().hex[:8]
+    SETTINGS["peerToken"] = token
+    models.update_app_settings({"peerToken": token})
+    return _peer_config_payload(request)
+
+
+@app.post("/api/peer/test")
+async def peer_test(request: Request, payload: PeerNodeIdPayload) -> dict:
+    _require_local_client(request)
+    node = _peer_find_node(payload.node_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail="피어를 찾을 수 없습니다.")
+    try:
+        info = await asyncio.to_thread(
+            peer_sync.PeerClient(node.get("url"), node.get("token"), timeout=10.0).ping
+        )
+    except peer_sync.PeerError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {
+        "ok": True,
+        "name": info.get("name"),
+        "version": info.get("version"),
+        "node_id": info.get("node_id"),
+    }
+
+
+@app.post("/api/peer/sync")
+async def peer_sync_run(request: Request, payload: PeerSyncPayload) -> dict:
+    _require_local_client(request)
+    if payload.node_id:
+        node = _peer_find_node(payload.node_id)
+        if node is None:
+            raise HTTPException(status_code=404, detail="피어를 찾을 수 없습니다.")
+        nodes = [node]
+    else:
+        nodes = list(SETTINGS.get("peerNodes") or [])
+    options = {"overwrite": payload.overwrite, "sites": payload.sites}
+    if payload.dry_run:
+        options["dry_run"] = True
+        options["overwrite"] = bool(
+            payload.overwrite if payload.overwrite is not None else SETTINGS.get("peerOverwrite")
+        )
+        reports = await asyncio.to_thread(_peer_preview, nodes, options)
+        return {"ok": True, "dry_run": True, "reports": reports}
+    result = _peer_start_sync(nodes, options)
+    if not result.get("ok"):
+        raise HTTPException(status_code=409, detail=result.get("error"))
+    return result
+
+
+def _peer_preview(nodes: list[dict], options: dict) -> list[dict]:
+    reports = []
+    for node in nodes:
+        if not node.get("enabled", True):
+            continue
+        reports.append(peer_sync.sync_peer(node, options))
+    return reports
+
+
+@app.get("/api/peer/status")
+def peer_status(request: Request) -> dict:
+    _require_local_client(request)
+    return {
+        "running": bool(_PEER_STATE.get("running")),
+        "progress": _PEER_STATE.get("progress") or {},
+        "report": _PEER_STATE.get("report"),
+        "last_sync_at": SETTINGS.get("peerLastSyncAt") or "",
+    }
+
+
+# ============================================================ 친구 (friends)
+# 초대 링크 → 요청 → 수락 핸드셰이크로 성립한 친구끼리 접속 상태·소스 현황을 공유하고
+# 자료를 주고받거나(공백 채우기) 수집을 요청할 수 있다.
+_FRIEND_STATE: dict = {"presence": {}, "inflight": {}, "tasks": set()}
+
+
+def _friend_defaults() -> tuple[str, str]:
+    return (
+        json.dumps(friends.DEFAULT_PERMISSIONS, ensure_ascii=False),
+        json.dumps(friends.DEFAULT_OPTIONS, ensure_ascii=False),
+    )
+
+
+def _friend_row(friend_id) -> "models.Friend | None":
+    session = _session()
+    try:
+        return friends.find_friend(session, friend_id)
+    finally:
+        session.close()
+
+
+def _friend_local_dict(friend) -> dict:
+    """로컬 UI 전용(토큰 포함)."""
+    return friends.friend_to_dict(friend, _FRIEND_STATE["presence"].get(friend.id))
+
+
+def _friend_node(friend) -> dict:
+    return {
+        "id": "friend:%d" % friend.id,
+        "name": friend.name or friend.url or ("friend-%d" % friend.id),
+        "url": friend.url,
+        "token": friend.their_token or "",
+        "enabled": True,
+    }
+
+
+def _friend_call_dict(friend) -> dict:
+    return {"id": friend.id, "name": friend.name, "url": friend.url, "their_token": friend.their_token or ""}
+
+
+def _peer_state_payload() -> dict:
+    return {
+        "running": bool(_PEER_STATE.get("running")),
+        "progress": _PEER_STATE.get("progress") or {},
+        "report": _PEER_STATE.get("report"),
+        "last_sync_at": SETTINGS.get("peerLastSyncAt") or "",
+    }
+
+
+def _touch_friend_synced(friend_id) -> None:
+    session = _session()
+    try:
+        row = session.get(models.Friend, int(friend_id))
+        if row is not None:
+            row.last_sync_at = models._now()
+            session.commit()
+    except Exception:
+        pass
+    finally:
+        session.close()
+
+
+def _caller_label(caller: dict) -> str:
+    if caller.get("role") == "owner":
+        return "소유자"
+    friend = caller.get("friend")
+    if friend is None:
+        return "알 수 없음"
+    return friend.name or friend.node_id or friend.url or "친구"
+
+
+# ---- 접속 상태(프레즌스) ------------------------------------------------
+def _refresh_friend_presence(friend_id) -> dict:
+    """친구 한 명의 접속 상태를 확인한다(블로킹, to_thread 로 호출)."""
+    friend = _friend_row(friend_id)
+    if friend is None:
+        return {}
+    payload = _friend_call_dict(friend)
+    entry: dict = {"online": False, "hidden": False, "error": None, "status": {}, "allows": {}, "node": {}}
+    try:
+        data = friends.fetch_status(payload)
+        entry["online"] = True
+        entry["hidden"] = bool(data.get("hidden"))
+        entry["status"] = data.get("status") or {}
+        entry["allows"] = data.get("allows") or {}
+        entry["node"] = data.get("node") or {}
+        entry["error"] = None
+    except friends.PeerError as exc:
+        status = getattr(exc, "status", None)
+        entry["online"] = status in (401, 403)
+        entry["hidden"] = status in (401, 403)
+        entry["error"] = str(exc)
+    except Exception as exc:  # pragma: no cover - 방어적
+        entry["error"] = str(exc)
+    entry["checked_at"] = time.time()
+    _FRIEND_STATE["presence"][friend_id] = entry
+    session = _session()
+    try:
+        row = session.get(models.Friend, friend_id)
+        if row is not None:
+            if entry["online"]:
+                row.last_seen = models._now()
+            row.last_error = entry["error"]
+            row.last_status = json.dumps(entry, ensure_ascii=False)
+            session.commit()
+    except Exception:
+        pass
+    finally:
+        session.close()
+    return entry
+
+
+async def _presence_now(friend_id) -> dict:
+    """필요할 때 즉시 확인하는 접속 상태(캐시가 신선하면 그대로 사용)."""
+    cached = _FRIEND_STATE["presence"].get(friend_id) or {}
+    if friends.presence_is_fresh(cached.get("checked_at") or 0):
+        return cached
+    return await asyncio.to_thread(_refresh_friend_presence, friend_id)
+
+
+async def _kick_presence(friend_ids, force: bool = False, wait_seconds: float = 0.0) -> None:
+    inflight = _FRIEND_STATE["inflight"]
+    pending = []
+    for friend_id in friend_ids:
+        cached = _FRIEND_STATE["presence"].get(friend_id) or {}
+        if not force and friends.presence_is_fresh(cached.get("checked_at") or 0):
+            continue
+        existing = inflight.get(friend_id)
+        if existing is not None and not existing.done():
+            pending.append(existing)
+            continue
+
+        async def worker(target=friend_id):
+            try:
+                await asyncio.to_thread(_refresh_friend_presence, target)
+            except Exception:
+                pass
+            finally:
+                _FRIEND_STATE["inflight"].pop(target, None)
+
+        task = asyncio.create_task(worker())
+        inflight[friend_id] = task
+        _FRIEND_STATE["tasks"].add(task)
+        task.add_done_callback(_FRIEND_STATE["tasks"].discard)
+        pending.append(task)
+    if pending and wait_seconds:
+        await asyncio.wait(pending, timeout=wait_seconds)
+
+
+def _all_friend_ids() -> list[int]:
+    session = _session()
+    try:
+        return [row.id for row in session.execute(select(models.Friend)).scalars().all()]
+    finally:
+        session.close()
+
+
+async def _friend_scheduler_tick() -> None:
+    """주기 작업: 접속 상태 갱신 + 친구별 자동 동기화."""
+    ids = await asyncio.to_thread(_all_friend_ids)
+    if not ids:
+        return
+    if SETTINGS.get("friendPresenceEnabled", True):
+        await _kick_presence(ids)
+    if not SETTINGS.get("friendAutoSync", False):
+        return
+    for friend_id in ids:
+        friend = await asyncio.to_thread(_friend_row, friend_id)
+        if friend is None:
+            continue
+        options = friends.normalize_options(models._load_json(friend.options))
+        if not options.get("auto_sync"):
+            continue
+        last = models._naive(friend.last_sync_at)
+        hours = float(options.get("auto_hours") or 6)
+        if last is not None and (datetime.now() - last).total_seconds() < max(0.25, hours) * 3600:
+            continue
+        await _friend_start_sync(friend_id, {}, auto=True)
+
+
+def _friend_sync_flags(friend_id) -> dict:
+    """친구의 접속 상태/권한으로부터 동기화 방향을 결정한다."""
+    presence = _FRIEND_STATE["presence"].get(friend_id) or {}
+    online = bool(presence.get("online"))
+    hidden = bool(presence.get("hidden"))
+    allows = presence.get("allows") or {} if online and not hidden else {}
+    return {
+        "online": online,
+        "hidden": hidden,
+        "allows": allows,
+        "pull": bool(allows.get("share_files")),
+        "push": bool(allows.get("allow_upload")),
+        "error": presence.get("error"),
+    }
+
+
+async def _friend_start_sync(friend_id: int, payload: dict, auto: bool = False) -> dict:
+    friend = await asyncio.to_thread(_friend_row, friend_id)
+    if friend is None:
+        return {"ok": False, "error": "친구를 찾을 수 없습니다."}
+    if not friend.their_token:
+        return {"ok": False, "error": "친구 토큰이 없습니다. 다시 초대/수락해 주세요."}
+    await _presence_now(friend_id)
+    flags = _friend_sync_flags(friend_id)
+    if not flags["online"] or flags["hidden"]:
+        return {
+            "ok": False,
+            "error": "상대 접속 상태를 확인할 수 없습니다. " + (flags.get("error") or ""),
+        }
+    pull = payload.get("pull")
+    push = payload.get("push")
+    if pull is None:
+        pull = flags["pull"]
+    if push is None:
+        push = flags["push"]
+    if not pull and not push:
+        return {"ok": False, "error": "상대가 자료 공유를 허용하지 않았습니다."}
+    options = {
+        "overwrite": payload.get("overwrite"),
+        "sites": payload.get("sites"),
+        "pull": bool(pull),
+        "push": bool(push),
+    }
+    result = _peer_start_sync([_friend_node(friend)], options)
+    if not result.get("ok"):
+        return result
+    result["flags"] = {"pull": bool(pull), "push": bool(push)}
+    return result
+
+
+# ---- 친구 API (상대 인스턴스가 호출) -------------------------------------
+@app.post("/api/friend/request")
+async def friend_request_incoming(payload: FriendRequestPayload) -> dict:
+    """초대받은 쪽 → 초대한 쪽: 친구 요청 등록(초대 시크릿으로 검증)."""
+    node = payload.node or FriendNodeInfo()
+    if not payload.secret or not node.node_id:
+        raise HTTPException(status_code=400, detail="잘못된 친구 요청입니다.")
+    try:
+        url = peer_sync.normalize_base_url(node.url)
+    except peer_sync.PeerError as exc:
+        raise HTTPException(status_code=400, detail="상대 주소가 올바르지 않습니다: %s" % exc)
+    if not node.token:
+        raise HTTPException(status_code=400, detail="상대 토큰이 없습니다.")
+    session = _session()
+    try:
+        if friends.find_friend_by_node(session, node.node_id) is not None:
+            return {"ok": True, "status": "already_friends", "node": _peer_node_info()}
+        invites = friends.load_invites(SETTINGS)
+        match = None
+        for item in invites:
+            if item.get("used_by"):
+                continue
+            if float(item.get("exp") or 0) <= time.time():
+                continue
+            if hmac.compare_digest(str(item.get("secret") or ""), str(payload.secret)):
+                match = item
+                break
+        if match is None:
+            raise HTTPException(status_code=403, detail="초대가 만료되었거나 유효하지 않습니다.")
+        pending = (
+            session.execute(
+                select(models.FriendRequest).where(
+                    models.FriendRequest.direction == "in",
+                    models.FriendRequest.status == "pending",
+                    models.FriendRequest.node_id == node.node_id,
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for row in pending:
+            row.status = "replaced"
+            row.resolved_at = models._now()
+        row = models.FriendRequest(
+            direction="in",
+            status="pending",
+            secret=payload.secret,
+            request_token=payload.request_token or friends.new_secret(),
+            node_id=node.node_id,
+            name=node.name or url,
+            url=url,
+            token=node.token,
+            memo=(payload.memo or "")[:500] or None,
+        )
+        session.add(row)
+        match["used_by"] = node.node_id
+        match["used_at"] = time.time()
+        SETTINGS["friendInvites"] = friends.fresh_invites(invites)
+        models.update_app_settings({"friendInvites": SETTINGS["friendInvites"]})
+        session.commit()
+        error_logger.log(
+            "INFO", "friend",
+            "친구 요청 도착: %s (%s)" % (row.name, url),
+            scope="system",
+            context={"node_id": node.node_id, "url": url},
+        )
+        return {"ok": True, "status": "pending", "request_id": row.id, "node": _peer_node_info()}
+    finally:
+        session.close()
+
+
+@app.post("/api/friend/accept")
+async def friend_accept_incoming(payload: FriendAcceptPayload) -> dict:
+    """초대한 쪽 → 초대받은 쪽: 수락 통보(요청 토큰으로 검증)."""
+    node = payload.node or FriendNodeInfo()
+    token = str(payload.request_token or "")
+    if not token or not node.token or not node.node_id:
+        raise HTTPException(status_code=400, detail="잘못된 수락 응답입니다.")
+    try:
+        url = peer_sync.normalize_base_url(node.url)
+    except peer_sync.PeerError as exc:
+        raise HTTPException(status_code=400, detail="상대 주소가 올바르지 않습니다: %s" % exc)
+    session = _session()
+    try:
+        row = (
+            session.execute(
+                select(models.FriendRequest).where(
+                    models.FriendRequest.direction == "out",
+                    models.FriendRequest.status == "pending",
+                    models.FriendRequest.request_token == token,
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if row is None:
+            raise HTTPException(status_code=403, detail="요청 토큰이 유효하지 않습니다.")
+        existing = friends.find_friend_by_node(session, node.node_id)
+        if existing is not None:
+            existing.url = url
+            existing.their_token = node.token
+            existing.name = existing.name or node.name or url
+            row.status = "accepted"
+            row.resolved_at = models._now()
+            row.friend_id = existing.id
+            session.commit()
+            return {"ok": True, "friend_id": existing.id, "node": _peer_node_info(), "existing": True}
+        permissions, options = _friend_defaults()
+        friend = models.Friend(
+            node_id=node.node_id,
+            name=node.name or url,
+            url=url,
+            my_token=row.token or friends.new_secret(),
+            their_token=node.token,
+            permissions=permissions,
+            options=options,
+        )
+        session.add(friend)
+        session.flush()
+        row.status = "accepted"
+        row.resolved_at = models._now()
+        row.friend_id = friend.id
+        session.commit()
+        error_logger.log(
+            "SUCCESS", "friend",
+            "친구 수락 완료: %s (%s)" % (friend.name, url),
+            scope="system",
+            context={"node_id": node.node_id},
+        )
+        return {"ok": True, "friend_id": friend.id, "node": _peer_node_info()}
+    finally:
+        session.close()
+
+
+@app.post("/api/friend/remove")
+def friend_remove_incoming(request: Request, payload: FriendRemovePayload) -> dict:
+    """상대가 나를 친구에서 제거했다고 알려온 경우."""
+    caller = _peer_auth(request)
+    who = caller.get("friend")
+    node_id = (who.node_id if who is not None else "") or str(payload.node_id or "")
+    if not node_id:
+        raise HTTPException(status_code=400, detail="상대 노드를 알 수 없습니다.")
+    session = _session()
+    try:
+        friend = friends.find_friend_by_node(session, node_id)
+        if friend is None:
+            return {"ok": True, "removed": False}
+        session.delete(friend)
+        session.commit()
+        _FRIEND_STATE["presence"].pop(friend.id, None)
+        return {"ok": True, "removed": True}
+    finally:
+        session.close()
+
+
+@app.get("/api/friend/status")
+def friend_status_incoming(request: Request) -> dict:
+    """친구에게 내 접속 상태와 내가 허용한 범위를 알려준다."""
+    caller = _peer_auth(request)
+    node = _peer_node_info(request)
+    allows = caller.get("permissions") or {}
+    if caller.get("role") == "friend" and not allows.get("share_status"):
+        return {"ok": True, "hidden": True, "node": {"node_id": node["node_id"], "name": node["name"]}}
+    session = _session()
+    try:
+        source_count = len(peer_sync.local_sources(session))
+    finally:
+        session.close()
+    return {
+        "ok": True,
+        "hidden": False,
+        "node": node,
+        "allows": allows,
+        "status": {
+            "running": sorted(_running),
+            "running_count": len(_running),
+            "scheduler": scheduler.is_running(),
+            "sources": source_count,
+            "last_sync_at": SETTINGS.get("peerLastSyncAt") or "",
+            "peer_running": bool(_PEER_STATE.get("running")),
+        },
+    }
+
+
+@app.post("/api/friend/collect")
+async def friend_collect_incoming(request: Request, payload: FriendCollectPayload) -> dict:
+    """친구가 "지금 이 소스/URL을 수집해 달라"고 요청한 경우."""
+    caller = _peer_auth(request)
+    _require_permission(caller, "allow_requests")
+    who = _caller_label(caller)
+    site = (payload.site or "").strip()
+    key = str(payload.key or "").strip()
+    url = (payload.url or "").strip()
+    note = (payload.message or "").strip()[:300]
+
+    if site and key:
+        session = _session()
+        try:
+            item = _peer_find_source(session, site, key)
+        finally:
+            session.close()
+        if item is None:
+            raise HTTPException(status_code=404, detail="해당 소스를 찾을 수 없습니다: %s:%s" % (site, key))
+        result = _start_collection([item["id"]])
+        error_logger.log(
+            "INFO", "friend",
+            "%s 님의 수집 요청: %s (%s:%s)%s" % (who, item["name"], site, key, (" · " + note) if note else ""),
+            source_id=item["id"], scope="system",
+        )
+        return {
+            "ok": True,
+            "queued": int(result.get("queued") or 0),
+            "source": {"site": item["site"], "key": item["key"], "name": item["name"]},
+        }
+
+    if url:
+        directory = _quick_download_directory(QuickDownloadPayload(url=url, folder_id=payload.folder_id))
+
+        async def runner() -> None:
+            try:
+                options = await asyncio.to_thread(_quick_download_options, QuickDownloadPayload(url=url))
+                await asyncio.to_thread(utils.ensure_dir, directory)
+                outcome = await gdl_executor.run_gdl(
+                    url, directory, options=options,
+                    metadata_yaml=bool(models.item_gdl_defaults().get("metadata_yaml")),
+                )
+                error_logger.log(
+                    "SUCCESS" if outcome.get("ok") else "ERROR",
+                    "friend",
+                    "%s 님의 수집 요청(URL) %s · %s" % (who, url, directory),
+                    scope="system",
+                    context={"url": url, "errors": outcome.get("errors")},
+                )
+                try:
+                    resolved = site_url.resolve(url) or {}
+                except Exception:
+                    resolved = {}
+                site_name = str(resolved.get("site") or "").strip()
+                key_value = str(resolved.get("key") or "").strip()
+                if site_name and key_value:
+                    session = _session()
+                    try:
+                        item = _peer_find_source(session, site_name, key_value)
+                    finally:
+                        session.close()
+                    if item is not None:
+                        await asyncio.to_thread(_index_source_posts, item["id"])
+            except Exception as exc:  # pragma: no cover - 환경 의존
+                error_logger.log("ERROR", "friend", "%s 님의 수집 요청 실패: %s" % (who, exc), scope="system")
+
+        task = asyncio.create_task(runner())
+        _tasks.add(task)
+        task.add_done_callback(_tasks.discard)
+        error_logger.log(
+            "INFO", "friend",
+            "%s 님의 수집 요청(URL): %s → %s%s" % (who, url, directory, (" · " + note) if note else ""),
+            scope="system",
+        )
+        return {"ok": True, "queued": 1, "directory": directory, "mode": "url"}
+
+    raise HTTPException(status_code=400, detail="site+key 또는 url 이 필요합니다.")
+
+
+# ---- 친구 관리 API (loopback 전용) --------------------------------------
+@app.post("/api/friends/settings")
+def friends_settings(request: Request, payload: FriendSettingsPayload) -> dict:
+    """친구 페이지 전역 설정(접속 상태 공유, 자동 동기화, 내 주소 등)."""
+    _require_local_client(request)
+    updates: dict = {}
+    if payload.presence_enabled is not None:
+        updates["friendPresenceEnabled"] = bool(payload.presence_enabled)
+    if payload.auto_sync is not None:
+        updates["friendAutoSync"] = bool(payload.auto_sync)
+    if payload.verify is not None:
+        updates["peerVerify"] = bool(payload.verify)
+    if payload.overwrite is not None:
+        updates["peerOverwrite"] = bool(payload.overwrite)
+    if payload.sync_alt is not None:
+        updates["peerSyncAlt"] = bool(payload.sync_alt)
+    if payload.name is not None and payload.name.strip():
+        updates["peerNodeName"] = payload.name.strip()
+    if payload.node_url is not None:
+        text = payload.node_url.strip()
+        updates["peerNodeUrl"] = peer_sync.normalize_base_url(text) if text else ""
+    if updates:
+        SETTINGS.update(updates)
+        models.update_app_settings(updates)
+    return {
+        "ok": True,
+        "settings": {
+            "presence_enabled": bool(SETTINGS.get("friendPresenceEnabled", True)),
+            "auto_sync": bool(SETTINGS.get("friendAutoSync", False)),
+            "verify": bool(SETTINGS.get("peerVerify", True)),
+            "overwrite": bool(SETTINGS.get("peerOverwrite", False)),
+            "sync_alt": bool(SETTINGS.get("peerSyncAlt", True)),
+            "node_url": str(SETTINGS.get("peerNodeUrl") or ""),
+            "name": _peer_node_name(),
+        },
+    }
+
+
+@app.get("/api/friends")
+def friends_overview(request: Request) -> dict:
+    _require_local_client(request)
+    port = request.url.port or 17363
+    session = _session()
+    try:
+        rows = session.execute(select(models.Friend)).scalars().all()
+        friend_list = [_friend_local_dict(row) for row in rows]
+        requests = (
+            session.execute(
+                select(models.FriendRequest)
+                .where(models.FriendRequest.status.in_(("pending", "accepted", "rejected")))
+                .order_by(models.FriendRequest.id.desc())
+                .limit(30)
+            )
+            .scalars()
+            .all()
+        )
+        request_list = [friends.request_to_dict(row) for row in requests]
+    finally:
+        session.close()
+    return {
+        "node": {
+            **_peer_node_info(request),
+            "urls": ["http://%s:%s" % (ip, port) for ip in utils.local_ipv4_addresses()],
+            "local_url": str(request.base_url).rstrip("/"),
+            "port": port,
+        },
+        "permissions_meta": [
+            {"key": key, "label": friends.PERMISSION_LABELS[key]} for key in friends.PERMISSION_KEYS
+        ],
+        "friends": friend_list,
+        "requests": request_list,
+        "invites": [friends.invite_to_dict(item, port) for item in friends.fresh_invites(friends.load_invites(SETTINGS))],
+        "sync": _peer_state_payload(),
+        "settings": {
+            "presence_enabled": bool(SETTINGS.get("friendPresenceEnabled", True)),
+            "auto_sync": bool(SETTINGS.get("friendAutoSync", False)),
+            "verify": bool(SETTINGS.get("peerVerify", True)),
+            "overwrite": bool(SETTINGS.get("peerOverwrite", False)),
+            "sync_alt": bool(SETTINGS.get("peerSyncAlt", True)),
+            "node_url": str(SETTINGS.get("peerNodeUrl") or ""),
+        },
+    }
+
+
+@app.post("/api/friends/invite")
+def friends_invite(request: Request, payload: FriendInvitePayload) -> dict:
+    _require_local_client(request)
+    hours = float(payload.hours or friends.DEFAULT_INVITE_HOURS)
+    node = _peer_node_info(request)
+    entry, code = friends.build_invite(node, request.url.port or 17363, hours, (payload.memo or "").strip())
+    entry["code"] = code
+    entry["created_at"] = time.time()
+    invites = friends.fresh_invites(friends.load_invites(SETTINGS)) + [entry]
+    SETTINGS["friendInvites"] = invites
+    models.update_app_settings({"friendInvites": invites})
+    info = friends.invite_to_dict(entry, request.url.port or 17363)
+    return {"ok": True, **info, "node": node}
+
+
+@app.post("/api/friends/invite/revoke")
+def friends_invite_revoke(request: Request, payload: FriendInviteCodePayload) -> dict:
+    _require_local_client(request)
+    code = str(payload.code or "").strip()
+    invites = [item for item in friends.load_invites(SETTINGS) if str(item.get("code") or "") != code]
+    SETTINGS["friendInvites"] = invites
+    models.update_app_settings({"friendInvites": invites})
+    return {"ok": True, "invites": [friends.invite_to_dict(item, request.url.port or 17363) for item in invites]}
+
+
+@app.post("/api/friends/open")
+async def friends_open(request: Request, payload: FriendInviteCodePayload) -> dict:
+    """초대 링크/코드를 연 쪽: 상대에게 친구 요청을 보낸다."""
+    _require_local_client(request)
+    invite = friends.decode_invite(payload.code)
+    if not invite:
+        raise HTTPException(status_code=400, detail="초대 코드를 해석할 수 없습니다.")
+    if float(invite.get("exp") or 0) <= time.time():
+        raise HTTPException(status_code=400, detail="만료된 초대입니다. 새 링크를 받아 주세요.")
+    try:
+        url = peer_sync.normalize_base_url(invite.get("url"))
+    except peer_sync.PeerError as exc:
+        raise HTTPException(status_code=400, detail="초대에 담긴 주소가 올바르지 않습니다: %s" % exc)
+    node_id = str(invite.get("node_id") or "")
+    if not node_id:
+        raise HTTPException(status_code=400, detail="초대에 노드 정보가 없습니다.")
+    session = _session()
+    try:
+        if friends.find_friend_by_node(session, node_id) is not None:
+            return {"ok": True, "status": "already_friends"}
+        my_token = friends.new_secret()
+        request_token = friends.new_secret()
+        row = models.FriendRequest(
+            direction="out",
+            status="pending",
+            secret=str(invite.get("secret") or ""),
+            request_token=request_token,
+            node_id=node_id,
+            name=str(invite.get("name") or url),
+            url=url,
+            token=my_token,
+            memo=str(invite.get("memo") or "")[:500] or None,
+        )
+        session.add(row)
+        session.commit()
+        request_id = row.id
+    finally:
+        session.close()
+
+    info = _peer_node_info(request)
+    body = {
+        "secret": str(invite.get("secret") or ""),
+        "request_token": request_token,
+        "memo": str(invite.get("memo") or "")[:300],
+        "node": {
+            "node_id": info["node_id"],
+            "name": info["name"],
+            "url": info["url"],
+            "token": my_token,
+        },
+    }
+    try:
+        remote = await asyncio.to_thread(friends.send_request, url, body)
+    except friends.PeerError as exc:
+        session = _session()
+        try:
+            row = session.get(models.FriendRequest, request_id)
+            if row is not None:
+                row.status = "failed"
+                row.resolved_at = models._now()
+                row.memo = str(exc)[:500]
+                session.commit()
+        finally:
+            session.close()
+        raise HTTPException(status_code=502, detail="친구 요청 전송 실패: %s" % exc)
+    error_logger.log("INFO", "friend", "친구 요청 전송: %s" % url, scope="system")
+    return {"ok": True, "status": remote.get("status") or "pending", "request_id": request_id, "remote": remote}
+
+
+@app.post("/api/friends/requests/{request_id}/accept")
+async def friends_request_accept(request: Request, request_id: int) -> dict:
+    _require_local_client(request)
+    session = _session()
+    try:
+        row = session.get(models.FriendRequest, request_id)
+        if row is None or row.status != "pending" or row.direction != "in":
+            raise HTTPException(status_code=404, detail="대기 중인 받은 요청이 아닙니다.")
+        if friends.find_friend_by_node(session, row.node_id) is not None:
+            row.status = "accepted"
+            row.resolved_at = models._now()
+            session.commit()
+            return {"ok": True, "status": "already_friends"}
+        permissions, options = _friend_defaults()
+        my_token = friends.new_secret()
+        friend = models.Friend(
+            node_id=row.node_id,
+            name=row.name or row.url,
+            url=row.url,
+            my_token=my_token,
+            their_token=row.token,
+            permissions=permissions,
+            options=options,
+        )
+        session.add(friend)
+        session.flush()
+        row.status = "accepted"
+        row.resolved_at = models._now()
+        row.friend_id = friend.id
+        session.commit()
+        friend_id = friend.id
+        friend_name = friend.name
+        target_url = friend.url
+        accept_token = row.request_token
+    finally:
+        session.close()
+
+    info = _peer_node_info(request)
+    body = {
+        "request_token": accept_token,
+        "node": {"node_id": info["node_id"], "name": info["name"], "url": info["url"], "token": my_token},
+    }
+    try:
+        remote = await asyncio.to_thread(friends.send_accept, {"url": target_url, "their_token": ""}, body)
+    except friends.PeerError as exc:
+        session = _session()
+        try:
+            saved = session.get(models.Friend, friend_id)
+            if saved is not None:
+                saved.last_error = "수락 통보 실패: %s" % exc
+                session.commit()
+        finally:
+            session.close()
+        error_logger.log("ERROR", "friend", "친구 수락 통보 실패: %s (%s)" % (friend_name, exc), scope="system")
+        return {"ok": False, "error": str(exc), "friend_id": friend_id}
+    _FRIEND_STATE["presence"].pop(friend_id, None)
+    error_logger.log("SUCCESS", "friend", "친구 수락: %s (%s)" % (friend_name, target_url), scope="system")
+    await _kick_presence([friend_id], force=True)
+    return {"ok": True, "friend_id": friend_id, "remote": remote}
+
+
+@app.post("/api/friends/requests/{request_id}/reject")
+def friends_request_reject(request: Request, request_id: int) -> dict:
+    _require_local_client(request)
+    session = _session()
+    try:
+        row = session.get(models.FriendRequest, request_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="요청을 찾을 수 없습니다.")
+        row.status = "rejected"
+        row.resolved_at = models._now()
+        session.commit()
+        return {"ok": True}
+    finally:
+        session.close()
+
+
+@app.post("/api/friends/requests/{request_id}/cancel")
+def friends_request_cancel(request: Request, request_id: int) -> dict:
+    _require_local_client(request)
+    session = _session()
+    try:
+        row = session.get(models.FriendRequest, request_id)
+        if row is None or row.direction != "out" or row.status != "pending":
+            raise HTTPException(status_code=404, detail="취소할 수 있는 요청이 아닙니다.")
+        session.delete(row)
+        session.commit()
+        return {"ok": True}
+    finally:
+        session.close()
+
+
+@app.put("/api/friends/{friend_id}")
+def friends_update(request: Request, friend_id: int, payload: FriendUpdatePayload) -> dict:
+    _require_local_client(request)
+    session = _session()
+    try:
+        row = session.get(models.Friend, friend_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="친구를 찾을 수 없습니다.")
+        if payload.name is not None:
+            row.name = payload.name.strip()
+        if payload.url is not None and payload.url.strip():
+            row.url = peer_sync.normalize_base_url(payload.url)
+        if payload.memo is not None:
+            row.memo = payload.memo
+        if payload.their_token is not None:
+            row.their_token = payload.their_token.strip()
+        if payload.my_token is not None and payload.my_token.strip():
+            row.my_token = payload.my_token.strip()
+        if payload.permissions is not None:
+            row.permissions = json.dumps(friends.normalize_permissions(payload.permissions), ensure_ascii=False)
+        if payload.options is not None:
+            row.options = json.dumps(friends.normalize_options(payload.options), ensure_ascii=False)
+        session.commit()
+        return {"ok": True, "friend": _friend_local_dict(row)}
+    finally:
+        session.close()
+
+
+@app.delete("/api/friends/{friend_id}")
+async def friends_delete(request: Request, friend_id: int, notify: bool = Query(default=True)) -> dict:
+    _require_local_client(request)
+    session = _session()
+    try:
+        row = session.get(models.Friend, friend_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="친구를 찾을 수 없습니다.")
+        payload = _friend_call_dict(row)
+        node_id = _peer_node_id()
+        session.delete(row)
+        session.commit()
+    finally:
+        session.close()
+    _FRIEND_STATE["presence"].pop(friend_id, None)
+    notified = False
+    if notify and payload.get("url") and payload.get("their_token"):
+        try:
+            await asyncio.to_thread(friends.send_remove, payload, node_id)
+            notified = True
+        except Exception:
+            notified = False
+    return {"ok": True, "notified": notified}
+
+
+@app.get("/api/friends/status")
+async def friends_status(request: Request) -> dict:
+    _require_local_client(request)
+    ids = await asyncio.to_thread(_all_friend_ids)
+    if SETTINGS.get("friendPresenceEnabled", True):
+        # 아직 한 번도 확인하지 않은 친구가 있으면 짧게 기다려 첫 응답에 상태를 채운다.
+        unknown = [fid for fid in ids if not (_FRIEND_STATE["presence"].get(fid) or {}).get("checked_at")]
+        await _kick_presence(ids, wait_seconds=2.5 if unknown else 0.0)
+    return {
+        "friends": [
+            {"id": friend_id, "presence": _FRIEND_STATE["presence"].get(friend_id) or {}}
+            for friend_id in ids
+        ],
+        "sync": _peer_state_payload(),
+        "presence_enabled": bool(SETTINGS.get("friendPresenceEnabled", True)),
+    }
+
+
+@app.post("/api/friends/{friend_id}/refresh")
+async def friends_refresh(request: Request, friend_id: int) -> dict:
+    _require_local_client(request)
+    friend = await asyncio.to_thread(_friend_row, friend_id)
+    if friend is None:
+        raise HTTPException(status_code=404, detail="친구를 찾을 수 없습니다.")
+    entry = await asyncio.to_thread(_refresh_friend_presence, friend_id)
+    return {"ok": True, "presence": entry, "flags": _friend_sync_flags(friend_id)}
+
+
+@app.get("/api/friends/{friend_id}/sources")
+async def friends_sources(request: Request, friend_id: int) -> dict:
+    _require_local_client(request)
+    friend = await asyncio.to_thread(_friend_row, friend_id)
+    if friend is None:
+        raise HTTPException(status_code=404, detail="친구를 찾을 수 없습니다.")
+    payload = _friend_call_dict(friend)
+    try:
+        sources = await asyncio.to_thread(friends.fetch_sources, payload)
+    except friends.PeerError as exc:
+        status = getattr(exc, "status", None)
+        return {
+            "ok": False,
+            "hidden": status in (401, 403),
+            "error": str(exc),
+            "sources": [],
+        }
+    return {"ok": True, "hidden": False, "error": None, "sources": sources}
+
+
+@app.get("/api/friends/{friend_id}/gaps")
+async def friends_gaps(request: Request, friend_id: int) -> dict:
+    _require_local_client(request)
+    friend = await asyncio.to_thread(_friend_row, friend_id)
+    if friend is None:
+        raise HTTPException(status_code=404, detail="친구를 찾을 수 없습니다.")
+    if not friend.their_token:
+        return {"ok": False, "hidden": False, "error": "친구 토큰이 없습니다.", "report": None}
+    await _presence_now(friend_id)
+    flags = _friend_sync_flags(friend_id)
+    if not flags["online"] or flags["hidden"]:
+        return {"ok": False, "hidden": flags["hidden"], "error": flags.get("error") or "접속 상태를 확인할 수 없습니다.", "report": None}
+    options = {"dry_run": True, "pull": flags["pull"], "push": flags["push"]}
+    try:
+        report = await asyncio.to_thread(peer_sync.sync_peer, _friend_node(friend), options)
+    except peer_sync.PeerError as exc:
+        return {"ok": False, "hidden": False, "error": str(exc), "report": None}
+    return {"ok": report.get("ok", False), "hidden": False, "error": None, "report": report, "flags": flags}
+
+
+@app.post("/api/friends/{friend_id}/sync")
+async def friends_sync(request: Request, friend_id: int, payload: FriendSyncPayload) -> dict:
+    _require_local_client(request)
+    friend = await asyncio.to_thread(_friend_row, friend_id)
+    if friend is None:
+        raise HTTPException(status_code=404, detail="친구를 찾을 수 없습니다.")
+    options = {
+        "overwrite": payload.overwrite,
+        "sites": payload.sites,
+        "pull": payload.pull,
+        "push": payload.push,
+    }
+    if payload.dry_run:
+        options["dry_run"] = True
+        await _presence_now(friend_id)
+        flags = _friend_sync_flags(friend_id)
+        if not flags["online"] or flags["hidden"]:
+            return {"ok": False, "error": flags.get("error") or "접속 상태를 확인할 수 없습니다.", "reports": []}
+        if options["pull"] is None:
+            options["pull"] = flags["pull"]
+        if options["push"] is None:
+            options["push"] = flags["push"]
+        try:
+            report = await asyncio.to_thread(peer_sync.sync_peer, _friend_node(friend), options)
+        except peer_sync.PeerError as exc:
+            return {"ok": False, "error": str(exc), "reports": []}
+        return {"ok": True, "dry_run": True, "reports": [report], "flags": flags}
+    result = await _friend_start_sync(friend_id, {
+        "overwrite": options["overwrite"],
+        "sites": options["sites"],
+        "pull": options["pull"],
+        "push": options["push"],
+    })
+    if not result.get("ok"):
+        raise HTTPException(status_code=409, detail=result.get("error"))
+    return result
+
+
+@app.post("/api/friends/{friend_id}/request")
+async def friends_request_collect(request: Request, friend_id: int, payload: FriendCollectPayload) -> dict:
+    _require_local_client(request)
+    friend = await asyncio.to_thread(_friend_row, friend_id)
+    if friend is None:
+        raise HTTPException(status_code=404, detail="친구를 찾을 수 없습니다.")
+    body = {
+        "site": (payload.site or "").strip(),
+        "key": str(payload.key or "").strip(),
+        "url": (payload.url or "").strip(),
+        "folder_id": payload.folder_id,
+        "message": (payload.message or "").strip()[:300],
+    }
+    if not (body["url"] or (body["site"] and body["key"])):
+        raise HTTPException(status_code=400, detail="site+key 또는 url 이 필요합니다.")
+    try:
+        remote = await asyncio.to_thread(friends.request_collect, _friend_call_dict(friend), body)
+    except friends.PeerError as exc:
+        raise HTTPException(status_code=502, detail="수집 요청 실패: %s" % exc)
+    error_logger.log(
+        "INFO", "friend",
+        "수집 요청 전송: %s → %s" % (friend.name or friend.url, body["url"] or ("%s:%s" % (body["site"], body["key"]))),
+        scope="system",
+    )
+    return {"ok": True, "remote": remote}
 
 
 @app.get("/recommend")

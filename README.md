@@ -20,6 +20,10 @@ alternate-path sync from a single local web UI.
 - **Watcher**: periodically refreshes site sessions and collects events
 - **Reactive Rules**: keyword-pattern based auto-classification rules
 - **Alternate paths (alt/cmb)**: sync original folders via hardlink/copy, flat merge, prune
+- **Friends**: invite-link friendship between two instances, presence sharing, per-friend
+  permissions, mutual gap fill and "collect now" requests
+- **Peer sync**: two instances that archived the same source compare manifests and transfer the
+  missing files to each other (both directions, sha1-verified)
 - **Log / error analysis**: collect, classify, and track resolution of gallery-dl error logs
 - **Explorer**: server file browsing, batch move/edit/delete/run, thumbnails
 - **Remote control (QR pairing)**: control the server from a phone through a self-hosted relay
@@ -166,6 +170,78 @@ rules. It is auto-created on first run even if you don't copy it.
 > `data/`, `log/`, `*.db*`, and downloaded media are excluded via `.gitignore`. They contain
 > credentials (cookies/sessions) — never commit them.
 
+### Friends (invite link · presence · mutual gap fill)
+
+Connect to another LAFhvst user like a game friend list. There is no central server: the two
+instances talk to each other directly.
+
+1. **Node A** → **Friend** tab: set the node name and **my address** (the address the other side
+   can reach — LAN IP, Tailscale, DDNS; leave empty to auto-detect), then **초대 링크 만들기**.
+   Copy the link (or the code) and send it to your friend.
+2. **Friend**: open the link (their own app; the payload rides in the URL fragment) or paste the
+   code into **초대 코드로 요청 보내기** → a friend request is sent to A.
+3. **Node A** → **요청** card → **수락**. Both sides become friends and exchange tokens
+   automatically (no manual address/token entry).
+4. Afterwards you get, per friend: presence badge (online / offline / 상태 비공개), their source
+   count and **소스 보기**, **공백 미리보기** (what each side is missing, per source),
+   **동기화** (fills both directions), **자료 요청** (ask them to collect a source or URL right now,
+   on their machine, into their archive) and **삭제** (unfriend; the other side is notified).
+
+Per-friend permissions — what you expose to that friend:
+
+| Permission | Effect |
+| --- | --- |
+| 접속 상태 공유 (`share_status`) | online status, running jobs, source count |
+| 소스 현황 공유 (`share_sources`) | source list + manifests (enables gap comparison) |
+| 자료 내려주기 (`share_files`) | let them download files from your archive |
+| 자료 받기 (`allow_upload`) | let them push files into your archive |
+| 수집 요청 허용 (`allow_requests`) | let them ask you to collect a source/URL now |
+
+- Tokens are per friend ("my token" for them, "their token" for you), so deleting a friend revokes
+  access immediately. Invite links are single-use and expire (default 24h).
+- Every received file is re-indexed (recommendation page) and, if configured, alt paths are
+  re-synced. Transfers carry a sha1 header and are verified before an atomic rename.
+- Security: friend/peer requests are authenticated by those tokens; the configuration and sync
+  APIs (`/api/friends*`, `/api/peer/config`, `/api/peer/sync`, …) are **loopback-only**, so manage
+  friends from the machine running the app.
+- The **고급 · 수동 피어 등록** section inside the same page is the old manual address+token form.
+
+### Peer sync (fill gaps between two instances)
+
+Two LAFhvst instances that archived the **same source** (`site` + `key`) can compare their archives
+and transfer the files each side is missing — in both directions, from one action.
+
+Open the **Peer** tab on node A:
+
+1. **내 노드 (My node)** — set the node name, then **재생성** to mint a peer API token (the peer API
+   is disabled while the token is empty). Copy the token and the LAN address shown there.
+2. On node B do the same (it needs its own token).
+3. **피어 목록** on A: add `name` = B, `address` = `http://<B-ip>:17363`, `token` = B's token, then
+   **저장**. Register A on B the same way.
+4. **테스트** verifies the connection, **미리보기** shows the plan (pull/push/conflict counts per
+   source) without transferring anything, **동기화** performs the actual bidirectional sync.
+   **전체 동기화** runs all enabled peers.
+5. **옵션**: sha1 verification (on by default), *remote wins on conflict*, interval-based auto sync,
+   and alt-path resync after receiving files.
+
+How it works / limits:
+
+- Files are matched per source by **relative path + size** (media plus the matching
+  `.metadata/<rel>.json`). Sources are matched by `site`+`key`, so folder names, root folders and
+  display names may differ between the two machines — but both must use the same gallery-dl
+  filename/directory templates, otherwise paths will not line up.
+- Same path + same size is assumed identical; a same-size-but-different-content file is not
+  detected. Different size at the same path is reported as a **conflict** and skipped unless
+  *remote wins on conflict* is enabled.
+- Every transfer carries a sha1 header that the receiver verifies before an atomic rename, so
+  interrupted transfers never leave partial files (`.part` leftovers are cleaned up).
+- Received media/metadata is re-indexed immediately (recommendation page) and, if author
+  configured, alt paths are re-synced.
+- The peer API (`/api/peer/*`) requires the shared token; the configuration/sync APIs are
+  loopback-only, so configure peers from the machine running the app. The transfer is always
+  initiated by the node you press **동기화** on, so only that node needs to reach the other
+  (works over LAN, Tailscale, or a port forward; Windows Firewall may need to allow the port).
+
 ### Legacy HVST migration (separate repo)
 
 The tool that migrates the legacy HVST (`LAFhvst old`) `hvst.db` to the current `lafhvst.db` is
@@ -188,6 +264,8 @@ LAFhvst/
 │  ├─ gdl_executor.py # gallery-dl execution/config
 │  ├─ browser_manager.py / browser_watcher.py
 │  ├─ alt_paths.py    # alternate-path sync
+│  ├─ peer_sync.py    # peer sync: two-instance archive gap fill
+│  ├─ friends.py      # friends: invite link, presence, per-friend permissions
 │  ├─ app_control.py  # GUI tray / window & server lifecycle
 │  ├─ updater.py      # GitHub Releases update check/apply
 │  ├─ version.py      # app version
@@ -224,6 +302,10 @@ FastAPI + pywebview 기반의 소셜 미디어 아카이빙 엔진. [gallery-dl]
 - **Watcher**: 사이트 세션을 주기적으로 새로고침하며 이벤트 수집
 - **Reactive Rules**: 키워드 패턴 기반 자동 분류 규칙
 - **대체경로(alt/cmb)**: 원본 폴더를 하드링크/복사로 동기화, 평탄 병합, prune
+- **친구(friend)**: 초대 링크로 두 인스턴스를 친구로 연결, 접속 상태 공유, 친구별 권한,
+  상호 공백 채우기·수집 요청
+- **피어 동기화(peer)**: 같은 소스를 아카이빙한 두 인스턴스가 매니페스트를 비교해 서로 없는
+  파일을 양방향으로 전송(sha1 검증)
 - **로그/오류 분석**: gallery-dl 오류 로그 수집·분류·해결 상태 관리
 - **탐색기(Explorer)**: 서버 파일 탐색, 배치 이동/편집/삭제/실행, 썸네일
 - **HVST 이관**: 구형 `hvst.db` → `lafhvst.db` 이관 도구는 별도 저장소 [mmoisall/LAF](https://github.com/mmoisall/LAF) 참고
@@ -361,6 +443,71 @@ python main.py --serve    # 창 없이 서버만 실행 (또는 LAF_NO_GUI=1)
 > `data/`, `log/`, `*.db*`, 다운로드 결과물은 `.gitignore`로 제외된다. 쿠키·세션 등 자격증명이
 > 포함되므로 절대 커밋하지 않는다.
 
+### 친구 (초대 링크 · 상태 공유 · 상호 공백 채우기)
+
+게임 친구 목록처럼 다른 LAFhvst 사용자와 연결한다. 중앙 서버는 없고 두 인스턴스가 직접 통신한다.
+
+1. **노드 A** → **Friend** 탭: 노드 이름과 **내 주소**(상대가 접속할 주소 — LAN IP, Tailscale,
+   DDNS. 비우면 자동 추정)를 설정하고 **초대 링크 만들기**. 링크(또는 코드)를 복사해 친구에게
+   전달한다.
+2. **친구**: 링크를 열거나(자기 앱에서. 페이로드는 URL 프래그먼트에 실린다) **초대 코드로 요청
+   보내기**에 코드를 붙여넣는다 → A에게 친구 요청이 전송된다.
+3. **노드 A** → **요청** 카드 → **수락**. 양쪽이 자동으로 친구가 되고 토큰을 교환한다(주소/토큰을
+   직접 입력하지 않는다).
+4. 이후 친구별로: 접속 상태 배지(온라인/오프라인/상태 비공개), 상대 소스 수와 **소스 보기**,
+   **공백 미리보기**(소스별로 서로 없는 파일), **동기화**(양방향 채우기), **자료 요청**(상대에게
+   지금 이 소스/URL을 수집해 달라고 요청 — 상대 PC에서 실행되어 상대 아카이브에 저장),
+   **삭제**(친구 해제, 상대에게도 통보).
+
+친구별 권한 — 내가 그 친구에게 공개/허용하는 범위:
+
+| 권한 | 효과 |
+| --- | --- |
+| 접속 상태 공유 (`share_status`) | 접속 상태·진행 중 작업·소스 수 공유 |
+| 소스 현황 공유 (`share_sources`) | 소스 목록·매니페스트 공유(공백 비교 가능) |
+| 자료 내려주기 (`share_files`) | 내 아카이브에서 파일 내려주기 허용 |
+| 자료 받기 (`allow_upload`) | 상대가 내 아카이브로 파일 전송 허용 |
+| 수집 요청 허용 (`allow_requests`) | 상대가 지금 수집해 달라고 요청 허용 |
+
+- 토큰은 친구별로 발급된다("내 토큰"은 상대가 쓰고, "상대 토큰"은 내가 쓴다). 친구를 삭제하면
+  즉시 권한이 회수된다. 초대 링크는 1회용이며 만료된다(기본 24시간).
+- 수신한 파일은 즉시 재색인되고(추천 페이지), 설정되어 있으면 대체경로도 재동기화된다. 전송에는
+  sha1 헤더가 붙고 수신 측 검증 후 원자적으로 교체된다.
+- 보안: 친구/피어 요청은 토큰으로 인증하며, 설정·실행 API(`/api/friends*`, `/api/peer/config`,
+  `/api/peer/sync` …)는 **loopback 전용**이다. 앱이 도는 PC에서 관리한다.
+- 같은 페이지의 **고급 · 수동 피어 등록**은 기존 주소+토큰 직접 입력 방식이다.
+
+### 피어 동기화 (두 인스턴스의 공백 채우기)
+
+같은 소스(`site`+`key`)를 아카이빙한 두 LAFhvst 인스턴스가 각자의 아카이브를 비교해 서로 없는
+파일을 한 번의 실행으로 양방향 전송한다.
+
+노드 A에서 **Peer** 탭을 연다:
+
+1. **내 노드** — 노드 이름을 정하고 **재생성**으로 피어 API 토큰을 만든다(토큰이 비어 있으면
+   피어 API는 비활성). 토큰과 표시된 LAN 주소를 복사한다.
+2. 노드 B에서도 동일하게 자기 토큰을 만든다.
+3. A의 **피어 목록**에 `이름`=B, `주소`=`http://<B-주소>:17363`, `토큰`=B의 토큰을 넣고 **저장**.
+   B에도 A를 같은 방식으로 등록한다.
+4. **테스트**는 연결 확인, **미리보기**는 전송 없이 계획(당김/밀어줌/충돌 건수)만 계산,
+   **동기화**는 실제 양방향 전송을 수행한다. **전체 동기화**는 활성 피어 전체를 실행한다.
+5. **옵션**: sha1 무결성 검증(기본 on), 충돌 시 원격 우선, 주기 자동 동기화, 수신 후
+   대체경로 재동기화.
+
+동작 방식 / 제약:
+
+- 파일은 소스별 **상대경로 + 크기**로 매칭한다(미디어 + 대응하는 `.metadata/<rel>.json`).
+  소스는 `site`+`key` 로 매칭하므로 루트 폴더·표시 이름·저장 폴더명이 서로 달라도 된다. 단,
+  두 인스턴스가 **같은 gallery-dl 파일명/디렉터리 템플릿**을 써야 경로가 일치한다.
+- 경로와 크기가 같으면 동일 파일로 간주한다(같은 크기·다른 내용은 감지하지 못함). 같은 경로의
+  크기가 다르면 **충돌**로 보고하며, "충돌 시 원격 우선"을 켜지 않으면 건드리지 않는다.
+- 모든 전송은 sha1 헤더를 함께 보내고 수신 측이 검증한 뒤 원자적으로 교체하므로 중단되어도
+  부분 파일이 남지 않는다(`.part` 잔여물 정리).
+- 수신한 미디어/메타데이터는 즉시 재색인되고(추천 페이지), 설정되어 있으면 대체경로도 재동기화한다.
+- 피어 API(`/api/peer/*`)는 공유 토큰이 필요하고, 설정/실행 API는 loopback 전용이므로 앱이 도는
+  PC에서 설정한다. 전송은 항상 **동기화**를 누른 쪽이 시작하므로 그 노드만 상대에 접속할 수 있으면
+  된다(같은 LAN, Tailscale, 포트포워딩 모두 가능. Windows 방화벽에서 포트 허용이 필요할 수 있음).
+
 ### 구형 HVST 이관 (별도 저장소)
 
 구형 HVST(=`LAFhvst old`)의 `hvst.db` 를 현재 `lafhvst.db` 로 이관하는 도구는
@@ -383,6 +530,8 @@ LAFhvst/
 │  ├─ gdl_executor.py # gallery-dl 실행/설정
 │  ├─ browser_manager.py / browser_watcher.py
 │  ├─ alt_paths.py    # 대체경로 동기화
+│  ├─ peer_sync.py    # 피어 동기화(두 인스턴스 공백 채우기)
+│  ├─ friends.py      # 친구: 초대 링크·접속 상태·친구별 권한
 │  ├─ app_control.py  # GUI 트레이/창·서버 생명주기
 │  ├─ updater.py      # GitHub Releases 업데이트 확인/적용
 │  ├─ version.py      # 앱 버전

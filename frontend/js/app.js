@@ -488,6 +488,9 @@
     if (window.Logs) {
       window.Logs.init();
     }
+    if (window.Peer) {
+      window.Peer.init();
+    }
     if (window.SiteSuggestions) {
       window.SiteSuggestions.ensure();
     }

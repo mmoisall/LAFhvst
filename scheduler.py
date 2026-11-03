@@ -66,7 +66,7 @@ def gather_due_ids() -> list[int]:
         session.close()
 
 
-async def _loop(trigger, get_settings, alt_trigger=None) -> None:
+async def _loop(trigger, get_settings, alt_trigger=None, peer_trigger=None, friend_trigger=None) -> None:
     while True:
         try:
             settings = get_settings() or {}
@@ -76,6 +76,10 @@ async def _loop(trigger, get_settings, alt_trigger=None) -> None:
                     trigger(due_ids)
                 if alt_trigger is not None:
                     await alt_trigger()
+                if peer_trigger is not None:
+                    await peer_trigger()
+                if friend_trigger is not None:
+                    await friend_trigger()
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -83,12 +87,13 @@ async def _loop(trigger, get_settings, alt_trigger=None) -> None:
         await asyncio.sleep(TICK_SECONDS)
 
 
-def start_scheduler(trigger, get_settings, alt_trigger=None) -> asyncio.Task:
+def start_scheduler(trigger, get_settings, alt_trigger=None, peer_trigger=None, friend_trigger=None) -> asyncio.Task:
     global _task
     if _task is not None and not _task.done():
         return _task
     _task = asyncio.create_task(
-        _loop(trigger, get_settings, alt_trigger), name="lafhvst-scheduler"
+        _loop(trigger, get_settings, alt_trigger, peer_trigger, friend_trigger),
+        name="lafhvst-scheduler",
     )
     return _task
 

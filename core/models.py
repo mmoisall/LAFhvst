@@ -2928,3 +2928,50 @@ class PostIndex(Base):
     media_rel: Mapped[str | None] = mapped_column(Text, nullable=True)
     origin: Mapped[str] = mapped_column(String(20), default="file")
     indexed_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class Friend(Base):
+    """친구(상대 노드). 초대 링크 → 요청 → 수락 핸드셰이크로 만들어진다.
+
+    - ``my_token``: 내가 발급해 상대가 나를 호출할 때 쓰는 토큰.
+    - ``their_token``: 상대가 발급해 내가 상대를 호출할 때 쓰는 토큰.
+    - ``permissions``: 내가 이 친구에게 공개/허용하는 범위(JSON).
+    - ``options``: 자동 동기화 등 내 쪽 동작 옵션(JSON).
+    """
+
+    __tablename__ = "friends"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    node_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    name: Mapped[str] = mapped_column(String(255), default="")
+    url: Mapped[str] = mapped_column(String(1024), default="")
+    my_token: Mapped[str] = mapped_column(String(128), default="")
+    their_token: Mapped[str] = mapped_column(String(128), default="")
+    permissions: Mapped[str] = mapped_column(Text, default="{}")
+    options: Mapped[str] = mapped_column(Text, default="{}")
+    memo: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_status: Mapped[str] = mapped_column(Text, default="{}")
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
+class FriendRequest(Base):
+    """친구 요청(수신/발신). 초대 시크릿·요청 토큰으로 상대를 검증한다."""
+
+    __tablename__ = "friend_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    direction: Mapped[str] = mapped_column(String(10), default="in")
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    secret: Mapped[str] = mapped_column(String(128), default="", index=True)
+    request_token: Mapped[str] = mapped_column(String(128), default="", index=True)
+    node_id: Mapped[str] = mapped_column(String(64), default="")
+    name: Mapped[str] = mapped_column(String(255), default="")
+    url: Mapped[str] = mapped_column(String(1024), default="")
+    token: Mapped[str] = mapped_column(String(128), default="")
+    friend_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    memo: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
