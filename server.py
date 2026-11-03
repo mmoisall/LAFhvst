@@ -200,6 +200,9 @@ def _sse_message(event: str, data) -> bytes:
 
 _tasks: set = set()
 
+# semaphore 를 보유해 실제로 실행 중인 소스. `_running` 은 세마포어 대기까지 포함한다.
+_active: set[int] = set()
+
 _collect_sem: asyncio.Semaphore | None = None
 _collect_sem_limit: int | None = None
 
@@ -1535,8 +1538,8 @@ def scheduler_status() -> dict:
         return {
             "enabled": bool(SETTINGS.get("schedulerEnabled", True)),
             "maxConcurrency": int(SETTINGS.get("maxConcurrency") or 3),
-            "running": len(_running),
-            "running_ids": sorted(_running),
+            "running": len(_active),
+            "running_ids": sorted(_active),
             "upcoming": upcoming[:20],
         }
     finally:
@@ -1575,15 +1578,15 @@ def _build_dashboard() -> dict:
         session.close()
 
     running_ids = sorted(_running)
-    running_set = set(running_ids)
+    active_set = set(_active)
     name_by_id = {row["id"]: row.get("name") for row in sources}
 
-    # 작업 큐: 현재 실행 중(_running)
+    # 작업 큐: 실행 중(세마포어 보유) + 대기(_running 이지만 아직 시작 전)
     queue = [
         {
             "id": sid,
             "name": name_by_id.get(sid) or ("소스 #%d" % sid),
-            "state": "running",
+            "state": "running" if sid in active_set else "queued",
             "stopping": bool(
                 _cancel_tokens.get(sid) is not None and _cancel_tokens[sid].cancelled
             ),
@@ -1595,10 +1598,7 @@ def _build_dashboard() -> dict:
     sched = scheduler_status()
     upcoming = sched.get("upcoming") or []
     for item in upcoming:
-        if item["id"] in running_set:
-            item["state"] = "running"
-        else:
-            item["state"] = "queued"
+        item["state"] = "running" if item["id"] in active_set else "queued"
 
     return {
         "scheduler": {
@@ -1612,7 +1612,7 @@ def _build_dashboard() -> dict:
         "active_sources": agg.get("active_sources", 0),
         "manual_sources": agg.get("manual_sources", 0),
         "total_sources": agg.get("total_sources", 0),
-        "running_sources": len(running_ids),
+        "running_sources": len(active_set),
         "unresolved_errors": agg.get("unresolved_errors", 0),
         "trend": agg.get("trend", {"daily": [], "monthly": []}),
         "profiles": agg.get("profiles", []),
@@ -3268,6 +3268,7 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
     try:
         await sem.acquire()
         acquired = True
+        _active.add(source_id)
         session = get_session()
         try:
             source = models.get_source(session, source_id)
@@ -3531,6 +3532,7 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
     finally:
         if acquired:
             sem.release()
+        _active.discard(source_id)
         _cancel_tokens.pop(source_id, None)
         _running.discard(source_id)
 

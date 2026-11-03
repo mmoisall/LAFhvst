@@ -246,14 +246,16 @@
     }
     box.innerHTML = items.map(function (item) {
       var stopping = item.stopping === true;
+      var isRunning = item.state === "running";
       var badge = stopping
         ? '<span class="badge">정지 중</span>'
-        : '<span class="badge">진행</span>';
+        : (isRunning ? '<span class="badge">진행</span>' : '<span class="badge">대기</span>');
       var stopBtn = stopping
         ? ""
         : '<button class="btn btn-sm danger" type="button" data-stop-id="' + esc(item.id) +
           '" title="수집 정지">■</button>';
-      return '<div class="queue-item"><span class="mini-spinner"></span>' +
+      return '<div class="queue-item">' +
+        (isRunning ? '<span class="mini-spinner"></span>' : '') +
         '<span class="queue-name">' + esc(item.name || item.id) + '</span>' +
         badge + stopBtn + '</div>';
     }).join("");
