@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="LAFhvst">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=64">
+  <link rel="stylesheet" href="css/style.css?v=65">
 </head>
 <body>
   <main class="app">
@@ -640,6 +640,236 @@
         </section>
       </form>
     </section>
+
+    <section id="view-peer" class="tab-panel">
+      <header class="panel-header">
+        <h1>Friend</h1>
+      </header>
+
+      <section class="settings-card">
+        <header class="settings-card-head">
+          <h2>내 노드</h2>
+          <p class="field-help">친구에게 알려줄 이 노드의 이름과 접속 주소입니다.</p>
+        </header>
+        <div class="peer-identity">
+          <label class="setting-row">
+            <span>노드 이름</span>
+            <input type="text" id="friendNodeNameInput" placeholder="예: 거실 PC">
+          </label>
+          <div class="peer-field">
+            <span class="peer-field-label">이름 저장</span>
+            <button id="friendNodeNameSaveBtn" class="btn btn-sm primary" type="button">저장</button>
+          </div>
+          <label class="setting-row peer-field-wide">
+            <span>상대가 접속할 주소</span>
+            <input type="text" id="friendNodeUrlInput" placeholder="예: http://192.168.0.10:17363">
+          </label>
+          <div class="peer-field">
+            <span class="peer-field-label">주소 저장</span>
+            <button id="friendNodeUrlSaveBtn" class="btn btn-sm primary" type="button">저장</button>
+          </div>
+        </div>
+        <p class="field-help">
+          LAN IP · Tailscale · DDNS 주소를 넣으면 초대 링크에 이 주소가 담깁니다. 비우면 자동으로 고릅니다(현재 자동 주소: <code id="friendNodeAutoUrl" class="peer-mono-inline">-</code>).
+        </p>
+        <div class="peer-identity">
+          <div class="peer-field peer-field-wide">
+            <span class="peer-field-label">노드 ID</span>
+            <code id="friendNodeIdText" class="peer-mono">-</code>
+          </div>
+          <div class="peer-field peer-field-wide">
+            <span class="peer-field-label">이 노드 주소 후보</span>
+            <code id="friendNodeUrlsText" class="peer-mono peer-urls">-</code>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-card">
+        <header class="settings-card-head">
+          <h2>초대 링크</h2>
+          <p class="field-help">링크나 코드를 받은 사람이 자기 앱에서 열면 이 노드로 친구 요청을 보냅니다.</p>
+        </header>
+        <div class="friend-invite-form">
+          <label class="setting-row">
+            <span>만료 (시간)</span>
+            <input type="number" id="friendInviteHours" min="0.25" step="0.25" value="24">
+          </label>
+          <label class="setting-row">
+            <span>메모</span>
+            <input type="text" id="friendInviteMemo" placeholder="예: 홍길동">
+          </label>
+          <button id="friendInviteCreateBtn" class="btn primary" type="button">초대 링크 만들기</button>
+        </div>
+        <div id="friendInviteResult" class="friend-invite-result hidden"></div>
+        <h3 class="friend-sub-title">사용 가능한 초대</h3>
+        <div id="friendInviteList" class="friend-invite-list"></div>
+        <h3 class="friend-sub-title">초대 코드로 요청 보내기</h3>
+        <div class="friend-open-form">
+          <input type="text" id="friendOpenCodeInput" placeholder="초대 코드 또는 초대 링크 붙여넣기">
+          <button id="friendOpenBtn" class="btn primary" type="button">요청 보내기</button>
+        </div>
+        <p id="friendOpenResult" class="friend-open-result hidden"></p>
+      </section>
+
+      <section class="settings-card" id="friendRequestsCard">
+        <header class="settings-card-head">
+          <h2>요청</h2>
+          <p class="field-help">받은 요청을 수락하면 바로 친구가 됩니다.</p>
+        </header>
+        <div id="friendRequestsIn" class="friend-request-block hidden">
+          <h3 class="friend-sub-title">받은 요청</h3>
+          <div id="friendRequestsInList"></div>
+        </div>
+        <div id="friendRequestsOut" class="friend-request-block hidden">
+          <h3 class="friend-sub-title">보낸 요청</h3>
+          <div id="friendRequestsOutList"></div>
+        </div>
+        <p id="friendRequestsEmpty" class="empty-tip">대기 중인 요청이 없습니다.</p>
+      </section>
+
+      <section class="settings-card">
+        <header class="settings-card-head">
+          <h2>친구 목록</h2>
+          <p class="field-help">접속 상태는 5초마다(동기화 중에는 1.5초마다) 확인합니다.</p>
+        </header>
+        <div id="friendList" class="friend-list"></div>
+        <p id="friendEmpty" class="empty-tip">친구가 없습니다. 위에서 초대 링크를 보내거나 초대 코드로 요청을 보내세요.</p>
+      </section>
+
+      <section class="settings-card">
+        <header class="settings-card-head">
+          <h2>진행 / 결과</h2>
+          <p class="field-help">마지막 동기화: <span id="friendLastSyncText">-</span></p>
+        </header>
+        <div id="friendProgress" class="peer-progress hidden">
+          <p id="friendProgressText" class="peer-progress-text"></p>
+          <div class="peer-progress-track"><div id="friendProgressBar" class="peer-progress-bar"></div></div>
+        </div>
+        <div id="friendReport" class="peer-report"></div>
+      </section>
+
+      <section class="settings-card">
+        <header class="settings-card-head">
+          <h2>옵션</h2>
+          <p class="field-help">친구 기능 전체에 적용됩니다.</p>
+        </header>
+        <div class="settings-grid">
+          <label class="setting-row">
+            <span>접속 상태 자동 확인</span>
+            <input type="checkbox" id="friendPresenceToggle">
+          </label>
+          <label class="setting-row">
+            <span>전체 자동 동기화</span>
+            <input type="checkbox" id="friendAutoSyncToggle">
+          </label>
+          <label class="setting-row">
+            <span>무결성 검증 (sha1)</span>
+            <input type="checkbox" id="friendVerifyToggle">
+          </label>
+          <label class="setting-row">
+            <span class="label-help">충돌 시 원격 우선<span class="help-icon" role="button" tabindex="0" data-help="같은 파일이 양쪽에 다를 때 원격 피어의 파일로 덮어씁니다. 끄면 충돌 파일은 건너뜁니다.">?</span></span>
+            <input type="checkbox" id="friendOverwriteToggle">
+          </label>
+          <label class="setting-row">
+            <span>수신 후 대체경로 동기화</span>
+            <input type="checkbox" id="friendSyncAltToggle">
+          </label>
+        </div>
+        <div class="peer-toolbar">
+          <button id="friendOptionsSaveBtn" class="btn primary" type="button">옵션 저장</button>
+        </div>
+      </section>
+
+      <details id="friendAdvanced" class="friend-advanced">
+        <summary>고급 · 수동 피어 등록(직접 주소 입력)</summary>
+
+        <section class="settings-card">
+          <header class="settings-card-head">
+            <h2>피어 API</h2>
+            <p class="field-help">주소와 토큰을 직접 주고받는 예전 방식입니다. 초대 링크를 쓸 수 없을 때 사용하세요.</p>
+          </header>
+          <div class="peer-token-row">
+            <span class="peer-field-label">피어 API 토큰</span>
+            <code id="peerTokenText" class="peer-mono peer-token-value">-</code>
+            <button id="peerTokenToggleBtn" class="btn btn-sm" type="button">표시</button>
+            <button id="peerTokenCopyBtn" class="btn btn-sm" type="button">복사</button>
+            <button id="peerTokenRegenBtn" class="btn btn-sm danger" type="button">재생성</button>
+          </div>
+          <p id="peerTokenWarning" class="peer-warning hidden">
+            피어 API가 비활성 상태입니다(토큰 없음). 다른 노드와 동기화하려면 토큰을 생성하세요.
+            <button id="peerTokenCreateBtn" class="btn btn-sm primary" type="button">생성</button>
+          </p>
+        </section>
+
+        <section class="settings-card">
+          <header class="settings-card-head">
+            <h2>피어 목록</h2>
+            <p class="field-help">같은 소스(site/key)의 아카이브를 서로 주고받을 다른 LAFhvst 노드입니다.</p>
+          </header>
+          <div class="peer-toolbar">
+            <button id="peerSyncAllBtn" class="btn primary" type="button">전체 동기화</button>
+            <button id="peerSaveNodesBtn" class="btn" type="button">저장</button>
+            <button id="peerRefreshBtn" class="btn icon-btn" type="button" title="새로고침">↻</button>
+          </div>
+          <div id="peerTableWrap" class="peer-table-wrap hidden">
+            <table class="peer-table">
+              <thead>
+                <tr>
+                  <th>이름</th>
+                  <th>주소</th>
+                  <th>토큰</th>
+                  <th>사용</th>
+                  <th>작업</th>
+                </tr>
+              </thead>
+              <tbody id="peerTableBody"></tbody>
+            </table>
+          </div>
+          <p id="peerEmpty" class="empty-tip">등록된 피어가 없습니다. 아래에서 추가하세요.</p>
+
+          <div class="peer-add-form">
+            <input type="text" id="peerAddName" placeholder="이름 (예: 노트북)">
+            <input type="text" id="peerAddUrl" placeholder="주소 (예: http://192.168.0.10:17363)">
+            <input type="text" id="peerAddToken" placeholder="토큰">
+            <button id="peerAddBtn" class="btn primary" type="button">추가</button>
+          </div>
+
+          <div id="peerPreview" class="peer-preview hidden"></div>
+        </section>
+
+        <section class="settings-card">
+          <header class="settings-card-head">
+            <h2>수동 피어 옵션</h2>
+            <p class="field-help">수동 피어 동기화에 적용됩니다. 무결성 검증·충돌 처리·대체경로는 위 옵션과 같은 값입니다.</p>
+          </header>
+          <div class="settings-grid">
+            <label class="setting-row">
+              <span>무결성 검증 (sha1)</span>
+              <input type="checkbox" id="peerVerifyToggle">
+            </label>
+            <label class="setting-row">
+              <span>충돌 시 원격 우선</span>
+              <input type="checkbox" id="peerOverwriteToggle">
+            </label>
+            <label class="setting-row">
+              <span>수동 피어 자동 동기화</span>
+              <input type="checkbox" id="peerAutoSyncToggle">
+            </label>
+            <label class="setting-row">
+              <span>자동 동기화 주기 (시간)</span>
+              <input type="number" id="peerAutoSyncHours" min="0.25" step="0.25" value="6">
+            </label>
+            <label class="setting-row">
+              <span>수신 후 대체경로 동기화</span>
+              <input type="checkbox" id="peerSyncAltToggle">
+            </label>
+          </div>
+          <div class="peer-toolbar">
+            <button id="peerOptionsSaveBtn" class="btn primary" type="button">옵션 저장</button>
+          </div>
+        </section>
+      </details>
+    </section>
   </main>
 
   <nav class="bottom-nav">
@@ -649,6 +879,7 @@
       <button class="nav-btn" data-tab="profiles" type="button">Profiles</button>
       <button class="nav-btn" data-tab="rules" type="button">Rules</button>
       <button class="nav-btn" data-tab="log" type="button">Log</button>
+      <button class="nav-btn" data-tab="peer" type="button">Friend<span id="friendNavBadge" class="nav-badge hidden"></span></button>
       <button class="nav-btn" data-tab="settings" type="button">Settings</button>
       <span class="nav-ball" aria-hidden="true"></span>
     </div>
@@ -1066,23 +1297,24 @@
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-  <script src="js/vendor/Sortable.min.js?v=64"></script>
-  <script src="js/e2e.js?v=64"></script>
-  <script src="js/api.js?v=64"></script>
-  <script src="js/sites.js?v=64"></script>
-  <script src="js/help.js?v=64"></script>
-  <script src="js/urlsync.js?v=64"></script>
-  <script src="js/nav.js?v=64"></script>
-  <script src="js/modals.js?v=64"></script>
-  <script src="js/db.js?v=64"></script>
-  <script src="js/profiles.js?v=64"></script>
-  <script src="js/rules.js?v=64"></script>
-  <script src="js/watcher.js?v=64"></script>
-  <script src="js/logs.js?v=64"></script>
-  <script src="js/home.js?v=64"></script>
-  <script src="js/update.js?v=64"></script>
-  <script src="js/remote.js?v=64"></script>
-  <script src="js/app.js?v=64"></script>
+  <script src="js/vendor/Sortable.min.js?v=65"></script>
+  <script src="js/e2e.js?v=65"></script>
+  <script src="js/api.js?v=65"></script>
+  <script src="js/sites.js?v=65"></script>
+  <script src="js/help.js?v=65"></script>
+  <script src="js/urlsync.js?v=65"></script>
+  <script src="js/nav.js?v=65"></script>
+  <script src="js/modals.js?v=65"></script>
+  <script src="js/db.js?v=65"></script>
+  <script src="js/profiles.js?v=65"></script>
+  <script src="js/rules.js?v=65"></script>
+  <script src="js/watcher.js?v=65"></script>
+  <script src="js/logs.js?v=65"></script>
+  <script src="js/peer.js?v=65"></script>
+  <script src="js/home.js?v=65"></script>
+  <script src="js/update.js?v=65"></script>
+  <script src="js/remote.js?v=65"></script>
+  <script src="js/app.js?v=65"></script>
   <script>
     // PWA: 보안 컨텍스트(https/localhost)에서만 등록된다.
     if ("serviceWorker" in navigator) {

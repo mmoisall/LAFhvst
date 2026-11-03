@@ -660,6 +660,77 @@
       return request("/api/watcher/toggle", { method: "POST", body: payload || {} });
     },
 
+    peerConfig: function () {
+      return request("/api/peer/config");
+    },
+    peerConfigSave: function (payload) {
+      return request("/api/peer/config", { method: "POST", body: payload || {} });
+    },
+    peerTokenRegenerate: function () {
+      return request("/api/peer/token/regenerate", { method: "POST", body: {} });
+    },
+    peerTest: function (nodeId) {
+      return request("/api/peer/test", { method: "POST", body: { node_id: nodeId } });
+    },
+    peerSync: function (payload) {
+      return request("/api/peer/sync", { method: "POST", body: payload || {} });
+    },
+    peerStatus: function () {
+      return request("/api/peer/status");
+    },
+
+    friendOverview: function () {
+      return request("/api/friends");
+    },
+    friendSettingsSave: function (payload) {
+      return request("/api/friends/settings", { method: "POST", body: payload || {} });
+    },
+    friendInvite: function (payload) {
+      return request("/api/friends/invite", { method: "POST", body: payload || {} });
+    },
+    friendInviteRevoke: function (code) {
+      return request("/api/friends/invite/revoke", { method: "POST", body: { code: code } });
+    },
+    friendOpen: function (code) {
+      return request("/api/friends/open", { method: "POST", body: { code: code } });
+    },
+    friendRequestAccept: function (id) {
+      return request("/api/friends/requests/" + encodeId(id) + "/accept", { method: "POST", body: {} });
+    },
+    friendRequestReject: function (id) {
+      return request("/api/friends/requests/" + encodeId(id) + "/reject", { method: "POST", body: {} });
+    },
+    friendRequestCancel: function (id) {
+      return request("/api/friends/requests/" + encodeId(id) + "/cancel", { method: "POST", body: {} });
+    },
+    friendUpdate: function (id, payload) {
+      return request("/api/friends/" + encodeId(id), { method: "PUT", body: payload || {} });
+    },
+    friendDelete: function (id, notify) {
+      return request("/api/friends/" + encodeId(id) + (notify === false ? "?notify=false" : ""), { method: "DELETE" });
+    },
+    friendStatus: function () {
+      return request("/api/friends/status");
+    },
+    friendRefresh: function (id) {
+      return request("/api/friends/" + encodeId(id) + "/refresh", { method: "POST", body: {} });
+    },
+    friendSources: function (id) {
+      return request("/api/friends/" + encodeId(id) + "/sources");
+    },
+    friendGaps: function (id) {
+      return request("/api/friends/" + encodeId(id) + "/gaps");
+    },
+    friendSync: function (id, payload) {
+      return request("/api/friends/" + encodeId(id) + "/sync", {
+        method: "POST",
+        body: payload || { dry_run: false }
+      });
+    },
+    friendRequestCollect: function (id, payload) {
+      return request("/api/friends/" + encodeId(id) + "/request", { method: "POST", body: payload || {} });
+    },
+
     getVersion: function () {
       return request("/api/version");
     },

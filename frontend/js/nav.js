@@ -7,7 +7,8 @@
     profiles: "view-profiles",
     rules: "view-rules",
     log: "view-log",
-    settings: "view-settings"
+    settings: "view-settings",
+    peer: "view-peer"
   };
 
   function panels() {
@@ -67,6 +68,9 @@
     }
     if (name === "settings" && window.Watcher && window.Watcher.refreshStatus) {
       window.Watcher.refreshStatus();
+    }
+    if (name === "peer" && window.Peer && window.Peer.refresh) {
+      window.Peer.refresh();
     }
   }
 
