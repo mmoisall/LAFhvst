@@ -1,13 +1,13 @@
 # STATUS — LAFhvst 운영 (24h 상주)
 
-갱신: 2026-11-03 21:00 KST (7h 점검 #1) · 담당: main 오케스트레이터
+갱신: 2026-11-04 00:00 KST (7h 점검 #2) · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
-- 현재: 서버 정상(pid 6640, `/api/settings`·`/api/dashboard/live` 200), 소스 217/폴더 83, 큐 130→91 감소 중(active 8), `server.err` 오류 없음, 디스크 C 304G·D 541G 여유.
-- 다음: 큐 소진 확인 → **14:00 통제 재시작 슬롯**에 새 코드 반영(§참고 2) → 트위터 재로그인 안내.
-- 검증(최근 변경 `3f9d041`까지): `pytest tests -q` 153 passed, `py_compile`/`node --check` OK, Friend 탭·초대 생성 브라우저 실측, 대시보드 큐 스모크 통과.
-- 블로커(사용자 조치): **Twitter 프로필 1 재로그인** — `AuthRequired`(쿠키 2026-10-12, 최근 1h 61건), 상태 `잠금`. e621 451 5건은 VPN 필요(문서화된 한계).
-- 최근커밋: `3f9d041` 운영지침 · `eb50546` 큐/실행 분리 · `9b96c81` friends merge.
+- 현재: 서버 정상(pid 6640, `/api/settings`·`/api/dashboard/live` 200), 큐 91→3 소진(active 3, gallery-dl 2), `server.err` 오류 없음, 디스크 C 303G·D 541G 여유.
+- 다음: **14:00 통제 재시작 슬롯**에 새 코드 반영(§참고 2) → 트위터 재로그인 안내.
+- 검증: `pytest tests -q` 158 passed, `py_compile`/`node --check` OK. 오탐 파싱 수정 `09a7490`.
+- 블로커(사용자 조치): **Twitter 프로필 1 재로그인** — `AuthRequired`(최근 3h 42건), 상태 `잠금`. e621 451·deviantart wixmp 403은 외부/문서화된 한계.
+- 최근커밋: `09a7490` 파싱 오탐 수정 · `3f9d041` 운영지침 · `eb50546` 큐/실행 분리.
 
 ## 즉시 조치 완료
 1. **Friends/Peer 작업 병합**: grand-dog 워크트리(base `427a31d`, +2,810줄, 미커밋) → `friends-wip.patch` 보존 후 main 기준 새 워크트리(`.paseo/worktrees/grand-dog-v2`)에 `git apply --3way` 재적용. 충돌 3파일(server.py 6블록, index.html, style.css) 해소.
@@ -58,6 +58,9 @@
 - [ ] `gallery-dl_error.log` 453KB / open 로그 5,554건 정리 정책 결정(자동 resolve 금지, 수동 승인).
 
 ## 점검이력 (7h)
+- 2026-11-04 00:00 #2 — `/api/settings` 200, `/api/dashboard/live` 200. 큐 91→3(active 3, gallery-dl 2), open 5,630→5,921(최근 3h: run 170 / system 111 / auth 42 / network 9 / short_rate 2 / title 1, 해결 57). `server.err` 200B. `gallery-dl_error.log` 493KB. 디스크 C 303G·D 541G.
+  - **수정** `09a7490`: gallery-dl `# <path>`(건너뜀 표시)을 오류로 저장하던 문제 + HTTP 코드 부분문자열 매칭(`042915`→`429`) 오탐. `tests/test_gdl_parse.py` 5건 추가, 전체 158 passed. 17363 반영은 14:00 재시작 시.
+  - 기존에 이미 저장된 `#` 계열 오탐 행은 삭제하지 않음(로그 정리 정책 승인 대기).
 - 2026-11-03 21:00 #1 — `/api/settings` 200, `/api/dashboard/live` 200. 큐 91(구코드라 전부 `running` 표기, 실제 gallery-dl 8), open 5,554→5,630(최근 1h: run 156 / auth 61 / system 69 / network 2 / title 1). `log/server.err` 200B(기동 로그만), `gallery-dl_error.log` 473KB(단일 URL 수집 재시도 로그). 디스크 C 304G·D 541G. 워치독 Ready(21:03 차기). 코드 오류 없음 → 변경/재시작 없음.
 
 ## 참고
