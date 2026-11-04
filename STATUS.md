@@ -1,13 +1,13 @@
 # STATUS — LAFhvst 운영 (24h 상주)
 
-갱신: 2026-11-04 07:00 KST (7h 점검 #3) · 담당: main 오케스트레이터
+갱신: 2026-11-04 14:05 KST (7h 점검 #4 = 통제 재시작 완료) · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
-- 현재: 서버 정상(pid 6640, `/api/settings`·`/api/dashboard/live` 200), 큐 2(active 2), `server.err` 오류 없음, 디스크 C 304G·D 541G 여유.
-- 다음: **14:00 통제 재시작 슬롯**에 새 코드(`eb50546`·`09a7490`) 반영 → 트위터 재로그인 안내.
-- 검증: 최근 변경 `09a7490`까지 `pytest tests -q` 158 passed, `py_compile`/`node --check` OK. 이번 점검 코드 변경 없음.
-- 블로커(사용자 조치): **Twitter 프로필 1 재로그인** — `AuthRequired`(최근 7h 94건), 상태 `잠금`. e621 451·deviantart wixmp 403·Cloudflare는 외부/문서화된 한계.
-- 최근커밋: `09a7490` 파싱 오탐 수정 · `3e445bd` 점검#2 · `3f9d041` 운영지침.
+- 현재: **새 코드 가동 중**(pid 26304, `/api/settings` 200, `/api/friends`·`/api/peer/config` 200, `peer.js?v=66`), 스케줄러 정상(active 1/8), `server.err` 오류 없음, 디스크 C 304G·D 541G.
+- 다음: 21:00 점검에서 `queued`/`running` 분리·신규 오탐 0건 확인 → 트위터 재로그인 안내 유지.
+- 검증: 재시작 전 `pytest tests -q` 158 passed(`09a7490`), 재시작 후 `/api/settings` 200 + `scheduler.running`=1(≤8) + gallery-dl 1 + source 255 `running` 확인.
+- 블로커(사용자 조치): **Twitter 프로필 1 재로그인** — `AuthRequired`(재시작 전 7h 94건), 상태 `잠금`. e621 451·deviantart wixmp 403·Cloudflare는 외부 한계.
+- 최근커밋: `09a7490` 파싱 오탐 수정 · `0356851` 점검#3 · `3e445bd` 점검#2.
 
 ## 즉시 조치 완료
 1. **Friends/Peer 작업 병합**: grand-dog 워크트리(base `427a31d`, +2,810줄, 미커밋) → `friends-wip.patch` 보존 후 main 기준 새 워크트리(`.paseo/worktrees/grand-dog-v2`)에 `git apply --3way` 재적용. 충돌 3파일(server.py 6블록, index.html, style.css) 해소.
@@ -52,12 +52,20 @@
 6. **시간 규칙**: KST 15:00–19:00 신규 작업/장기 실행 금지, 14:30 체크포인트. 상주 서버는 계속 구동.
 
 ## 알려진 이슈 / 다음 작업
-- [x] `scheduler.running` 이 대기 작업까지 포함해 130으로 표시(실제 프로세스 8) — `_active` 분리(`eb50546`). **재시작 후** 17363 에 반영된다.
+- [x] `scheduler.running` 이 대기 작업까지 포함해 130으로 표시(실제 프로세스 8) — `_active` 분리(`eb50546`). 2026-11-04 14:00 재시작으로 **17363 에 반영 완료**.
+- [x] Friends/Peer 기능 프로덕션 반영 — 14:00 재시작 후 `/api/friends`·`/api/peer/config` 200, `peer.js?v=66` 확인.
 - [ ] Twitter 쿠키 재로그인(프로필 1, `data/profiles/prof_twi_1/cookies.txt` 2026-10-12). 인증 실패가 반복되면 `gdl_executor` 가 프로파일을 `잠금` 으로 바꾸므로, 재로그인 후 프로필 상태도 `정상` 으로 되돌려야 한다.
-- [ ] 재시작 백로그 소진 후 Friends 기능 프로덕션 반영(현재 17363 은 병합 전 코드). 워치독이 재기동하면 자동 반영된다.
-- [ ] `gallery-dl_error.log` 453KB / open 로그 5,554건 정리 정책 결정(자동 resolve 금지, 수동 승인).
+- [ ] `gallery-dl_error.log` 537KB / open 로그 7,181건 정리 정책 결정(자동 resolve 금지, 수동 승인). `#` 오탐·재시도 WARN 포함.
 
 ## 점검이력 (7h)
+- 2026-11-04 14:00 #4 — **통제 재시작 완료**. 사전: settings/live 200, 큐 2(active 2, gallery-dl 2), open 7,181.
+  1. `POST /api/scheduler/toggle {"enabled":false}` → `{"ok":true,"enabled":false}`.
+  2. active 소스 189·266 `stop` → `{"ok":true,"stopping":true}` → 5초 후 큐 0, gallery-dl 0.
+  3. 리스너 pid 6640 확인(`python.exe main.py --serve`) → `taskkill /F` → 포트 free.
+  4. `tools\server_autostart.ps1` → exit 0, 새 리스너 pid 26304, `/api/settings` 200.
+  5. 신코드 확인: `/api/friends` 200, `/api/peer/config` 200, `peer.js?v=66`.
+  6. `{"enabled":true}` 재개 → 30초 tick 후 source 255 `running`, `scheduler.running`=1(≤8), gallery-dl 1. `queued` 상태 필드도 응답에 노출.
+  - `server.err` 교체 후 오류 0(기동 로그 3줄). open 7,181은 재시작 전 누적분 그대로(자동 삭제 없음).
 - 2026-11-04 07:00 #3 — `/api/settings` 200, `/api/dashboard/live` 200. 큐 2(active 2), open 5,921→6,524(최근 7h: run 324 / system 190 / auth 94 / network 19 / short_rate 2). `server.err` 200B. `gallery-dl_error.log` 537KB. 디스크 C 304G·D 541G. 워치독 Ready. 코드 변경 없음.
   - 관찰: open 6,524 중 **3,021건이 `WARN` "동일 오류 재시도 N/M"** — 실패 1건이 (재시도 WARN 2 + system ERROR 1 + auth ERROR 1)로 4행 적재되어 "미해결 에러"가 부풀려짐. 오탐은 아니므로 이번엔 변경하지 않음(레벨 INFO 하향 또는 대시보드 집계 분리 중 선택 필요).
   - `#` 계열 오탐 89행은 14:00 재시작 전까지 계속 누적(구코드).
