@@ -1,13 +1,13 @@
 # STATUS — LAFhvst 운영 (24h 상주)
 
-갱신: 2026-11-04 14:05 KST (7h 점검 #4 = 통제 재시작 완료) · 담당: main 오케스트레이터
+갱신: 2026-11-04 21:00 KST (7h 점검 #5) · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
-- 현재: **새 코드 가동 중**(pid 26304, `/api/settings` 200, `/api/friends`·`/api/peer/config` 200, `peer.js?v=66`), 스케줄러 정상(active 1/8), `server.err` 오류 없음, 디스크 C 304G·D 541G.
-- 다음: 21:00 점검에서 `queued`/`running` 분리·신규 오탐 0건 확인 → 트위터 재로그인 안내 유지.
-- 검증: 재시작 전 `pytest tests -q` 158 passed(`09a7490`), 재시작 후 `/api/settings` 200 + `scheduler.running`=1(≤8) + gallery-dl 1 + source 255 `running` 확인.
-- 블로커(사용자 조치): **Twitter 프로필 1 재로그인** — `AuthRequired`(재시작 전 7h 94건), 상태 `잠금`. e621 451·deviantart wixmp 403·Cloudflare는 외부 한계.
-- 최근커밋: `09a7490` 파싱 오탐 수정 · `0356851` 점검#3 · `3e445bd` 점검#2.
+- 현재: 신코드 정상(pid 26304, settings/live 200), 스케줄러 active 5/8, 큐 5(대기 0), `server.err` 오류 0, 디스크 C 301G·D 541G.
+- 다음: 00:00 점검 계속, Twitter 재로그인 안내 유지. 오탐 파싱 수정 효과 확인됨(재시작 후 `#` 오류 0건).
+- 검증: `09a7490` 배포 후 `#` 계열 오류 0건(이전 ~8건/7h), open 7,181→7,954(재시도 WARN 353 + auth 252 중심). 전체 스위트 158 passed 유지.
+- 블로커(사용자 조치): **Twitter 프로필 1 재로그인** — `AuthRequired`(재시작 후 126건), 상태 `잠금`. e621 451·wixmp 403·Cloudflare·danbooru reset은 외부.
+- 최근커밋: `a961e88` 점검#4/재시작 · `09a7490` 파싱 오탐 수정 · `0356851` 점검#3.
 
 ## 즉시 조치 완료
 1. **Friends/Peer 작업 병합**: grand-dog 워크트리(base `427a31d`, +2,810줄, 미커밋) → `friends-wip.patch` 보존 후 main 기준 새 워크트리(`.paseo/worktrees/grand-dog-v2`)에 `git apply --3way` 재적용. 충돌 3파일(server.py 6블록, index.html, style.css) 해소.
@@ -55,9 +55,12 @@
 - [x] `scheduler.running` 이 대기 작업까지 포함해 130으로 표시(실제 프로세스 8) — `_active` 분리(`eb50546`). 2026-11-04 14:00 재시작으로 **17363 에 반영 완료**.
 - [x] Friends/Peer 기능 프로덕션 반영 — 14:00 재시작 후 `/api/friends`·`/api/peer/config` 200, `peer.js?v=66` 확인.
 - [ ] Twitter 쿠키 재로그인(프로필 1, `data/profiles/prof_twi_1/cookies.txt` 2026-10-12). 인증 실패가 반복되면 `gdl_executor` 가 프로파일을 `잠금` 으로 바꾸므로, 재로그인 후 프로필 상태도 `정상` 으로 되돌려야 한다.
-- [ ] `gallery-dl_error.log` 537KB / open 로그 7,181건 정리 정책 결정(자동 resolve 금지, 수동 승인). `#` 오탐·재시도 WARN 포함.
+- [ ] `gallery-dl_error.log` 537KB / open 로그 7,954건 정리 정책 결정(자동 resolve 금지, 수동 승인). `#` 오탐·재시도 WARN 포함.
 
 ## 점검이력 (7h)
+- 2026-11-04 21:00 #5 — settings/live 200, 스케줄러 active 5/8, 큐 5(대기 0), gallery-dl 5. `server.err` 201B(기동 로그만). `gallery-dl_error.log` 641KB. 디스크 C 301G·D 541G. 워치독 Ready. 코드 변경 없음.
+  - **수정 효과 확인**: 재시작(05:00 UTC) 이후 `#` 계열 오탐 **0건**(직전 7h 8건). `scheduler` 카테고리 2건은 재시작 절차의 toggle 기록(INFO/resolved).
+  - open 7,181→7,954(신규: run 400 / system 242 / auth 126 / network 25 / short_rate 3). run 353건은 재시도 WARN으로 실패 1건당 2행 — 집계 정책 미정 유지.
 - 2026-11-04 14:00 #4 — **통제 재시작 완료**. 사전: settings/live 200, 큐 2(active 2, gallery-dl 2), open 7,181.
   1. `POST /api/scheduler/toggle {"enabled":false}` → `{"ok":true,"enabled":false}`.
   2. active 소스 189·266 `stop` → `{"ok":true,"stopping":true}` → 5초 후 큐 0, gallery-dl 0.
