@@ -1,13 +1,13 @@
 # STATUS — LAFhvst 운영 (24h 상주)
 
-갱신: 2026-11-05 07:00 KST (7h 점검 #7) · 담당: main 오케스트레이터
+갱신: 2026-11-05 14:00 KST (7h 점검 #8) · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
-- 현재: 신코드 정상(pid 26304, settings/live 200), 스케줄러 active 2/8, 큐 2(대기 0), `server.err` 오류 0, 디스크 C 299G·D 541G.
-- 다음: 14:00 점검(재시작은 수집 0일 때만). 오탐 `#` 0건 유지. Twitter 재로그인 안내 유지.
-- 검증: 재시작 후 `#` 계열 오류 0건 유지, open 8,257→8,894(최근 7h: run 320 / system 208 / auth 102 / network 18). 코드 변경 없음.
-- 블로커(사용자 조치): **Twitter 프로필 1 재로그인** — `AuthRequired`(최근 7h 102건), 상태 `잠금`. e621 451·wixmp 403·Cloudflare·danbooru reset은 외부.
-- 최근커밋: `5cffbcb` 점검#6 · `dec2e8b` 점검#5 · `a961e88` 점검#4/재시작.
+- 현재: 신코드 정상(pid 26304, settings/live 200), 스케줄러 active 2/8, 큐 2(대기 0), `server.err` 오류 0, 디스크 C 301G·D 541G.
+- 다음: 21:00 점검. 재시작 불필요(이미 신코드). 오탐 `#` 0건 유지. Twitter 재로그인 안내 유지.
+- 검증: 재시작 후 `#` 계열 오류 0건 유지, open 8,894→9,466(최근 7h: run 289 / system 176 / auth 94 / network 20). 코드 변경 없음.
+- 블로커(사용자 조치): **Twitter 프로필 1 재로그인** — `AuthRequired`(최근 7h 94건), 상태 `잠금`. e621 451·wixmp 403·Cloudflare·danbooru/paheal reset은 외부.
+- 최근커밋: `82ce60a` 점검#7 · `5cffbcb` 점검#6 · `dec2e8b` 점검#5.
 
 ## 즉시 조치 완료
 1. **Friends/Peer 작업 병합**: grand-dog 워크트리(base `427a31d`, +2,810줄, 미커밋) → `friends-wip.patch` 보존 후 main 기준 새 워크트리(`.paseo/worktrees/grand-dog-v2`)에 `git apply --3way` 재적용. 충돌 3파일(server.py 6블록, index.html, style.css) 해소.
@@ -55,9 +55,11 @@
 - [x] `scheduler.running` 이 대기 작업까지 포함해 130으로 표시(실제 프로세스 8) — `_active` 분리(`eb50546`). 2026-11-04 14:00 재시작으로 **17363 에 반영 완료**.
 - [x] Friends/Peer 기능 프로덕션 반영 — 14:00 재시작 후 `/api/friends`·`/api/peer/config` 200, `peer.js?v=66` 확인.
 - [ ] Twitter 쿠키 재로그인(프로필 1, `data/profiles/prof_twi_1/cookies.txt` 2026-10-12). 인증 실패가 반복되면 `gdl_executor` 가 프로파일을 `잠금` 으로 바꾸므로, 재로그인 후 프로필 상태도 `정상` 으로 되돌려야 한다.
-- [ ] `gallery-dl_error.log` 537KB / open 로그 8,894건 정리 정책 결정(자동 resolve 금지, 수동 승인). `#` 오탐·재시도 WARN 포함.
+- [ ] `gallery-dl_error.log` 537KB / open 로그 9,466건 정리 정책 결정(자동 resolve 금지, 수동 승인). `#` 오탐·재시도 WARN 포함.
 
 ## 점검이력 (7h)
+- 2026-11-05 14:00 #8 — settings/live 200, 스케줄러 active 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 201B(기동 로그만). `gallery-dl_error.log` 752KB. 디스크 C 301G·D 541G. 워치독 Ready. 코드 변경 없음, 재시작 불필요(이미 신코드).
+  - open 8,894→9,466(최근 7h: run 289 / system 176 / auth 94 / network 20 / short_rate 3). `#` 오탐 0건 유지. untracked `docs/` 산출물 미개입.
 - 2026-11-05 07:00 #7 — settings/live 200, 스케줄러 active 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 201B(기동 로그만). `gallery-dl_error.log` 710KB. 디스크 C 299G·D 541G. 워치독 Ready. 코드 변경 없음.
   - open 8,257→8,894(최근 7h: run 320 / system 208 / auth 102 / network 18 / short_rate 3). `#` 오탐 0건 유지. untracked `docs/DESIGN_RECOMMEND.md`·`docs/design/` 는 사용자 산출물로 미개입.
 - 2026-11-05 00:00 #6 — settings/live 200, 스케줄러 active 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 201B(기동 로그만). `gallery-dl_error.log` 664KB. 디스크 C 301G·D 541G. 워치독 Ready. 코드 변경 없음.
