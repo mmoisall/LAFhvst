@@ -3728,6 +3728,9 @@ def recommendations(
             "recent": post_index.section_recent(
                 session, days_value, limit, site_value, include, query_value, weights
             ),
+            "fresh_drops": post_index.section_fresh_drops(
+                session, days_value, min(limit, 8), site_value, include, query_value, weights
+            ),
             "popular": post_index.section_popular(
                 session,
                 days_value,

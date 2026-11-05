@@ -14,7 +14,7 @@ import re
 import statistics
 from datetime import datetime, timedelta
 
-from . import utils
+from . import site_url, utils
 from .models import PostIndex, select
 
 MEDIA_EXTENSIONS = set(utils.IMAGE_EXTENSIONS) | {
@@ -47,6 +47,21 @@ _METRIC_KEYS = {
     "quotes": ("quote_count",),
     "bookmarks": ("bookmark_count", "bookmarked_count", "bookmarks"),
     "views": ("view_count", "views", "play_count"),
+}
+
+_METRIC_ALIASES = {
+    "like": ("likes", "like"),
+    "likes": ("likes", "like"),
+    "retweet": ("retweets", "retweet"),
+    "retweets": ("retweets", "retweet"),
+    "bookmark": ("bookmarks", "bookmark"),
+    "bookmarks": ("bookmarks", "bookmark"),
+    "reply": ("replies", "reply"),
+    "replies": ("replies", "reply"),
+    "quote": ("quotes", "quote"),
+    "quotes": ("quotes", "quote"),
+    "view": ("views", "view"),
+    "views": ("views", "view"),
 }
 
 _DATE_KEYS = (
@@ -145,6 +160,30 @@ def _tags_of(info):
     return []
 
 
+def _is_url(value) -> bool:
+    return bool(re.match(r"^https?://", _as_text(value), re.IGNORECASE))
+
+
+def _clean_uploader_name(raw, fallback=""):
+    """uploader_name 이 URL 형태일 때 핸들/마지막 경로 세그먼트로 정규화한다."""
+    text = _as_text(raw)
+    fb = _as_text(fallback)
+    if not text:
+        return _clean_uploader_name(fb) if fb else ""
+    if _is_url(text):
+        if fb and not _is_url(fb):
+            return fb
+        _, extracted = site_url.url_to_site_key(text)
+        if extracted:
+            return extracted
+        stripped = text.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+        if "/" in stripped:
+            tail = stripped.rsplit("/", 1)[-1].strip()
+            if tail:
+                return tail
+    return text
+
+
 def _uploader_of(info, source):
     name = ""
     key = ""
@@ -157,7 +196,11 @@ def _uploader_of(info, source):
             name = _as_text(value)
         if name or key:
             break
-    return key or _as_text(source.get("key")), name or _as_text(source.get("name"))
+    src_key = _clean_uploader_name(source.get("key"))
+    src_name = _clean_uploader_name(source.get("name"), src_key)
+    clean_key = _clean_uploader_name(key) or src_key
+    clean_name = _clean_uploader_name(name, clean_key) or src_name
+    return clean_key, clean_name
 
 
 def parse_filename(name):
@@ -210,19 +253,40 @@ def _load_info(path):
 
 
 def _post_url(site, author, post_id):
+    raw_author = _as_text(author)
+    clean_author = _clean_uploader_name(raw_author)
+    clean_post = _clean_uploader_name(post_id) if _is_url(post_id) else _as_text(post_id)
     template = _URL_TEMPLATES.get((site or "").lower())
     if not template:
-        return None
+        return raw_author if _is_url(raw_author) else None
     try:
-        return template.format(author=author or "_", post=post_id or "")
+        return template.format(author=clean_author or "_", post=clean_post or "")
     except Exception:
         return None
 
 
+def _clean_post_url(url, site=None, author=None, post_id=None):
+    text = _as_text(url)
+    if not text:
+        return _post_url(site, author, post_id)
+    nested = re.search(r"^https?://[^/]+/.+?(https?://.+)$", text, re.IGNORECASE)
+    if nested:
+        inner = nested.group(1)
+        return _post_url(site, inner, post_id) or inner
+    return text
+
+
 def _engagement(counts, weights):
     total = 0.0
+    if not counts or not weights:
+        return total
     for field, weight in weights.items():
-        total += float(counts.get(field, 0) or 0) * float(weight or 0)
+        val = 0
+        for alias in _METRIC_ALIASES.get(field, (field,)):
+            if alias in counts and counts[alias] is not None:
+                val = counts[alias]
+                break
+        total += float(val or 0) * float(weight or 0)
     return total
 
 
@@ -234,8 +298,8 @@ def _row_engagement(row, weights):
 
 def _post_from_media(path, rel, name, info, source):
     site = (source.get("site") or "").strip().lower()
-    uploader_key = _as_text(source.get("key"))
-    uploader_name = _as_text(source.get("name"))
+    uploader_key = _clean_uploader_name(source.get("key"))
+    uploader_name = _clean_uploader_name(source.get("name"), uploader_key)
     post_id = ""
     posted = None
     title = None
@@ -271,11 +335,11 @@ def _post_from_media(path, rel, name, info, source):
         if posted is None:
             posted = parsed.get("posted_at")
         if not uploader_name:
-            uploader_name = _as_text(parsed.get("author")) or uploader_name
+            uploader_name = _clean_uploader_name(parsed.get("author")) or uploader_name
         if not site:
             site = _as_text(parsed.get("site")).lower() or site
         if parsed.get("author") and not uploader_key:
-            uploader_key = _as_text(parsed["author"])
+            uploader_key = _clean_uploader_name(parsed["author"])
 
     if posted is None:
         try:
@@ -286,8 +350,7 @@ def _post_from_media(path, rel, name, info, source):
     if not post_id:
         post_id = os.path.splitext(name)[0]
 
-    if not post_url:
-        post_url = _post_url(site, uploader_name or uploader_key, post_id)
+    post_url = _clean_post_url(post_url, site, uploader_name or uploader_key, post_id)
 
     return {
         "site": site or "unknown",
@@ -472,9 +535,11 @@ def _window_rows(session, days, site=None, include_sensitive=False, query=None):
             row
             for row in rows
             if needle in (row.uploader_name or "").lower()
+            or needle in (row.uploader_key or "").lower()
             or needle in (row.title or "").lower()
             or needle in (row.post_id or "").lower()
             or needle in (row.site or "").lower()
+            or needle in (row.tags or "").lower()
         ]
     return rows
 
@@ -517,16 +582,62 @@ def _normalized_scores(rows, weights):
     return scores
 
 
-def _row_to_dict(row, score=None, engagement=None):
+def _source_meta_map(session):
+    """source_id -> {'folder_name': str} 매핑을 조회한다(실패 시 빈 dict)."""
+    if session is None:
+        return {}
+    try:
+        from .models import Folder, Source
+
+        folders = {
+            row.id: (row.name or "", row.parent_id)
+            for row in session.execute(select(Folder)).scalars().all()
+        }
+    except Exception:
+        folders = {}
+
+    def _folder_path(folder_id):
+        parts = []
+        seen = set()
+        cur = folder_id
+        while cur and cur in folders and cur not in seen:
+            seen.add(cur)
+            name, parent_id = folders[cur]
+            if name:
+                parts.append(name)
+            cur = parent_id
+        return "/".join(reversed(parts))
+
+    result = {}
+    try:
+        from .models import Source
+
+        for src in session.execute(select(Source)).scalars().all():
+            result[src.id] = {
+                "folder_name": _folder_path(src.folder_id) if src.folder_id else "",
+            }
+    except Exception:
+        pass
+    return result
+
+
+def _row_to_dict(row, score=None, engagement=None, folder_name=None):
+    clean_key = _clean_uploader_name(row.uploader_key, row.uploader_name)
+    clean_name = _clean_uploader_name(row.uploader_name, clean_key)
+    clean_url = _clean_post_url(
+        row.post_url, row.site, clean_name or clean_key, row.post_id
+    )
     return {
         "id": row.id,
         "source_id": row.source_id,
         "site": row.site,
-        "uploader": row.uploader_key or row.uploader_name,
-        "uploader_name": row.uploader_name,
+        "uploader": clean_key or clean_name,
+        "uploader_name": clean_name or clean_key,
         "post_id": row.post_id,
-        "url": row.post_url,
+        "url": clean_url,
         "posted_at": row.posted_at.isoformat() if row.posted_at else None,
+        "indexed_at": row.indexed_at.isoformat() if getattr(row, "indexed_at", None) else None,
+        "folder_name": folder_name or "",
         "title": row.title,
         "media_count": row.media_count or 0,
         "tags": json.loads(row.tags or "[]"),
@@ -557,9 +668,48 @@ def section_recent(
     session, days=30, limit=24, site=None, include_sensitive=False, query=None, weights=None
 ):
     weights = weights or DEFAULT_WEIGHTS
+    meta_map = _source_meta_map(session)
     rows = _sort_recent(_window_rows(session, days, site, include_sensitive, query))
     return [
-        _row_to_dict(row, engagement=_row_engagement(row, weights)) for row in rows[:limit]
+        _row_to_dict(
+            row,
+            engagement=_row_engagement(row, weights),
+            folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
+        )
+        for row in rows[:limit]
+    ]
+
+
+def section_fresh_drops(
+    session, days=30, limit=6, site=None, include_sensitive=False, query=None, weights=None
+):
+    """내 소스 새 글: 소스별 최신 수집 게시물을 중복 없이 우선 추출한다."""
+    weights = weights or DEFAULT_WEIGHTS
+    meta_map = _source_meta_map(session)
+    rows = _sort_recent(_window_rows(session, days, site, include_sensitive, query))
+    scores = _normalized_scores([r for r in rows if r.has_engagement], weights)
+    picked = []
+    seen_sources = set()
+    overflow = []
+    for row in rows:
+        src_key = row.source_id or (row.site, row.uploader_key or row.uploader_name)
+        if src_key not in seen_sources:
+            seen_sources.add(src_key)
+            picked.append(row)
+        else:
+            overflow.append(row)
+        if len(picked) >= limit:
+            break
+    if len(picked) < limit:
+        picked.extend(overflow[: limit - len(picked)])
+    return [
+        _row_to_dict(
+            row,
+            score=scores.get(row.id) if row.has_engagement else None,
+            engagement=_row_engagement(row, weights),
+            folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
+        )
+        for row in picked[:limit]
     ]
 
 
@@ -568,6 +718,7 @@ def section_popular(
     include_sensitive=False, query=None, weights=None,
 ):
     weights = weights or DEFAULT_WEIGHTS
+    meta_map = _source_meta_map(session)
     rows = [row for row in _window_rows(session, days, site, include_sensitive, query) if row.has_engagement]
     rows = [row for row in rows if _row_engagement(row, weights) >= float(min_engagement or 0)]
     scores = _normalized_scores(rows, weights)
@@ -575,7 +726,12 @@ def section_popular(
         key=lambda row: (scores.get(row.id, 0.0), _row_engagement(row, weights)), reverse=True
     )
     return [
-        _row_to_dict(row, scores.get(row.id, 0.0), _row_engagement(row, weights))
+        _row_to_dict(
+            row,
+            scores.get(row.id, 0.0),
+            _row_engagement(row, weights),
+            folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
+        )
         for row in rows[:limit]
     ]
 
@@ -585,10 +741,12 @@ def section_rare_uploaders(
     site=None, include_sensitive=False, query=None, weights=None,
 ):
     weights = weights or DEFAULT_WEIGHTS
+    meta_map = _source_meta_map(session)
     rows = _window_rows(session, days, site, include_sensitive, query)
     grouped = {}
     for row in rows:
-        key = (row.site or "", row.uploader_key or row.uploader_name or "?")
+        clean_key = _clean_uploader_name(row.uploader_key, row.uploader_name) or "?"
+        key = (row.site or "", clean_key)
         grouped.setdefault(key, []).append(row)
 
     uploaders = []
@@ -604,16 +762,39 @@ def section_rare_uploaders(
             gap_median is not None and gap_median >= float(rare_min_gap_hours or 0)
         )
         best = max(items, key=lambda row: _row_engagement(row, weights))
+        recent_items = _sort_recent(items)[:3]
+        clean_names = [
+            _clean_uploader_name(row.uploader_name, row.uploader_key)
+            for row in items
+            if row.uploader_name
+        ]
+        display_name = max(clean_names, default=uploader) if clean_names else uploader
+        src_meta = meta_map.get(best.source_id) or {}
         uploaders.append(
             {
                 "site": item_site,
                 "uploader": uploader,
-                "name": max((row.uploader_name for row in items if row.uploader_name), default=uploader),
+                "name": display_name,
+                "source_id": best.source_id,
+                "folder_name": src_meta.get("folder_name") or "",
                 "posts_in_range": posts_in_range,
                 "gap_median_hours": round(gap_median, 1) if gap_median is not None else None,
                 "is_rare": is_rare,
                 "thumbnail": "/api/posts/%d/thumbnail" % best.id,
-                "best": _row_to_dict(best, engagement=_row_engagement(best, weights)),
+                "best": _row_to_dict(
+                    best,
+                    engagement=_row_engagement(best, weights),
+                    folder_name=src_meta.get("folder_name"),
+                ),
+                "recent_thumbs": ["/api/posts/%d/thumbnail" % row.id for row in recent_items],
+                "recent_posts": [
+                    _row_to_dict(
+                        row,
+                        engagement=_row_engagement(row, weights),
+                        folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
+                    )
+                    for row in recent_items
+                ],
             }
         )
 
@@ -626,7 +807,9 @@ def section_rare_uploaders(
         gap_part = (item["gap_median_hours"] or 0.0) / max_gap
         item["rarity"] = round((count_part + gap_part) / 2.0, 4)
     uploaders.sort(key=lambda item: (item["rarity"], item["posts_in_range"] * -1), reverse=True)
-    return uploaders[:limit]
+    rare_only = [item for item in uploaders if item["is_rare"]]
+    target = rare_only if rare_only else uploaders
+    return target[:limit]
 
 
 def stats(session, days=30):
