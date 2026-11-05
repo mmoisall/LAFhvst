@@ -85,6 +85,7 @@
 - 2026-11-03 21:00 #1 — `/api/settings` 200, `/api/dashboard/live` 200. 큐 91(구코드라 전부 `running` 표기, 실제 gallery-dl 8), open 5,554→5,630(최근 1h: run 156 / auth 61 / system 69 / network 2 / title 1). `log/server.err` 200B(기동 로그만), `gallery-dl_error.log` 473KB(단일 URL 수집 재시도 로그). 디스크 C 304G·D 541G. 워치독 Ready(21:03 차기). 코드 오류 없음 → 변경/재시작 없음.
 
 ## 참고
+- 2026-11-05 16:25 추천 페이지 백엔드 반영 재시작(PID 7884, scheduler on): `/api/recommendations` engagement 분산 확인(예: likes 8451 → engagement 12223.39), rare_uploaders 전부 `is_rare=true`, uploader_key 검색(89447404) 3건 반환. 프론트 `/recommend` 새 UI 라이브.
 1. `lafhvst-7h-ops` 하트비트 유지: KST 00/07/14/21시 hvst 전용 점검(런북 §7h).
 2. 재시작 정책: "수집 0"을 무기한 대기하지 않고 **다음 14:00 슬롯에 통제 재시작** — `POST /api/scheduler/toggle {"enabled":false}` → active 소스 `POST /api/sources/{id}/stop` → gallery-dl 0 확인 → 17363 pid 확인 후 kill → `tools\server_autostart.ps1` → `/api/settings` 200 + `scheduler.running ≤ 8`(실제 동시수) 확인 → `{"enabled":true}` 재개. 실패 시 즉시 scheduler 재개 후 BLOCKED 보고. 사용자가 그 전에 재부팅하면 로그온 자동 시작으로 새 코드가 올라오므로 재시작 생략. Twitter 프로필 1 재로그인은 최상단 블로커로 유지(사용자 조치).
 - 자동 시작: `tools\server_autostart.ps1` + 사용자 Startup `LAFhvst Server.lnk`.
