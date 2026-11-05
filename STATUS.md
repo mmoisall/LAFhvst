@@ -1,13 +1,13 @@
 # STATUS — LAFhvst 운영 (24h 상주)
 
-갱신: 2026-11-05 21:00 KST (7h 점검 #9) · 담당: main 오케스트레이터
+갱신: 2026-11-06 00:00 KST (7h 점검 #10) · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
-- 현재: 정상(pid 7884, settings/live 200), 스케줄러 active 4/8, 큐 4(대기 0), `server.err` 앱 오류 0(proactor reset 5건은 무해), 디스크 C 300G·D 541G.
-- 다음: 00:00 점검. 재시작 불필요. 오탐 `#` 0건 유지. Twitter 재로그인 안내 유지.
-- 검증: 추천 페이지 반영 후 open 9,689→10,199(최근 7h: run 369 / system 232 / auth 120 / network 24). 코드 변경 없음.
-- 블로커(사용자 조치): **Twitter 프로필 1 재로그인** — `AuthRequired`(최근 7h 120건), 상태 `잠금`. e621/danbooru reset·wixmp 403·Cloudflare는 외부.
-- 최근커밋: `2a11e9c` 추천 재시작 기록 · `5ede043` 추천 UI · `768533d` 추천 백엔드.
+- 현재: 정상(pid 7884, settings/live 200), 스케줄러 active 2/8, 큐 2(대기 0), `server.err` 앱 오류 0(proactor reset 5건 무해), 디스크 C 301G·D 541G.
+- 다음: 07:00 점검. 재시작 불필요. 오탐 `#` 0건 유지. Twitter 재로그인 안내 유지.
+- 검증: open 10,199→10,522(최근 3h: run 191 / system 98 / auth 50 / network 11). 코드 변경 없음.
+- 블로커(사용자 조치): **Twitter 프로필 1 재로그인** — `AuthRequired`(최근 3h 50건), 상태 `잠금`. e621 451·wixmp 403·Cloudflare·reset은 외부.
+- 최근커밋: `fb67d78` 점검#9 · `2a11e9c` 추천 재시작 · `5ede043` 추천 UI.
 
 ## 즉시 조치 완료
 1. **Friends/Peer 작업 병합**: grand-dog 워크트리(base `427a31d`, +2,810줄, 미커밋) → `friends-wip.patch` 보존 후 main 기준 새 워크트리(`.paseo/worktrees/grand-dog-v2`)에 `git apply --3way` 재적용. 충돌 3파일(server.py 6블록, index.html, style.css) 해소.
@@ -55,9 +55,11 @@
 - [x] `scheduler.running` 이 대기 작업까지 포함해 130으로 표시(실제 프로세스 8) — `_active` 분리(`eb50546`). 2026-11-04 14:00 재시작으로 **17363 에 반영 완료**.
 - [x] Friends/Peer 기능 프로덕션 반영 — 14:00 재시작 후 `/api/friends`·`/api/peer/config` 200, `peer.js?v=66` 확인.
 - [ ] Twitter 쿠키 재로그인(프로필 1, `data/profiles/prof_twi_1/cookies.txt` 2026-10-12). 인증 실패가 반복되면 `gdl_executor` 가 프로파일을 `잠금` 으로 바꾸므로, 재로그인 후 프로필 상태도 `정상` 으로 되돌려야 한다.
-- [ ] `gallery-dl_error.log` 537KB / open 로그 10,199건 정리 정책 결정(자동 resolve 금지, 수동 승인). `#` 오탐·재시도 WARN 포함.
+- [ ] `gallery-dl_error.log` 537KB / open 로그 10,522건 정리 정책 결정(자동 resolve 금지, 수동 승인). `#` 오탐·재시도 WARN 포함.
 
 ## 점검이력 (7h)
+- 2026-11-06 00:00 #10 — settings/live 200, 스케줄러 active 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 44줄(기동 4 + proactor reset 5, 앱 오류 0). `gallery-dl_error.log` 831KB. 디스크 C 301G·D 541G. 워치독 Ready. 코드 변경 없음.
+  - open 10,199→10,522(최근 3h: run 191 / system 98 / auth 50 / network 11 / short_rate 1). `#` 오탐 0건 유지.
 - 2026-11-05 21:00 #9 — settings/live 200, 스케줄러 active 4/8, 큐 4(대기 0), gallery-dl 4. `server.err` 3.5KB(기동 4줄 + `_ProactorBasePipeTransport._call_connection_lost` reset 5건, 앱 오류 0). `gallery-dl_error.log` 806KB. 디스크 C 300G·D 541G. 워치독 Ready. 코드 변경 없음.
   - open 9,689→10,199(최근 7h: run 369 / system 232 / auth 120 / network 24 / short_rate 3). `#` 오탐 0건 유지. `docs/design/impl/*.png` 는 타 에이전트 산출물로 미개입.
 - 2026-11-05 16:24 **추천 페이지 백엔드/UI 반영 재시작** (`768533d`·`5ede043`): scheduler off → 소스 266 stop → gallery-dl 0 → pid 26304 kill → autostart(pid 7884) → settings 200 → scheduler on. 검증: popular `engagement` 12223.39/4797.77/…·`score` 1.0/0.9888/0.9775(고정 아님), `rare_uploaders` 12명 전부 `is_rare=true`, `q=Butterchalk` recent 3·`q=89447404` recent 3, `/recommend` 200 + 헤드리스 실측(hero/fresh 4장/KPI 12k·41.6%/콘솔 오류 0), `server.err` 앱 오류 0(구클라이언트 reset 1건은 asyncio proactor 무해).
