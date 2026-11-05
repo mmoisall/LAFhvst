@@ -1,0 +1,1374 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Concept A · Discovery Feed — LAFhvst 추천 프로토타입</title>
+  <link rel="stylesheet" href="./tokens.css">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      padding-bottom: calc(96px + var(--safe-bottom));
+    }
+
+    /* Prototype Meta Banner */
+    .proto-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 16px;
+      padding: 8px 24px;
+      background: rgba(249, 115, 22, 0.12);
+      border-bottom: 1px solid var(--accent-border);
+      font-size: var(--text-xs);
+    }
+    .proto-banner-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .proto-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      background: var(--accent);
+      color: var(--text-on-accent);
+      font-weight: 700;
+      font-size: var(--text-2xs);
+    }
+    .proto-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .proto-btn {
+      appearance: none;
+      background: var(--bg-surface-2);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-sm);
+      padding: 4px 10px;
+      font-size: var(--text-2xs);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .proto-btn.active,
+    .proto-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* API Source Badges (Visible when show-api mode is on) */
+    .api-tag {
+      display: none;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 6px;
+      border-radius: var(--radius-xs);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      vertical-align: middle;
+    }
+    body.show-api .api-tag {
+      display: inline-flex;
+    }
+    .api-tag.existing {
+      background: var(--domain-inherited-prop-soft);
+      color: var(--domain-inherited-prop);
+      border: 1px solid var(--domain-inherited-prop-border);
+    }
+    .api-tag.proposed {
+      background: var(--domain-override-soft);
+      color: var(--domain-override);
+      border: 1px solid var(--domain-override-border);
+    }
+
+    /* Sticky Unified Header */
+    .rec-header {
+      position: sticky;
+      top: 0;
+      z-index: var(--z-sticky-bar);
+      background: var(--bg-glass);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border-default);
+      padding: 14px 24px;
+    }
+    .rec-header-inner {
+      max-width: var(--container-wide);
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .rec-top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .rec-brand-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .back-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface-2);
+      border: 1px solid var(--border-default);
+      color: var(--text-secondary);
+      text-decoration: none;
+      font-size: var(--text-xs);
+      font-weight: 600;
+    }
+    .back-link:hover {
+      border-color: var(--accent);
+      color: var(--text-primary);
+    }
+    .rec-title-block h1 {
+      margin: 0;
+      font-size: var(--text-xl);
+      letter-spacing: var(--tracking-tight);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .rec-status-line {
+      margin: 2px 0 0;
+      font-size: var(--text-xs);
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Buttons & Controls */
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border-default);
+      background: var(--bg-surface-2);
+      color: var(--text-primary);
+      padding: 8px 14px;
+      border-radius: var(--radius-md);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      transition: border-color var(--duration-fast), transform var(--duration-fast);
+    }
+    .btn:hover { border-color: var(--border-strong); }
+    .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--text-on-accent);
+    }
+    .btn.primary:hover { background: var(--accent-hover); }
+    .btn:focus-visible,
+    .filter-pill:focus-visible,
+    .card:focus-visible,
+    .uploader-card:focus-visible,
+    .search-box input:focus-visible,
+    .back-link:focus-visible {
+      outline: 2px solid var(--border-focus);
+      outline-offset: 2px;
+      box-shadow: var(--accent-glow);
+    }
+
+    /* Filter Toolbar Row */
+    .rec-filter-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 16px;
+      flex-wrap: wrap;
+    }
+    .pill-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+    .filter-pill {
+      appearance: none;
+      border: 1px solid var(--border-default);
+      background: var(--bg-surface-1);
+      color: var(--text-muted);
+      padding: 6px 12px;
+      border-radius: var(--radius-pill);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .filter-pill:hover {
+      color: var(--text-primary);
+      border-color: var(--border-strong);
+    }
+    .filter-pill.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .site-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .search-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1 1 260px;
+      justify-content: flex-end;
+    }
+    .search-box {
+      position: relative;
+      flex: 1 1 240px;
+      max-width: 360px;
+    }
+    .search-box input {
+      width: 100%;
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-md);
+      padding: 8px 12px 8px 32px;
+      color: var(--text-primary);
+      font-size: var(--text-sm);
+    }
+    .search-box::before {
+      content: "⌕";
+      position: absolute;
+      left: 11px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--text-muted);
+      font-size: 14px;
+      pointer-events: none;
+    }
+    .sens-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: var(--text-xs);
+      color: var(--text-muted);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    /* Main Container */
+    .container {
+      max-width: var(--container-wide);
+      margin: 0 auto;
+      padding: 20px 24px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+    }
+
+    /* Hero Discovery Zone */
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.65fr 1fr;
+      gap: 16px;
+    }
+    .hero-spotlight {
+      position: relative;
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-xl);
+      overflow: hidden;
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      min-height: 290px;
+      box-shadow: var(--shadow-md);
+    }
+    .hero-media {
+      position: relative;
+      background: var(--bg-media);
+      min-height: 240px;
+      overflow: hidden;
+    }
+    .hero-media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .hero-badge-float {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-glass-heavy);
+      border: 1px solid var(--accent-border);
+      color: var(--accent);
+      font-size: var(--text-2xs);
+      font-weight: 700;
+    }
+    .hero-content {
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .hero-eyebrow {
+      font-size: var(--text-2xs);
+      text-transform: uppercase;
+      letter-spacing: var(--tracking-wide);
+      color: var(--domain-inherited-prop);
+      font-weight: 700;
+    }
+    .hero-title {
+      margin: 4px 0 0;
+      font-size: var(--text-xl);
+      line-height: var(--leading-tight);
+    }
+    .hero-desc {
+      margin: 6px 0 0;
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+      line-height: var(--leading-normal);
+    }
+    .hero-stats {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-variant-numeric: tabular-nums;
+    }
+    .stat-pill {
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-surface-2);
+      border: 1px solid var(--border-default);
+      font-size: var(--text-xs);
+      color: var(--text-secondary);
+    }
+    .stat-pill.highlight {
+      color: var(--accent);
+      border-color: var(--accent-border);
+      background: var(--accent-soft);
+      font-weight: 700;
+    }
+    .hero-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Right Column: Fresh Drops & Continue Exploring */
+    .hero-side {
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-xl);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .side-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .side-head h2 {
+      margin: 0;
+      font-size: var(--text-sm);
+      text-transform: uppercase;
+      letter-spacing: var(--tracking-wide);
+      color: var(--text-muted);
+    }
+    .fresh-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .fresh-item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 10px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface-2);
+      border: 1px solid var(--border-default);
+      cursor: pointer;
+      transition: border-color var(--duration-fast);
+    }
+    .fresh-item:hover {
+      border-color: var(--accent);
+    }
+    .fresh-item img {
+      width: 46px;
+      height: 46px;
+      border-radius: var(--radius-sm);
+      object-fit: cover;
+      flex: none;
+    }
+    .fresh-info {
+      min-width: 0;
+      flex: 1;
+    }
+    .fresh-title {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .fresh-meta {
+      font-size: var(--text-2xs);
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+    .fresh-badge {
+      padding: 2px 7px;
+      border-radius: var(--radius-pill);
+      font-size: 10px;
+      font-weight: 700;
+      background: var(--status-success-soft);
+      color: var(--status-success);
+      border: 1px solid var(--status-success-border);
+      white-space: nowrap;
+    }
+
+    /* Coverage Notice Banner (Addresses real-world missing metadata issue) */
+    .coverage-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 16px;
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-default);
+      border-left: 3px solid var(--domain-override);
+      border-radius: var(--radius-lg);
+      font-size: var(--text-xs);
+    }
+    .coverage-bar-text {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      color: var(--text-secondary);
+    }
+
+    /* Section Headers */
+    .sec-block {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .sec-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .sec-title-wrap {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .sec-title-wrap h2 {
+      margin: 0;
+      font-size: var(--text-lg);
+      font-weight: 700;
+      letter-spacing: var(--tracking-tight);
+    }
+    .sec-sub {
+      font-size: var(--text-xs);
+      color: var(--text-muted);
+    }
+
+    /* Post Grid & Cards */
+    .card-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+      gap: 16px;
+    }
+    .card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      cursor: pointer;
+      transition: transform var(--duration-fast), border-color var(--duration-fast), box-shadow var(--duration-fast);
+    }
+    .card:hover {
+      transform: translateY(-3px);
+      border-color: var(--accent);
+      box-shadow: var(--shadow-md);
+    }
+    .card-thumb-wrap {
+      position: relative;
+      aspect-ratio: 4 / 3;
+      background: var(--bg-media);
+      overflow: hidden;
+    }
+    .card-thumb {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .rank-badge {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      min-width: 26px;
+      height: 26px;
+      padding: 0 7px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-glass-heavy);
+      border: 1px solid var(--accent-border);
+      color: var(--accent);
+      font-size: var(--text-xs);
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-variant-numeric: tabular-nums;
+    }
+    .media-count-badge {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      padding: 2px 7px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-glass-heavy);
+      border: 1px solid var(--border-default);
+      color: var(--text-primary);
+      font-size: 10px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    .site-chip {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2px 6px;
+      border-radius: var(--radius-xs);
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: #fff;
+      background: var(--bg-surface-3);
+    }
+    .site-chip[data-site="twitter"] { background: var(--site-twitter); }
+    .site-chip[data-site="pixiv"] { background: var(--site-pixiv); }
+    .site-chip[data-site="tumblr"] { background: var(--site-tumblr); }
+    .site-chip[data-site="bluesky"] { background: var(--site-bsky); }
+    .site-chip[data-site="deviantart"] { background: var(--site-deviantart); }
+
+    .card-body {
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex: 1;
+    }
+    .card-head-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .card-uploader {
+      font-size: var(--text-sm);
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .card-title-snippet {
+      font-size: var(--text-xs);
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin: 0;
+    }
+    .card-date {
+      font-size: var(--text-2xs);
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .card-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 2px;
+    }
+    .tag-pill {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: var(--radius-xs);
+      background: var(--bg-surface-2);
+      color: var(--text-muted);
+      border: 1px solid var(--border-subtle);
+    }
+    .card-foot {
+      margin-top: auto;
+      padding-top: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-variant-numeric: tabular-nums;
+    }
+    .metric-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .metric-chip {
+      font-size: var(--text-2xs);
+      padding: 2px 7px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-surface-2);
+      border: 1px solid var(--border-default);
+      color: var(--text-secondary);
+    }
+    .metric-chip.hot {
+      color: var(--accent);
+      border-color: var(--accent-border);
+      background: var(--accent-soft);
+      font-weight: 700;
+    }
+    .metric-chip.fallback {
+      color: var(--domain-inherited-prop);
+      border-color: var(--domain-inherited-prop-border);
+      background: var(--domain-inherited-prop-soft);
+    }
+    .score-bar {
+      height: 4px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-surface-2);
+      overflow: hidden;
+      margin-top: 4px;
+    }
+    .score-bar > span {
+      display: block;
+      height: 100%;
+      background: linear-gradient(90deg, var(--accent), #fbbf24);
+    }
+
+    /* Rare Uploaders Enhanced Cards */
+    .uploader-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+      gap: 16px;
+    }
+    .uploader-card {
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-lg);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      cursor: pointer;
+      transition: border-color var(--duration-fast), transform var(--duration-fast);
+    }
+    .uploader-card:hover {
+      border-color: var(--domain-inherited-prop);
+      transform: translateY(-2px);
+    }
+    .uploader-top {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .uploader-avatar {
+      width: 56px;
+      height: 56px;
+      border-radius: var(--radius-md);
+      object-fit: cover;
+      border: 1px solid var(--border-default);
+      flex: none;
+    }
+    .uploader-meta {
+      min-width: 0;
+      flex: 1;
+    }
+    .uploader-name-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .uploader-name-row strong {
+      font-size: var(--text-base);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .uploader-sub {
+      font-size: var(--text-xs);
+      color: var(--text-muted);
+      margin-top: 3px;
+      font-variant-numeric: tabular-nums;
+    }
+    .rare-pill {
+      padding: 3px 8px;
+      border-radius: var(--radius-pill);
+      font-size: var(--text-2xs);
+      font-weight: 700;
+      color: var(--domain-inherited-prop);
+      background: var(--domain-inherited-prop-soft);
+      border: 1px solid var(--domain-inherited-prop-border);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .uploader-mini-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .uploader-mini-strip img {
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      object-fit: cover;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+    }
+
+    /* Empty & Skeleton States */
+    .state-box {
+      padding: 40px 24px;
+      text-align: center;
+      background: var(--bg-surface-1);
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-xl);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .state-box h3 { margin: 0; font-size: var(--text-lg); }
+    .state-box p { margin: 0; color: var(--text-muted); font-size: var(--text-sm); max-width: 480px; }
+
+    .skeleton-pulse {
+      background: linear-gradient(90deg, var(--bg-surface-1) 25%, var(--bg-surface-2) 50%, var(--bg-surface-1) 75%);
+      background-size: 200% 100%;
+      animation: shimmer 1.4s infinite;
+      border-radius: var(--radius-lg);
+      height: 260px;
+      border: 1px solid var(--border-default);
+    }
+    @keyframes shimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
+    }
+
+    /* Detail Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: var(--z-modal);
+      background: var(--bg-backdrop);
+      backdrop-filter: blur(6px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .modal-backdrop.hidden { display: none; }
+    .modal-dialog {
+      width: min(940px, 100%);
+      max-height: 88vh;
+      overflow: auto;
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-xl);
+      box-shadow: var(--shadow-xl);
+      display: grid;
+      grid-template-columns: 1.2fr 1fr;
+      position: relative;
+    }
+    .modal-media {
+      background: var(--bg-media);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 320px;
+      padding: 16px;
+    }
+    .modal-media img {
+      max-width: 100%;
+      max-height: 76vh;
+      border-radius: var(--radius-md);
+    }
+    .modal-info {
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .modal-close {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border-default);
+      background: var(--bg-glass-heavy);
+      color: var(--text-primary);
+      font-size: 18px;
+      cursor: pointer;
+    }
+    .kv-grid {
+      display: grid;
+      grid-template-columns: 90px 1fr;
+      gap: 6px 10px;
+      font-size: var(--text-xs);
+    }
+    .kv-grid b { color: var(--text-muted); font-weight: 600; }
+
+    /* Bottom App Navigation Bridge */
+    .bottom-nav {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: calc(14px + var(--safe-bottom));
+      display: flex;
+      justify-content: center;
+      z-index: var(--z-bottom-nav);
+      pointer-events: none;
+    }
+    .nav-track {
+      pointer-events: auto;
+      display: flex;
+      gap: 4px;
+      padding: 6px;
+      background: var(--bg-glass-heavy);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-pill);
+      box-shadow: var(--shadow-lg);
+      backdrop-filter: blur(18px);
+    }
+    .nav-item {
+      padding: 8px 16px;
+      border-radius: var(--radius-pill);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--text-muted);
+      text-decoration: none;
+    }
+    .nav-item.active {
+      background: var(--accent);
+      color: var(--text-on-accent);
+    }
+
+    /* Responsive Rules: 1024px (Tablet) & 390px (Mobile) */
+    @media (max-width: 1080px) {
+      .hero-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 720px) {
+      .proto-banner { padding: 8px 14px; }
+      .rec-header { padding: 12px 14px; }
+      .container { padding: 14px 14px 0; gap: 22px; }
+      .hero-spotlight { grid-template-columns: 1fr; }
+      .hero-media { min-height: 190px; }
+      .card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .modal-dialog { grid-template-columns: 1fr; }
+      .nav-item { padding: 8px 11px; font-size: 11px; }
+    }
+  </style>
+</head>
+<body class="show-api">
+  <!-- Prototype Control Strip -->
+  <div class="proto-banner" role="region" aria-label="프로토타입 제어판">
+    <div class="proto-banner-left">
+      <span class="proto-pill">CONCEPT A · DISCOVERY FEED</span>
+      <span><strong>목업 데이터 표시 중</strong> · 개인화 발견 피드 + 히어로 스포트라이트 + 사이트별 공정 랭킹</span>
+    </div>
+    <div class="proto-controls">
+      <button type="button" class="proto-btn active" id="btnStateNormal">일반 상태</button>
+      <button type="button" class="proto-btn" id="btnStateEmpty">빈 상태(Empty)</button>
+      <button type="button" class="proto-btn" id="btnStateLoading">로딩(Skeleton)</button>
+      <button type="button" class="proto-btn active" id="btnToggleApi">API 출처 배지 표시</button>
+      <button type="button" class="proto-btn" id="btnToggleTheme">라이트/다크 전환</button>
+    </div>
+  </div>
+
+  <!-- Sticky Header -->
+  <header class="rec-header">
+    <div class="rec-header-inner">
+      <div class="rec-top-row">
+        <div class="rec-brand-group">
+          <a href="#home" class="back-link" title="LAFhvst 메인 대시보드로 복귀">← 홈 대시보드</a>
+          <div class="rec-title-block">
+            <h1>
+              오늘의 발견
+              <span class="api-tag existing">GET /api/recommendations</span>
+            </h1>
+            <p class="rec-status-line" id="statusText">
+              최근 30일 · 색인 11,992건 (기간 내 269건 · 지표 보유 124건) · 소스 89개 · 방금 갱신됨
+            </p>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="btn" id="btnRefresh">↻ 새로고침</button>
+          <button type="button" class="btn primary" id="btnReindex">⚡ 색인 갱신</button>
+        </div>
+      </div>
+
+      <div class="rec-filter-row">
+        <!-- Period & Site Pills -->
+        <div class="pill-group" role="tablist" aria-label="기간 및 사이트 필터">
+          <button type="button" class="filter-pill" data-days="7">7일</button>
+          <button type="button" class="filter-pill active" data-days="30">30일</button>
+          <button type="button" class="filter-pill" data-days="90">90일</button>
+          <button type="button" class="filter-pill" data-days="365">1년</button>
+          <button type="button" class="filter-pill" data-days="0">전체</button>
+          <span style="color:var(--border-strong)">|</span>
+          <button type="button" class="filter-pill active" data-site="">전체 사이트 (269)</button>
+          <button type="button" class="filter-pill" data-site="twitter"><span class="site-dot" style="background:var(--site-twitter)"></span>Twitter (124)</button>
+          <button type="button" class="filter-pill" data-site="bluesky"><span class="site-dot" style="background:var(--site-bsky)"></span>Bluesky (57)</button>
+          <button type="button" class="filter-pill" data-site="pixiv"><span class="site-dot" style="background:var(--site-pixiv)"></span>Pixiv (50)</button>
+          <button type="button" class="filter-pill" data-site="tumblr"><span class="site-dot" style="background:var(--site-tumblr)"></span>Tumblr (29)</button>
+        </div>
+
+        <div class="search-wrap">
+          <div class="search-box">
+            <input type="search" id="searchInput" placeholder="작가명, 제목, 태그, 게시물 ID 검색…" aria-label="게시물 검색">
+          </div>
+          <label class="sens-toggle">
+            <input type="checkbox" id="sensCheck"> 민감 포함
+          </label>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="container" id="mainContainer">
+    <!-- 1. Hero Discovery Section -->
+    <section class="hero-grid" aria-label="오늘의 하이라이트">
+      <article class="hero-spotlight" id="heroCard" tabindex="0">
+        <div class="hero-media">
+          <img id="heroImg" alt="오늘의 발견 대표 이미지" src="">
+          <span class="hero-badge-float">🔥 주간 백분위 상위 1% · 희소 귀환</span>
+        </div>
+        <div class="hero-content">
+          <div>
+            <div class="hero-eyebrow">
+              SPOTLIGHT · 19일 만의 신규 업로드
+              <span class="api-tag existing">popular[0] + rare_uploaders</span>
+            </div>
+            <h2 class="hero-title" id="heroTitle">밤하늘 정거장 스케치 모음 (4장)</h2>
+            <p class="hero-desc" id="heroDesc">
+              소속 폴더: <strong>일러스트/배경 아카이브</strong> · 작가 <strong>Aoi_Kaze</strong>님의 3주 만의 연작 게시물입니다. 사이트 내 반응 백분위 99.4%를 기록했습니다.
+            </p>
+          </div>
+          <div>
+            <div class="hero-stats">
+              <span class="stat-pill highlight">점수 99.4%</span>
+              <span class="stat-pill">♥ 4.8k</span>
+              <span class="stat-pill">RT 1.1k</span>
+              <span class="stat-pill">★ 920</span>
+              <span class="stat-pill">미디어 4장</span>
+            </div>
+            <div class="hero-actions" style="margin-top: 12px;">
+              <button type="button" class="btn primary" id="heroOpenBtn">작품 상세 보기</button>
+              <button type="button" class="btn" id="heroFilterAuthorBtn">이 작가만 모아보기</button>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <aside class="hero-side" aria-label="내 소스 새 글 및 이어보기">
+        <div class="side-head">
+          <h2>
+            방금 수집된 내 소스 새 글
+            <span class="api-tag proposed">신규: source.recent_run_at 연동</span>
+          </h2>
+          <span class="rec-sub">최근 24시간</span>
+        </div>
+        <div class="fresh-list" id="freshList"></div>
+      </aside>
+    </section>
+
+    <!-- Coverage Notice -->
+    <div class="coverage-bar" role="status">
+      <div class="coverage-bar-text">
+        <span class="site-chip" data-site="pixiv">안내</span>
+        <span>현재 기간 내 <strong>269건</strong> 중 <strong>124건(46.1%)</strong>이 반응 지표를 보유하고 있습니다. 지표가 없는 Pixiv·Bluesky·Tumblr 게시물은 <strong>태그·제목·희소도</strong>로 보완 표시됩니다.</span>
+        <span class="api-tag existing">stats.window_with_engagement</span>
+      </div>
+      <button type="button" class="btn" style="padding:5px 10px; font-size:12px;">📥 메타데이터 백필 가이드</button>
+    </div>
+
+    <!-- 2. Popular / Trending Section -->
+    <section class="sec-block" aria-labelledby="secPopularTitle">
+      <div class="sec-head">
+        <div class="sec-title-wrap">
+          <h2 id="secPopularTitle">인기 급상승 · 사이트별 백분위 랭킹</h2>
+          <span class="sec-sub" id="popularCountMeta">6건 표시 중 · 사이트 편중 방지를 위해 (사이트, 기간) 내 백분위로 정규화</span>
+          <span class="api-tag existing">section_popular (score)</span>
+        </div>
+      </div>
+      <div class="card-grid" id="popularGrid"></div>
+    </section>
+
+    <!-- 3. Rare & Returning Uploaders -->
+    <section class="sec-block" aria-labelledby="secRareTitle">
+      <div class="sec-head">
+        <div class="sec-title-wrap">
+          <h2 id="secRareTitle">숨은 보석 · 오랜만에 돌아온 업로더</h2>
+          <span class="sec-sub">업로드 주기가 길거나(≥7일) 기간 내 소수 작품만 올린 귀한 작가</span>
+          <span class="api-tag existing">rare_uploaders</span>
+          <span class="api-tag proposed">신규: recent_thumbs[3]</span>
+        </div>
+      </div>
+      <div class="uploader-grid" id="rareGrid"></div>
+    </section>
+
+    <!-- 4. Recent Stream -->
+    <section class="sec-block" aria-labelledby="secRecentTitle">
+      <div class="sec-head">
+        <div class="sec-title-wrap">
+          <h2 id="secRecentTitle">최신 아카이브 타임라인</h2>
+          <span class="sec-sub">메타데이터 시각 및 파일명 파싱 기준 최신순</span>
+          <span class="api-tag existing">section_recent</span>
+        </div>
+      </div>
+      <div class="card-grid" id="recentGrid"></div>
+    </section>
+  </main>
+
+  <!-- Detail Modal -->
+  <div class="modal-backdrop hidden" id="detailModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-dialog">
+      <button type="button" class="modal-close" id="modalCloseBtn" aria-label="닫기">×</button>
+      <div class="modal-media">
+        <img id="modalImg" alt="" src="">
+      </div>
+      <div class="modal-info" id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- App Unified Bottom Navigation Bridge -->
+  <nav class="bottom-nav" aria-label="앱 주요 메뉴">
+    <div class="nav-track">
+      <a class="nav-item" href="#home">Home</a>
+      <a class="nav-item" href="#db">DB</a>
+      <a class="nav-item active" href="#recommend">Recommend</a>
+      <a class="nav-item" href="#profiles">Profiles</a>
+      <a class="nav-item" href="#log">Log</a>
+      <a class="nav-item" href="#settings">Settings</a>
+    </div>
+  </nav>
+
+  <script>
+    (function () {
+      "use strict";
+
+      function makeArtSvg(c1, c2, accent, label, sub) {
+        var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480" viewBox="0 0 640 480">' +
+          '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
+          '<stop offset="0%" stop-color="' + c1 + '"/>' +
+          '<stop offset="100%" stop-color="' + c2 + '"/></linearGradient></defs>' +
+          '<rect width="640" height="480" fill="url(#g)"/>' +
+          '<circle cx="500" cy="110" r="95" fill="' + accent + '" opacity="0.22"/>' +
+          '<circle cx="140" cy="380" r="140" fill="' + accent + '" opacity="0.14"/>' +
+          '<rect x="36" y="330" width="568" height="110" rx="14" fill="rgba(8,13,22,0.68)"/>' +
+          '<text x="58" y="378" fill="#f8fafc" font-family="sans-serif" font-size="24" font-weight="700">' + label + '</text>' +
+          '<text x="58" y="412" fill="#94a3b8" font-family="sans-serif" font-size="16">' + sub + '</text>' +
+          '</svg>';
+        return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+      }
+
+      var MOCK_POSTS = [
+        {
+          id: 101, source_id: 12, site: "twitter", uploader: "aoi_kaze", uploader_name: "Aoi_Kaze",
+          post_id: "210948102", posted_at: "2026-11-04 14:20", title: "밤하늘 정거장 스케치 모음 (연작)",
+          media_count: 4, tags: ["배경", "컨셉아트", "야경"], likes: 4820, retweets: 1120, bookmarks: 920, views: 68400,
+          has_engagement: true, score: 0.994, origin: "metadata", folder: "일러스트/배경",
+          thumb: makeArtSvg("#0f172a", "#1e3a8a", "#38bdf8", "Night Station Concept", "Aoi_Kaze · 4枚")
+        },
+        {
+          id: 102, source_id: 34, site: "pixiv", uploader: "70834530", uploader_name: "taco1704",
+          post_id: "151640929", posted_at: "2026-11-03 19:04", title: "구도 & 제스처 드로잉 강좌 노트 #14",
+          media_count: 6, tags: ["講座", "드로잉", "튜토리얼"], likes: 0, retweets: 0, bookmarks: 0, views: 0,
+          has_engagement: false, score: 0.92, origin: "metadata", folder: "작화자료/강좌",
+          thumb: makeArtSvg("#111827", "#065f46", "#34d399", "Gesture Lecture #14", "taco1704 · Pixiv 6P")
+        },
+        {
+          id: 103, source_id: 55, site: "twitter", uploader: "gamou131", uploader_name: "GAMOU · 캐릭터 원화",
+          post_id: "210884321", posted_at: "2026-11-03 11:15", title: "가을 의상 러프 디자인 시트",
+          media_count: 2, tags: ["캐릭터", "원화", "의상시트"], likes: 2150, retweets: 430, bookmarks: 510, views: 29100,
+          has_engagement: true, score: 0.94, origin: "metadata", folder: "일러스트/캐릭터",
+          thumb: makeArtSvg("#1f2937", "#7c2d12", "#f97316", "Autumn Costume Sheet", "GAMOU · Twitter")
+        },
+        {
+          id: 104, source_id: 79, site: "pixiv", uploader: "elele_art", uploader_name: "elele",
+          post_id: "151599201", posted_at: "2026-11-02 22:40", title: "비 오는 날의 온실 풍경 일러스트",
+          media_count: 1, tags: ["풍경", "수채풍", "온실"], likes: 1490, retweets: 0, bookmarks: 640, views: 18200,
+          has_engagement: true, score: 0.89, origin: "metadata", folder: "일러스트/배경",
+          thumb: makeArtSvg("#0f172a", "#134e4a", "#5eead4", "Rainy Greenhouse", "elele · Pixiv")
+        },
+        {
+          id: 105, source_id: 176, site: "bluesky", uploader: "hana-studio.bsky.social", uploader_name: "Hana Studio",
+          post_id: "3mzg3d2jfvd2h", posted_at: "2026-11-04 09:12", title: "모노톤 크로키 15분 드로잉 세션",
+          media_count: 3, tags: ["크로키", "모노톤", "습작"], likes: 0, retweets: 0, bookmarks: 0, views: 0,
+          has_engagement: false, score: 0.84, origin: "filename", folder: "작화자료/크로키",
+          thumb: makeArtSvg("#1e1b4b", "#312e81", "#818cf8", "Monotone Croquis", "Hana Studio · Bluesky")
+        },
+        {
+          id: 106, source_id: 266, site: "tumblr", uploader: "nordic-archive", uploader_name: "Nordic Concept Lab",
+          post_id: "8322392112", posted_at: "2026-11-01 18:30", title: "메카닉 프롭 & 무기 텍스처 레퍼런스",
+          media_count: 5, tags: ["메카닉", "프롭", "레퍼런스"], likes: 820, retweets: 190, bookmarks: 310, views: 9400,
+          has_engagement: true, score: 0.87, origin: "metadata", folder: "레퍼런스/메카",
+          thumb: makeArtSvg("#18181b", "#3f3f46", "#fbbf24", "Mecha Prop Study", "Nordic Concept Lab")
+        }
+      ];
+
+      var RARE_UPLOADERS = [
+        {
+          uploader: "butter_cat", name: "Butter Cat", site: "pixiv",
+          posts_in_range: 2, gap_median_hours: 216.0, rarity: 0.97,
+          avatar: makeArtSvg("#1e293b", "#0f766e", "#5eead4", "BC", "Pixiv"),
+          thumbs: [MOCK_POSTS[1].thumb, MOCK_POSTS[3].thumb, MOCK_POSTS[0].thumb]
+        },
+        {
+          uploader: "coga_works", name: "COGA · 배경원화", site: "pixiv",
+          posts_in_range: 1, gap_median_hours: 340.5, rarity: 0.99,
+          avatar: makeArtSvg("#31102f", "#701a75", "#f472b6", "CG", "Pixiv"),
+          thumbs: [MOCK_POSTS[3].thumb, MOCK_POSTS[5].thumb, MOCK_POSTS[2].thumb]
+        },
+        {
+          uploader: "dentyou_dev", name: "dentyou", site: "deviantart",
+          posts_in_range: 2, gap_median_hours: 184.2, rarity: 0.91,
+          avatar: makeArtSvg("#052e16", "#166534", "#4ade80", "DT", "DA"),
+          thumbs: [MOCK_POSTS[5].thumb, MOCK_POSTS[0].thumb, MOCK_POSTS[4].thumb]
+        }
+      ];
+
+      var state = { mode: "normal", site: "", query: "" };
+
+      function byId(id) { return document.getElementById(id); }
+
+      function renderCard(post, rank) {
+        var rankHtml = rank ? '<span class="rank-badge">#' + rank + '</span>' : '';
+        var mediaHtml = post.media_count > 1 ? '<span class="media-count-badge">1/' + post.media_count + '장</span>' : '';
+        var tagsHtml = (post.tags || []).map(function (t) {
+          return '<span class="tag-pill">#' + t + '</span>';
+        }).join("");
+        var metricsHtml = post.has_engagement
+          ? '<span class="metric-chip hot">백분위 ' + Math.round(post.score * 100) + '%</span>' +
+            '<span class="metric-chip">♥ ' + post.likes + '</span>' +
+            (post.bookmarks ? '<span class="metric-chip">★ ' + post.bookmarks + '</span>' : '')
+          : '<span class="metric-chip fallback">신규 수집 · 태그 ' + post.tags.length + '개</span>';
+
+        return '<article class="card" tabindex="0" data-id="' + post.id + '">' +
+          '<div class="card-thumb-wrap">' +
+            rankHtml + mediaHtml +
+            '<img class="card-thumb" src="' + post.thumb + '" alt="' + post.title + '">' +
+          '</div>' +
+          '<div class="card-body">' +
+            '<div class="card-head-line">' +
+              '<span class="card-uploader">' + post.uploader_name + '</span>' +
+              '<span class="site-chip" data-site="' + post.site + '">' + post.site + '</span>' +
+            '</div>' +
+            '<p class="card-title-snippet">' + post.title + '</p>' +
+            '<span class="card-date">' + post.posted_at + ' · ' + post.folder + '</span>' +
+            '<div class="card-tags">' + tagsHtml + '</div>' +
+            '<div class="card-foot"><div class="metric-chips">' + metricsHtml + '</div></div>' +
+            '<div class="score-bar"><span style="width:' + Math.round(post.score * 100) + '%"></span></div>' +
+          '</div>' +
+        '</article>';
+      }
+
+      function render() {
+        var container = byId("mainContainer");
+        if (state.mode === "empty") {
+          byId("popularGrid").innerHTML = '<div class="state-box" style="grid-column:1/-1">' +
+            '<h3>조건에 맞는 추천 게시물이 없습니다</h3>' +
+            '<p>선택한 기간·사이트에 색인된 게시물이 없거나 반응 지표 백필 전입니다. 전체 사이트로 전환하거나 색인 갱신을 실행해 보세요.</p>' +
+            '<button type="button" class="btn primary" id="resetFilterBtn">전체 필터 초기화</button></div>';
+          byId("rareGrid").innerHTML = "";
+          byId("recentGrid").innerHTML = "";
+          return;
+        }
+        if (state.mode === "loading") {
+          var skels = [1, 2, 3, 4].map(function () { return '<div class="skeleton-pulse"></div>'; }).join("");
+          byId("popularGrid").innerHTML = skels;
+          byId("rareGrid").innerHTML = skels;
+          byId("recentGrid").innerHTML = skels;
+          return;
+        }
+
+        byId("heroImg").src = MOCK_POSTS[0].thumb;
+
+        var filtered = MOCK_POSTS.filter(function (p) {
+          if (state.site && p.site !== state.site) return false;
+          if (state.query) {
+            var q = state.query.toLowerCase();
+            return p.uploader_name.toLowerCase().indexOf(q) !== -1 ||
+                   p.title.toLowerCase().indexOf(q) !== -1 ||
+                   p.tags.join(" ").toLowerCase().indexOf(q) !== -1;
+          }
+          return true;
+        });
+
+        byId("freshList").innerHTML = MOCK_POSTS.slice(0, 3).map(function (p) {
+          return '<div class="fresh-item" data-id="' + p.id + '" tabindex="0">' +
+            '<img src="' + p.thumb + '" alt="">' +
+            '<div class="fresh-info">' +
+              '<div class="fresh-title">' + p.title + '</div>' +
+              '<div class="fresh-meta">' + p.uploader_name + ' · ' + p.site + ' · ' + p.posted_at + '</div>' +
+            '</div>' +
+            '<span class="fresh-badge">NEW +' + p.media_count + '</span>' +
+          '</div>';
+        }).join("");
+
+        byId("popularGrid").innerHTML = filtered.map(function (p, idx) {
+          return renderCard(p, idx + 1);
+        }).join("");
+
+        byId("rareGrid").innerHTML = RARE_UPLOADERS.map(function (u) {
+          var imgs = u.thumbs.map(function (src) { return '<img src="' + src + '" alt="">'; }).join("");
+          return '<article class="uploader-card" tabindex="0" data-uploader="' + u.name + '">' +
+            '<div class="uploader-top">' +
+              '<img class="uploader-avatar" src="' + u.avatar + '" alt="">' +
+              '<div class="uploader-meta">' +
+                '<div class="uploader-name-row"><strong>' + u.name + '</strong><span class="site-chip" data-site="' + u.site + '">' + u.site + '</span></div>' +
+                '<div class="uploader-sub">30일간 ' + u.posts_in_range + '건 · 중앙 간격 ' + Math.round(u.gap_median_hours / 24) + '일</div>' +
+              '</div>' +
+              '<span class="rare-pill">희소도 ' + Math.round(u.rarity * 100) + '%</span>' +
+            '</div>' +
+            '<div class="uploader-mini-strip">' + imgs + '</div>' +
+          '</article>';
+        }).join("");
+
+        byId("recentGrid").innerHTML = filtered.slice().reverse().map(function (p) {
+          return renderCard(p, 0);
+        }).join("");
+      }
+
+      function openModal(postId) {
+        var post = MOCK_POSTS.filter(function (p) { return String(p.id) === String(postId); })[0] || MOCK_POSTS[0];
+        byId("modalImg").src = post.thumb;
+        byId("modalBody").innerHTML =
+          '<h3 id="modalTitle" style="margin:0;font-size:18px;">' + post.title + '</h3>' +
+          '<p style="margin:0;color:var(--text-muted);font-size:12px;">작가: <strong style="color:var(--text-primary)">' + post.uploader_name + '</strong> (' + post.site + ')</p>' +
+          '<div class="kv-grid">' +
+            '<b>소속 폴더</b><span>' + post.folder + ' <span class="api-tag proposed">신규: folder_name</span></span>' +
+            '<b>게시 시각</b><span>' + post.posted_at + '</span>' +
+            '<b>게시물 ID</b><span>' + post.post_id + '</span>' +
+            '<b>미디어 수</b><span>' + post.media_count + '개 파일 병합됨</span>' +
+            '<b>반응 지표</b><span>♥ ' + post.likes + ' · RT ' + post.retweets + ' · ★ ' + post.bookmarks + '</span>' +
+            '<b>정규화 점수</b><span>상위 ' + (100 - Math.round(post.score * 100) + 1) + '% (score ' + post.score + ')</span>' +
+            '<b>데이터 출처</b><span>' + (post.origin === "metadata" ? "gallery-dl .metadata JSON" : "파일명 파싱 폴백") + '</span>' +
+          '</div>' +
+          '<div style="display:flex;gap:8px;margin-top:auto;padding-top:12px;flex-wrap:wrap;">' +
+            '<button type="button" class="btn primary">DB에서 이 소스 열기</button>' +
+            '<button type="button" class="btn">원문 사이트 열기 ↗</button>' +
+          '</div>';
+        byId("detailModal").classList.remove("hidden");
+      }
+
+      document.addEventListener("click", function (e) {
+        var card = e.target.closest(".card, .fresh-item");
+        if (card && card.dataset.id) {
+          openModal(card.dataset.id);
+          return;
+        }
+        if (e.target.id === "heroOpenBtn") {
+          openModal(101);
+          return;
+        }
+        var up = e.target.closest(".uploader-card");
+        if (up) {
+          byId("searchInput").value = up.dataset.uploader;
+          state.query = up.dataset.uploader;
+          render();
+          return;
+        }
+        var pill = e.target.closest(".filter-pill[data-site]");
+        if (pill) {
+          document.querySelectorAll(".filter-pill[data-site]").forEach(function (el) { el.classList.remove("active"); });
+          pill.classList.add("active");
+          state.site = pill.dataset.site;
+          render();
+          return;
+        }
+        if (e.target.id === "modalCloseBtn" || e.target.id === "detailModal") {
+          byId("detailModal").classList.add("hidden");
+        }
+        if (e.target.id === "resetFilterBtn") {
+          state.mode = "normal";
+          state.site = "";
+          state.query = "";
+          render();
+        }
+      });
+
+      byId("searchInput").addEventListener("input", function (e) {
+        state.query = e.target.value.trim();
+        render();
+      });
+
+      byId("btnStateNormal").addEventListener("click", function () { state.mode = "normal"; render(); });
+      byId("btnStateEmpty").addEventListener("click", function () { state.mode = "empty"; render(); });
+      byId("btnStateLoading").addEventListener("click", function () { state.mode = "loading"; render(); });
+      byId("btnToggleApi").addEventListener("click", function (e) {
+        document.body.classList.toggle("show-api");
+        e.target.classList.toggle("active");
+      });
+      byId("btnToggleTheme").addEventListener("click", function () {
+        var root = document.documentElement;
+        root.setAttribute("data-theme", root.getAttribute("data-theme") === "light" ? "dark" : "light");
+      });
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") byId("detailModal").classList.add("hidden");
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>

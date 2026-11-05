@@ -1,65 +1,220 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="ko" data-theme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>게시물 추천 · LAFhvst</title>
+  <title>아카이브 큐레이션 &amp; 추천 · LAFhvst</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="css/style.css?v=46">
-  <link rel="stylesheet" href="css/recommend.css?v=46">
+  <link rel="stylesheet" href="css/style.css?v=47">
+  <link rel="stylesheet" href="css/recommend.css?v=47">
 </head>
 <body class="rec-body">
-  <header class="rec-header">
-    <div class="rec-title">
-      <h1>게시물 추천</h1>
-      <p class="muted" id="recStatus">불러오는 중…</p>
-    </div>
-    <div class="rec-controls">
-      <select id="recDays" class="rec-select" title="기간">
-        <option value="7">최근 7일</option>
-        <option value="30" selected>최근 30일</option>
-        <option value="90">최근 90일</option>
-        <option value="365">최근 1년</option>
-        <option value="0">전체 기간</option>
-      </select>
-      <select id="recSite" class="rec-select" title="사이트">
-        <option value="">전체 사이트</option>
-      </select>
-      <input type="search" id="recQuery" class="rec-input" placeholder="업로더 / 제목 / 게시물ID 검색">
-      <label class="rec-check"><input type="checkbox" id="recSensitive"> 민감 포함</label>
-      <button class="btn" id="recReload" type="button">새로고침</button>
-      <button class="btn primary" id="recIndex" type="button">색인 갱신</button>
+  <!-- Editorial Masthead & Sticky Filter Bar (B Visual + A/C Controls) -->
+  <header class="rec-header" role="banner">
+    <div class="rec-header-inner">
+      <div class="masthead-top">
+        <div class="issue-kicker">
+          <span class="issue-pill">CURATION DIGEST</span>
+          <span class="issue-divider">·</span>
+          <span id="recIssueDate">ARCHIVE DISCOVERY &amp; WORKBENCH</span>
+        </div>
+        <div class="masthead-actions">
+          <a href="/" class="btn back-link" title="LAFhvst 메인 대시보드로 이동">← 홈 대시보드</a>
+          <button class="btn" id="recReload" type="button" title="추천 데이터 다시 불러오기">↻ 새로고침</button>
+          <button class="btn primary" id="recIndex" type="button" title="로컬 미디어 및 .metadata JSON 색인 갱신">⚡ 색인 갱신</button>
+        </div>
+      </div>
+
+      <div class="masthead-title-row">
+        <div class="rec-title">
+          <h1>오늘의 아카이브 큐레이션</h1>
+          <p class="rec-status-line tabular-nums" id="recStatus">색인 데이터를 불러오는 중…</p>
+        </div>
+        <div class="masthead-kpi-mini tabular-nums" id="recKpiMini" aria-label="색인 요약 지표">
+          <div class="kpi-chip">
+            <span class="kpi-chip-label">전체 색인</span>
+            <strong id="kpiIndexedTotal">-</strong>
+          </div>
+          <div class="kpi-chip">
+            <span class="kpi-chip-label">기간 내 게시물</span>
+            <strong id="kpiWindowPosts">-</strong>
+          </div>
+          <div class="kpi-chip">
+            <span class="kpi-chip-label">반응 커버리지</span>
+            <strong id="kpiCoverageRate">-</strong>
+          </div>
+          <div class="kpi-chip">
+            <span class="kpi-chip-label">활성 소스</span>
+            <strong id="kpiSourcesCount">-</strong>
+          </div>
+        </div>
+      </div>
+
+      <!-- Filter Strip: Period Pills + Site Pills + Search + Sensitive -->
+      <div class="rec-controls" role="region" aria-label="추천 필터 도구막대">
+        <div class="filter-scroll-track">
+          <div class="pill-group" id="periodPills" role="group" aria-label="조회 기간">
+            <button type="button" class="filter-pill" data-days="7">7일</button>
+            <button type="button" class="filter-pill active" data-days="30">30일</button>
+            <button type="button" class="filter-pill" data-days="90">90일</button>
+            <button type="button" class="filter-pill" data-days="365">1년</button>
+            <button type="button" class="filter-pill" data-days="0">전체</button>
+          </div>
+          <span class="pill-sep" aria-hidden="true"></span>
+          <div class="pill-group" id="sitePills" role="group" aria-label="사이트 필터">
+            <button type="button" class="filter-pill active" data-site="">전체 사이트</button>
+          </div>
+        </div>
+
+        <div class="filter-right-controls">
+          <!-- Native selects preserved for accessibility & programmatic compatibility -->
+          <select id="recDays" class="rec-select sr-select" title="기간" aria-label="기간 선택">
+            <option value="7">최근 7일</option>
+            <option value="30" selected>최근 30일</option>
+            <option value="90">최근 90일</option>
+            <option value="365">최근 1년</option>
+            <option value="0">전체 기간</option>
+          </select>
+          <select id="recSite" class="rec-select sr-select" title="사이트" aria-label="사이트 선택">
+            <option value="">전체 사이트</option>
+          </select>
+
+          <div class="search-box">
+            <input type="search" id="recQuery" class="rec-input" placeholder="작가명·키, 제목, #태그, 게시물 ID 검색…" aria-label="게시물 검색">
+            <button type="button" class="search-clear hidden" id="recQueryClear" aria-label="검색어 지우기">×</button>
+          </div>
+          <label class="rec-check">
+            <input type="checkbox" id="recSensitive">
+            <span>민감 포함</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Active Filter Bar (shown when query or site filter is active) -->
+      <div class="active-filter-bar hidden" id="activeFilterBar" role="status">
+        <span id="activeFilterText">필터 적용 중</span>
+        <button type="button" class="btn btn-xs" id="btnResetFilters">필터 초기화 ✕</button>
+      </div>
     </div>
   </header>
 
-  <main class="rec-main">
-    <section class="rec-section">
-      <div class="rec-sec-head">
-        <h2>최근글</h2>
-        <span class="muted" id="recentMeta"></span>
+  <main class="rec-main" id="recMain">
+    <!-- 01. Hero Bento Spread: Spotlight + My Sources Fresh Drops -->
+    <section class="rec-section hero-section" id="heroSection" aria-labelledby="heroHeading">
+      <div class="rec-sec-head editorial-head">
+        <div>
+          <span class="ed-kicker">01 · EDITORIAL SPOTLIGHT &amp; FRESH DROPS</span>
+          <h2 id="heroHeading">오늘의 발견 &amp; 내 소스 새 글</h2>
+        </div>
+        <span class="muted" id="freshMeta">소스별 최신 수집 브리핑</span>
       </div>
-      <div class="rec-grid" id="recentGrid"></div>
+
+      <div class="hero-bento-grid">
+        <!-- Left Asymmetric Cover: Today's Discovery Spotlight -->
+        <div class="hero-spotlight-wrap" id="heroSpotlight"></div>
+
+        <!-- Right Editorial Digest: Fresh Drops from My Sources -->
+        <aside class="hero-fresh-panel" aria-labelledby="freshPanelTitle">
+          <div class="fresh-panel-head">
+            <div>
+              <span class="ed-kicker">MY SOURCES · NEW ARRIVALS</span>
+              <h3 id="freshPanelTitle">내 소스 새 글</h3>
+            </div>
+            <a href="/#db" class="rec-text-link">DB 소스 관리 →</a>
+          </div>
+          <div class="fresh-list" id="freshGrid"></div>
+        </aside>
+      </div>
     </section>
 
-    <section class="rec-section">
-      <div class="rec-sec-head">
-        <h2>인기글</h2>
-        <span class="muted" id="popularMeta"></span>
+    <!-- C Utility: Metadata Coverage Banner & Backfill/Collection Guide -->
+    <section class="coverage-section" id="coverageSection" aria-label="메타데이터 커버리지 및 워크벤치 유틸리티">
+      <div class="coverage-bar" id="coverageBar">
+        <div class="coverage-bar-main">
+          <span class="coverage-badge" id="coverageBadge">METADATA COVERAGE</span>
+          <p class="coverage-text" id="coverageText">
+            메타데이터 커버리지 계산 중…
+          </p>
+        </div>
+        <div class="coverage-actions">
+          <button type="button" class="btn btn-sm" id="btnToggleWorkbench" aria-expanded="false">
+            🛠️ 백필·수집 유틸리티 안내
+          </button>
+          <a href="/#settings" class="btn btn-sm" title="설정에서 추천 가중치 및 자동 색인 관리">⚙️ 가중치·색인 설정</a>
+        </div>
       </div>
-      <div class="rec-grid" id="popularGrid"></div>
+
+      <!-- Expandable C-Workbench Utility Drawer -->
+      <div class="workbench-drawer hidden" id="workbenchDrawer">
+        <div class="wb-drawer-grid">
+          <div class="wb-util-card">
+            <h4>1. 반응 지표(좋아요·RT·북마크) 백필 안내</h4>
+            <p>
+              파일명 파싱(<code>origin: filename</code>)으로만 적재된 게시물은 사이트 반응 지표가 없습니다.
+              수집 시 <code>.metadata/*.json</code> 사이드카가 보존되거나 <code>gallery-dl -j</code> 덤프가 적재되면
+              자동으로 사이트별 백분위 점수(<code>score</code>)가 계산됩니다.
+            </p>
+            <div class="wb-util-actions">
+              <button type="button" class="btn btn-sm primary" id="wbBtnReindexAll">⚡ 전체 소스 재색인 실행</button>
+              <a href="/#settings" class="btn btn-sm">📂 메인 설정에서 메타데이터 격리 실행</a>
+            </div>
+          </div>
+          <div class="wb-util-card">
+            <h4>2. 빠른 분석 필터 (Read-Only Views)</h4>
+            <p>보고 싶은 조건으로 현재 화면을 즉시 좁혀보거나 특정 섹션으로 이동합니다.</p>
+            <div class="wb-preset-links">
+              <button type="button" class="filter-pill" data-preset="all">전체 보기</button>
+              <button type="button" class="filter-pill" data-preset="twitter">Twitter 고반응</button>
+              <button type="button" class="filter-pill" data-preset="pixiv">Pixiv 작품</button>
+              <button type="button" class="filter-pill" data-preset="bluesky">Bluesky 피드</button>
+              <a href="#secRare" class="filter-pill" style="text-decoration:none;">💎 숨은 보석 작가로 이동</a>
+              <a href="#secRecent" class="filter-pill" style="text-decoration:none;">🕒 최신 타임라인으로 이동</a>
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
 
-    <section class="rec-section">
-      <div class="rec-sec-head">
-        <h2>드문 업로더</h2>
-        <span class="muted" id="rareMeta"></span>
+    <!-- 02. Popular / Trending Section -->
+    <section class="rec-section" id="secPopular" aria-labelledby="popularHeading">
+      <div class="rec-sec-head editorial-head">
+        <div>
+          <span class="ed-kicker">02 · POPULAR RANKING</span>
+          <h2 id="popularHeading">인기 급상승 · 사이트별 백분위 큐레이션</h2>
+        </div>
+        <span class="muted tabular-nums" id="popularMeta"></span>
+      </div>
+      <div class="rec-grid rec-popular-grid" id="popularGrid"></div>
+    </section>
+
+    <!-- 03. Rare & Returning Uploaders (3-Image Strip) -->
+    <section class="rec-section" id="secRare" aria-labelledby="rareHeading">
+      <div class="rec-sec-head editorial-head">
+        <div>
+          <span class="ed-kicker rare-kicker">03 · RARE CREATOR ATELIER</span>
+          <h2 id="rareHeading">숨은 보석 · 오랜만에 돌아온 업로더</h2>
+        </div>
+        <span class="muted tabular-nums" id="rareMeta"></span>
       </div>
       <div class="rec-grid rec-uploader-grid" id="rareGrid"></div>
     </section>
+
+    <!-- 04. Recent Archive Timeline -->
+    <section class="rec-section" id="secRecent" aria-labelledby="recentHeading">
+      <div class="rec-sec-head editorial-head">
+        <div>
+          <span class="ed-kicker">04 · ARCHIVE TIMELINE</span>
+          <h2 id="recentHeading">최신 아카이브 타임라인</h2>
+        </div>
+        <span class="muted tabular-nums" id="recentMeta"></span>
+      </div>
+      <div class="rec-grid rec-recent-grid" id="recentGrid"></div>
+    </section>
   </main>
 
-  <div class="rec-modal hidden" id="recModal">
-    <div class="rec-modal-box" role="dialog" aria-modal="true" aria-label="게시물 상세">
+  <!-- Detail Lightbox / Bottom-Sheet Modal -->
+  <div class="rec-modal hidden" id="recModal" role="dialog" aria-modal="true" aria-labelledby="recModalTitle">
+    <div class="rec-modal-box">
       <button class="rec-modal-close" id="recModalClose" type="button" aria-label="닫기">×</button>
       <div class="rec-modal-media">
         <img id="recModalImage" alt="">
@@ -68,6 +223,18 @@
     </div>
   </div>
 
-  <script src="js/recommend.js?v=46"></script>
+  <!-- App Navigation Bridge -->
+  <nav class="rec-bottom-nav" aria-label="LAFhvst 주요 화면 이동">
+    <div class="rec-nav-track">
+      <a class="rec-nav-item" href="/">Home</a>
+      <a class="rec-nav-item" href="/#db">DB</a>
+      <a class="rec-nav-item active" href="/recommend" aria-current="page">Recommend</a>
+      <a class="rec-nav-item" href="/#profiles">Profiles</a>
+      <a class="rec-nav-item" href="/#log">Log</a>
+      <a class="rec-nav-item" href="/#settings">Settings</a>
+    </div>
+  </nav>
+
+  <script src="js/recommend.js?v=47"></script>
 </body>
 </html>

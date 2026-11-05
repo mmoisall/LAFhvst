@@ -1,0 +1,825 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Concept C · Research Workbench — LAFhvst 추천 프로토타입</title>
+  <link rel="stylesheet" href="./tokens.css">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Prototype Strip */
+    .proto-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 16px;
+      padding: 7px 18px;
+      background: rgba(94, 234, 212, 0.10);
+      border-bottom: 1px solid var(--domain-inherited-prop-border);
+      font-size: var(--text-xs);
+    }
+    .proto-banner-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .proto-pill {
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      background: var(--domain-inherited-prop);
+      color: #041f1c;
+      font-weight: 800;
+      font-size: var(--text-2xs);
+    }
+    .proto-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .proto-btn {
+      appearance: none;
+      background: var(--bg-surface-2);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-sm);
+      padding: 4px 10px;
+      font-size: var(--text-2xs);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .proto-btn.active, .proto-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .api-tag {
+      display: none;
+      align-items: center;
+      padding: 1px 5px;
+      border-radius: var(--radius-xs);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+    }
+    body.show-api .api-tag { display: inline-flex; }
+    .api-tag.existing {
+      background: var(--domain-inherited-prop-soft);
+      color: var(--domain-inherited-prop);
+      border: 1px solid var(--domain-inherited-prop-border);
+    }
+    .api-tag.proposed {
+      background: var(--domain-override-soft);
+      color: var(--domain-override);
+      border: 1px solid var(--domain-override-border);
+    }
+
+    *:focus-visible {
+      outline: 2px solid var(--border-focus);
+      outline-offset: 2px;
+      box-shadow: var(--accent-glow);
+    }
+
+    /* Command Header */
+    .wb-header {
+      background: var(--bg-surface-1);
+      border-bottom: 1px solid var(--border-default);
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .wb-title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .wb-title-group h1 {
+      margin: 0;
+      font-size: var(--text-lg);
+      font-weight: 700;
+    }
+    .wb-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      flex: 1;
+      justify-content: flex-end;
+    }
+    .wb-input, .wb-select {
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-default);
+      color: var(--text-primary);
+      border-radius: var(--radius-md);
+      padding: 6px 10px;
+      font-size: var(--text-xs);
+    }
+    .wb-input { min-width: 220px; }
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border-default);
+      background: var(--bg-surface-2);
+      color: var(--text-primary);
+      padding: 6px 12px;
+      border-radius: var(--radius-md);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--text-on-accent);
+    }
+    .view-switch {
+      display: inline-flex;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-md);
+      padding: 2px;
+    }
+    .view-switch button {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      padding: 5px 10px;
+      border-radius: var(--radius-sm);
+      font-size: var(--text-2xs);
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .view-switch button.active {
+      background: var(--accent);
+      color: var(--text-on-accent);
+    }
+
+    /* 3-Column Workbench Shell */
+    .wb-shell {
+      display: grid;
+      grid-template-columns: 250px 1fr 330px;
+      flex: 1;
+      min-height: calc(100vh - 96px);
+    }
+
+    /* Left Sidebar: Saved Views & Weights */
+    .wb-sidebar {
+      background: var(--bg-surface-1);
+      border-right: 1px solid var(--border-default);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .side-sec-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: var(--tracking-wide);
+      color: var(--text-muted);
+      margin: 0 0 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .saved-views {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .view-item {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 8px 10px;
+      border-radius: var(--radius-md);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      text-align: left;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-variant-numeric: tabular-nums;
+    }
+    .view-count {
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-surface-2);
+      color: var(--text-muted);
+    }
+
+    .weight-box {
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-lg);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .weight-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: var(--text-2xs);
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .weight-row input[type="range"] {
+      width: 95px;
+      accent-color: var(--accent);
+    }
+
+    /* Center Workspace */
+    .wb-center {
+      padding: 14px 18px 80px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+      overflow-x: auto;
+    }
+
+    /* Telemetry KPI Bar */
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(130px, 1fr));
+      gap: 10px;
+    }
+    .kpi-card {
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-lg);
+      padding: 10px 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    .kpi-label {
+      font-size: 11px;
+      color: var(--text-muted);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+    }
+    .kpi-label > span:first-child {
+      white-space: nowrap;
+      font-weight: 600;
+    }
+    .kpi-val {
+      font-size: 20px;
+      font-weight: 800;
+      margin-top: 4px;
+    }
+    .kpi-sub {
+      font-size: 11px;
+      color: var(--domain-inherited-prop);
+      margin-top: 2px;
+    }
+
+    /* Batch Action Bar */
+    .batch-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 8px 12px;
+      background: linear-gradient(90deg, rgba(249, 115, 22, 0.14), rgba(15, 22, 35, 0.95));
+      border: 1px solid var(--accent-border);
+      border-radius: var(--radius-lg);
+      font-size: var(--text-xs);
+    }
+    .batch-actions {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    /* High-Density Data Table */
+    .table-container {
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-lg);
+      overflow: auto;
+    }
+    table.wb-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: var(--text-xs);
+      font-variant-numeric: tabular-nums;
+    }
+    .wb-table th {
+      position: sticky;
+      top: 0;
+      background: var(--bg-surface-2);
+      color: var(--text-muted);
+      text-align: left;
+      padding: 10px 10px;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      border-bottom: 1px solid var(--border-default);
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .wb-table td {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+    .wb-table tbody tr {
+      cursor: pointer;
+    }
+    .wb-table tbody tr:hover {
+      background: rgba(148, 163, 184, 0.06);
+    }
+    .wb-table tbody tr.selected {
+      background: var(--accent-soft);
+    }
+    .row-thumb {
+      width: 42px;
+      height: 42px;
+      border-radius: var(--radius-sm);
+      object-fit: cover;
+      vertical-align: middle;
+      border: 1px solid var(--border-default);
+    }
+    .site-badge {
+      padding: 2px 6px;
+      border-radius: var(--radius-xs);
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: #fff;
+      background: var(--bg-surface-3);
+    }
+    .site-badge[data-site="twitter"] { background: var(--site-twitter); }
+    .site-badge[data-site="pixiv"] { background: var(--site-pixiv); }
+    .site-badge[data-site="bluesky"] { background: var(--site-bsky); }
+    .site-badge[data-site="tumblr"] { background: var(--site-tumblr); }
+
+    .origin-pill {
+      padding: 2px 6px;
+      border-radius: var(--radius-pill);
+      font-size: 10px;
+      font-weight: 700;
+    }
+    .origin-pill.meta {
+      background: var(--status-success-soft);
+      color: var(--status-success);
+      border: 1px solid var(--status-success-border);
+    }
+    .origin-pill.file {
+      background: var(--status-warn-soft);
+      color: var(--status-warn);
+      border: 1px solid var(--status-warn-border);
+    }
+
+    .mini-gauge {
+      display: inline-block;
+      width: 58px;
+      height: 6px;
+      background: var(--bg-surface-2);
+      border-radius: var(--radius-pill);
+      overflow: hidden;
+      vertical-align: middle;
+      margin-right: 6px;
+    }
+    .mini-gauge > span {
+      display: block;
+      height: 100%;
+      background: linear-gradient(90deg, var(--accent), #fbbf24);
+    }
+
+    /* Compare Board Mode (3-Column Kanban) */
+    .board-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(240px, 1fr));
+      gap: 12px;
+    }
+    .board-col {
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-lg);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .board-col h3 {
+      margin: 0 0 4px;
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+    }
+    .board-item {
+      display: flex;
+      gap: 10px;
+      padding: 8px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface-2);
+      border: 1px solid var(--border-default);
+      cursor: pointer;
+    }
+
+    /* Right Inspector Panel */
+    .wb-inspector {
+      background: var(--bg-surface-1);
+      border-left: 1px solid var(--border-default);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .insp-preview {
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      border-radius: var(--radius-lg);
+      object-fit: cover;
+      border: 1px solid var(--border-default);
+      background: var(--bg-media);
+    }
+    .insp-kv {
+      display: grid;
+      grid-template-columns: 88px 1fr;
+      gap: 6px 8px;
+      font-size: var(--text-xs);
+      font-variant-numeric: tabular-nums;
+    }
+    .insp-kv b { color: var(--text-muted); font-weight: 600; }
+
+    .state-box {
+      padding: 40px 20px;
+      text-align: center;
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-lg);
+      color: var(--text-muted);
+    }
+
+    @media (max-width: 1120px) {
+      .wb-shell { grid-template-columns: 220px 1fr; }
+      .wb-inspector {
+        grid-column: 1 / -1;
+        border-left: none;
+        border-top: 1px solid var(--border-default);
+      }
+    }
+    @media (max-width: 720px) {
+      .wb-shell { grid-template-columns: 1fr; }
+      .wb-sidebar { border-right: none; border-bottom: 1px solid var(--border-default); }
+      .kpi-strip { grid-template-columns: repeat(2, 1fr); }
+      .wb-center { padding: 12px; }
+    }
+  </style>
+</head>
+<body class="show-api">
+  <div class="proto-banner" role="region" aria-label="프로토타입 제어판">
+    <div class="proto-banner-left">
+      <span class="proto-pill">CONCEPT C · RESEARCH WORKBENCH</span>
+      <span><strong>목업 데이터 표시 중</strong> · 파워유저 분석 테이블/보드 · 가중치 시뮬레이션 · 메타 백필 일괄 작업</span>
+    </div>
+    <div class="proto-controls">
+      <button type="button" class="proto-btn active" id="btnModeTable">테이블 워크벤치</button>
+      <button type="button" class="proto-btn" id="btnModeBoard">3열 비교 보드</button>
+      <button type="button" class="proto-btn" id="btnModeEmpty">빈 상태(Empty)</button>
+      <button type="button" class="proto-btn active" id="btnToggleApi">API 출처 배지</button>
+      <button type="button" class="proto-btn" id="btnToggleTheme">라이트/다크 전환</button>
+    </div>
+  </div>
+
+  <header class="wb-header">
+    <div class="wb-title-group">
+      <a href="#db" class="btn" style="text-decoration:none;">← DB 탐색기</a>
+      <h1>인덱스 리서치 워크벤치</h1>
+      <span class="api-tag existing">post_index SQL + stats</span>
+    </div>
+    <div class="wb-toolbar">
+      <select class="wb-select" id="wbDays" aria-label="조회 기간">
+        <option value="7">최근 7일 (vs 이전 7일)</option>
+        <option value="30" selected>최근 30일 (269건)</option>
+        <option value="90">최근 90일 (1,420건)</option>
+        <option value="0">전체 아카이브 (11,992건)</option>
+      </select>
+      <select class="wb-select" id="wbSite" aria-label="사이트 필터">
+        <option value="">전체 사이트 (5)</option>
+        <option value="twitter">twitter (124)</option>
+        <option value="bluesky">bluesky (57)</option>
+        <option value="pixiv">pixiv (50)</option>
+        <option value="tumblr">tumblr (29)</option>
+      </select>
+      <input type="search" id="wbQuery" class="wb-input" placeholder="쿼리 필터 (예: site:pixiv, 업로더, 태그, ID)…" aria-label="쿼리 필터">
+      <button type="button" class="btn primary">POST /recommendations/refresh</button>
+    </div>
+  </header>
+
+  <div class="wb-shell">
+    <!-- Left Sidebar: Saved Views & Weight Simulator -->
+    <aside class="wb-sidebar" aria-label="저장된 뷰 및 가중치 설정">
+      <div>
+        <h2 class="side-sec-title">
+          저장된 분석 뷰
+          <span class="api-tag proposed">신규 프리셋</span>
+        </h2>
+        <div class="saved-views" id="savedViews">
+          <button type="button" class="view-item active" data-filter="all">
+            <span>전체 색인 게시물</span><span class="view-count">269</span>
+          </button>
+          <button type="button" class="view-item" data-filter="popular">
+            <span>🔥 고반응 상위권</span><span class="view-count">124</span>
+          </button>
+          <button type="button" class="view-item" data-filter="rare">
+            <span>💎 드문 업로더 (≥7일)</span><span class="view-count">12</span>
+          </button>
+          <button type="button" class="view-item" data-filter="missing_meta">
+            <span>⚠️ 메타 미보유 (백필 대상)</span><span class="view-count">145</span>
+          </button>
+          <button type="button" class="view-item" data-filter="multi_media">
+            <span>📚 다중 미디어 연작</span><span class="view-count">38</span>
+          </button>
+        </div>
+      </div>
+
+      <div>
+        <h2 class="side-sec-title">
+          반응 가중치 실시간 시뮬레이션
+          <span class="api-tag existing">recommendWeight*</span>
+        </h2>
+        <div class="weight-box">
+          <label class="weight-row">
+            <span>좋아요 (Like)</span>
+            <input type="range" id="wLike" min="0" max="5" step="0.5" value="1">
+            <span id="wLikeVal">1.0</span>
+          </label>
+          <label class="weight-row">
+            <span>리트윗 (RT)</span>
+            <input type="range" id="wRt" min="0" max="5" step="0.5" value="2">
+            <span id="wRtVal">2.0</span>
+          </label>
+          <label class="weight-row">
+            <span>북마크 (BM)</span>
+            <input type="range" id="wBm" min="0" max="5" step="0.5" value="2">
+            <span id="wBmVal">2.0</span>
+          </label>
+          <p style="margin:4px 0 0;font-size:11px;color:var(--text-muted);line-height:1.4;">
+            슬라이더 변경 시 재색인 없이 즉시 원시 점수와 사이트 내 순위를 재계산합니다.
+          </p>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center Workspace -->
+    <main class="wb-center">
+      <div class="kpi-strip">
+        <div class="kpi-card">
+          <div class="kpi-label"><span>전체 색인 게시물</span><span class="api-tag existing">indexed_posts</span></div>
+          <div class="kpi-val">11,992</div>
+          <div class="kpi-sub">89개 소스 동기화 완료</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label"><span>기간 내 게시물 (30일)</span><span class="api-tag existing">window_posts</span></div>
+          <div class="kpi-val">269</div>
+          <div class="kpi-sub">전월 대비 +18.4%</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label"><span>반응 지표 커버리지</span><span class="api-tag existing">window_with_engagement</span></div>
+          <div class="kpi-val">46.1%</div>
+          <div class="kpi-sub">124건 메타 / 145건 파일명 폴백</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label"><span>드문 업로더 감지</span><span class="api-tag existing">rare_uploaders</span></div>
+          <div class="kpi-val">12명</div>
+          <div class="kpi-sub">기준: ≤3건 또는 간격 ≥168h</div>
+        </div>
+      </div>
+
+      <!-- Batch Action Bar -->
+      <div class="batch-bar" role="region" aria-label="일괄 작업 도구">
+        <div>
+          <strong style="color:var(--accent)">선택 <span id="selCount">2</span>건</strong>
+          <span style="color:var(--text-muted);margin-left:8px;">소속 소스에 대해 일괄 작업을 실행할 수 있습니다.</span>
+          <span class="api-tag proposed">신규: 배치 백필 액션</span>
+        </div>
+        <div class="batch-actions">
+          <button type="button" class="btn primary">📥 선택 소스 gallery-dl -j 백필</button>
+          <button type="button" class="btn">⚡ 선택 소스 즉시 수집</button>
+          <button type="button" class="btn">📂 DB에서 소스 열기</button>
+        </div>
+      </div>
+
+      <!-- Table or Board Container -->
+      <div id="workArea" class="table-container"></div>
+    </main>
+
+    <!-- Right Inspector Panel -->
+    <aside class="wb-inspector" id="inspectorPanel" aria-label="선택 게시물 인스펙터">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <h2 style="margin:0;font-size:14px;">게시물 & 소스 인스펙터</h2>
+        <span class="api-tag existing">Post + Source 상세</span>
+      </div>
+      <img id="inspImg" class="insp-preview" alt="선택 게시물 미리보기" src="">
+      <h3 id="inspTitle" style="margin:0;font-size:15px;">-</h3>
+      <div class="insp-kv" id="inspKv"></div>
+      <div style="margin-top:auto;display:flex;flex-direction:column;gap:6px;">
+        <button type="button" class="btn primary" style="width:100%;justify-content:center;">이 소스만 색인 갱신 (source_id)</button>
+        <button type="button" class="btn" style="width:100%;justify-content:center;">원문 URL 열기 ↗</button>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      function thumbSvg(bg, fg, code) {
+        var s = '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240" viewBox="0 0 320 240">' +
+          '<rect width="320" height="240" fill="' + bg + '"/>' +
+          '<circle cx="240" cy="60" r="55" fill="' + fg + '" opacity="0.28"/>' +
+          '<text x="24" y="195" fill="#f8fafc" font-family="monospace" font-size="22" font-weight="700">' + code + '</text>' +
+          '</svg>';
+        return "data:image/svg+xml;utf8," + encodeURIComponent(s);
+      }
+
+      var ROWS = [
+        { id: 12245, source_id: 108, site: "twitter", uploader: "podorororong", folder: "일러스트/캐릭터", title: "가을 캐릭터 일러스트 시트", post_id: "2107310574", posted_at: "2026-11-04 03:22", media_count: 4, likes: 407, retweets: 24, bookmarks: 33, views: 4322, has_engagement: true, origin: "metadata", gap_h: 42.0, rare: false, selected: true, thumb: thumbSvg("#0f172a", "#38bdf8", "TW-2107") },
+        { id: 12187, source_id: 91, site: "pixiv", uploader: "Butter Cat", folder: "일러스트/동물", title: "Two for hunger, one for play.", post_id: "151018825", posted_at: "2026-11-03 15:55", media_count: 1, likes: 890, retweets: 0, bookmarks: 310, views: 6200, has_engagement: true, origin: "metadata", gap_h: 151.4, rare: true, selected: true, thumb: thumbSvg("#062e22", "#5eead4", "PX-1510") },
+        { id: 12243, source_id: 239, site: "pixiv", uploader: "taco1704", folder: "작화자료/강좌", title: "구도 & 동세 드로잉 강좌 #14", post_id: "151640929", posted_at: "2026-11-03 10:04", media_count: 6, likes: 0, retweets: 0, bookmarks: 0, views: 0, has_engagement: false, origin: "filename", gap_h: 192.0, rare: true, selected: false, thumb: thumbSvg("#1e1b4b", "#818cf8", "PX-1516") },
+        { id: 12261, source_id: 266, site: "tumblr", uploader: "discount-supervillain", folder: "레퍼런스/해외", title: "Peridot Expression Sheet", post_id: "8322392112", posted_at: "2026-11-03 05:52", media_count: 3, likes: 0, retweets: 0, bookmarks: 0, views: 0, has_engagement: false, origin: "filename", gap_h: 88.5, rare: false, selected: false, thumb: thumbSvg("#27120b", "#f97316", "TB-8322") },
+        { id: 8796, source_id: 176, site: "bluesky", uploader: "hana-studio.bsky", folder: "작화자료/크로키", title: "모노톤 크로키 습작 노트", post_id: "3mxfsvomrk", posted_at: "2026-11-01 01:24", media_count: 2, likes: 185, retweets: 31, bookmarks: 40, views: 1900, has_engagement: true, origin: "metadata", gap_h: 203.5, rare: true, selected: false, thumb: thumbSvg("#18181b", "#fbbf24", "BS-3mxf") }
+      ];
+
+      var state = { mode: "table", filter: "all", site: "", q: "", activeId: 12245 };
+
+      function byId(id) { return document.getElementById(id); }
+
+      function calcRaw(r) {
+        var wl = parseFloat(byId("wLike").value) || 0;
+        var wr = parseFloat(byId("wRt").value) || 0;
+        var wb = parseFloat(byId("wBm").value) || 0;
+        return Math.round(r.likes * wl + r.retweets * wr + r.bookmarks * wb + r.views * 0.001);
+      }
+
+      function getFiltered() {
+        return ROWS.filter(function (r) {
+          if (state.site && r.site !== state.site) return false;
+          if (state.filter === "popular" && !r.has_engagement) return false;
+          if (state.filter === "rare" && !r.rare) return false;
+          if (state.filter === "missing_meta" && r.origin !== "filename") return false;
+          if (state.filter === "multi_media" && r.media_count < 2) return false;
+          if (state.q) {
+            var q = state.q.toLowerCase();
+            return r.uploader.toLowerCase().indexOf(q) !== -1 ||
+                   r.title.toLowerCase().indexOf(q) !== -1 ||
+                   r.site.toLowerCase().indexOf(q) !== -1 ||
+                   r.post_id.toLowerCase().indexOf(q) !== -1;
+          }
+          return true;
+        });
+      }
+
+      function renderInspector(row) {
+        if (!row) return;
+        byId("inspImg").src = row.thumb;
+        byId("inspTitle").textContent = row.title;
+        byId("inspKv").innerHTML =
+          '<b>소스 ID / 폴더</b><span>#' + row.source_id + ' · ' + row.folder + '</span>' +
+          '<b>업로더</b><span>' + row.uploader + ' (' + row.site + ')</span>' +
+          '<b>게시물 ID</b><span>' + row.post_id + '</span>' +
+          '<b>게시 시각</b><span>' + row.posted_at + '</span>' +
+          '<b>미디어 병합</b><span>' + row.media_count + '개 파일</span>' +
+          '<b>원시 반응</b><span>♥ ' + row.likes + ' / RT ' + row.retweets + ' / ★ ' + row.bookmarks + '</span>' +
+          '<b>가중 점수</b><span style="color:var(--accent);font-weight:700">' + calcRaw(row) + ' pt</span>' +
+          '<b>중앙 간격</b><span>' + row.gap_h + '시간 (' + (row.rare ? "희소 업로더" : "일반") + ')</span>' +
+          '<b>데이터 출처</b><span>' + row.origin + '</span>';
+      }
+
+      function render() {
+        var work = byId("workArea");
+        if (state.mode === "empty") {
+          work.innerHTML = '<div class="state-box"><h3>일치하는 인덱스 행이 없습니다</h3><p>좌측 저장된 뷰 또는 쿼리 필터를 초기화해 보세요.</p></div>';
+          return;
+        }
+        var list = getFiltered();
+        var maxRaw = Math.max.apply(null, list.map(calcRaw).concat([1]));
+
+        if (state.mode === "board") {
+          work.className = "board-grid";
+          var cols = [
+            { title: "최근 수집 (Recent)", items: list },
+            { title: "인기 상위 (Popular)", items: list.filter(function (x) { return x.has_engagement; }) },
+            { title: "희소 업로더 (Rare)", items: list.filter(function (x) { return x.rare; }) }
+          ];
+          work.innerHTML = cols.map(function (c) {
+            return '<div class="board-col"><h3>' + c.title + ' (' + c.items.length + ')</h3>' +
+              c.items.map(function (r) {
+                return '<div class="board-item" data-id="' + r.id + '" tabindex="0">' +
+                  '<img class="row-thumb" src="' + r.thumb + '" alt="">' +
+                  '<div style="min-width:0;flex:1;">' +
+                    '<div style="font-weight:700;font-size:12px;">' + r.uploader + '</div>' +
+                    '<div style="font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;">' + r.title + '</div>' +
+                    '<div style="font-size:11px;color:var(--accent);margin-top:2px;">점수 ' + calcRaw(r) + 'pt · ' + r.media_count + '장</div>' +
+                  '</div></div>';
+              }).join("") + '</div>';
+          }).join("");
+          return;
+        }
+
+        work.className = "table-container";
+        work.innerHTML = '<table class="wb-table" aria-label="추천 게시물 분석 표">' +
+          '<thead><tr>' +
+            '<th><input type="checkbox" checked aria-label="전체 선택"></th>' +
+            '<th>미디어</th>' +
+            '<th>사이트 / 업로더</th>' +
+            '<th>제목 / 소속 폴더</th>' +
+            '<th>게시일</th>' +
+            '<th>장수</th>' +
+            '<th>반응 (♥/RT/★)</th>' +
+            '<th>가중 점수</th>' +
+            '<th>업로드 간격</th>' +
+            '<th>출처</th>' +
+          '</tr></thead><tbody>' +
+          list.map(function (r) {
+            var raw = calcRaw(r);
+            var pct = Math.round((raw / maxRaw) * 100);
+            return '<tr class="' + (r.id === state.activeId ? "selected" : "") + '" data-id="' + r.id + '" tabindex="0">' +
+              '<td><input type="checkbox" ' + (r.selected ? "checked" : "") + ' aria-label="행 선택"></td>' +
+              '<td><img class="row-thumb" src="' + r.thumb + '" alt=""></td>' +
+              '<td><span class="site-badge" data-site="' + r.site + '">' + r.site + '</span> <strong style="margin-left:4px;">' + r.uploader + '</strong></td>' +
+              '<td><div>' + r.title + '</div><div style="color:var(--text-muted);font-size:11px;">📁 ' + r.folder + ' · ID ' + r.post_id + '</div></td>' +
+              '<td>' + r.posted_at + '</td>' +
+              '<td>' + r.media_count + '장</td>' +
+              '<td>' + (r.has_engagement ? ('♥' + r.likes + ' · RT' + r.retweets + ' · ★' + r.bookmarks) : '<span style="color:var(--text-disabled)">미수집</span>') + '</td>' +
+              '<td><span class="mini-gauge"><span style="width:' + pct + '%"></span></span><strong>' + raw + '</strong></td>' +
+              '<td>' + r.gap_h + 'h ' + (r.rare ? '<span style="color:var(--domain-inherited-prop);font-weight:700">💎희소</span>' : '') + '</td>' +
+              '<td><span class="origin-pill ' + (r.origin === "metadata" ? "meta" : "file") + '">' + r.origin + '</span></td>' +
+            '</tr>';
+          }).join("") +
+          '</tbody></table>';
+
+        var current = ROWS.filter(function (x) { return x.id === state.activeId; })[0] || list[0];
+        renderInspector(current);
+      }
+
+      document.addEventListener("click", function (e) {
+        var row = e.target.closest("[data-id]");
+        if (row) {
+          state.activeId = Number(row.dataset.id);
+          render();
+          return;
+        }
+        var viewBtn = e.target.closest(".view-item");
+        if (viewBtn) {
+          document.querySelectorAll(".view-item").forEach(function (b) { b.classList.remove("active"); });
+          viewBtn.classList.add("active");
+          state.filter = viewBtn.dataset.filter;
+          state.mode = "table";
+          render();
+        }
+      });
+
+      ["wLike", "wRt", "wBm"].forEach(function (id) {
+        byId(id).addEventListener("input", function (e) {
+          byId(id + "Val").textContent = Number(e.target.value).toFixed(1);
+          render();
+        });
+      });
+
+      byId("wbSite").addEventListener("change", function (e) { state.site = e.target.value; render(); });
+      byId("wbQuery").addEventListener("input", function (e) { state.q = e.target.value.trim(); render(); });
+      byId("btnModeTable").addEventListener("click", function () { state.mode = "table"; render(); });
+      byId("btnModeBoard").addEventListener("click", function () { state.mode = "board"; render(); });
+      byId("btnModeEmpty").addEventListener("click", function () { state.mode = "empty"; render(); });
+      byId("btnToggleApi").addEventListener("click", function (e) {
+        document.body.classList.toggle("show-api");
+        e.target.classList.toggle("active");
+      });
+      byId("btnToggleTheme").addEventListener("click", function () {
+        var root = document.documentElement;
+        root.setAttribute("data-theme", root.getAttribute("data-theme") === "light" ? "dark" : "light");
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,884 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Concept B · Magazine Editorial — LAFhvst 추천 프로토타입</title>
+  <link rel="stylesheet" href="./tokens.css">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      padding-bottom: calc(96px + var(--safe-bottom));
+    }
+
+    /* Prototype Control Strip */
+    .proto-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 16px;
+      padding: 8px 24px;
+      background: rgba(125, 211, 252, 0.10);
+      border-bottom: 1px solid var(--domain-override-border);
+      font-size: var(--text-xs);
+    }
+    .proto-banner-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .proto-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      background: var(--domain-override);
+      color: #06101e;
+      font-weight: 800;
+      font-size: var(--text-2xs);
+    }
+    .proto-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .proto-btn {
+      appearance: none;
+      background: var(--bg-surface-2);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-sm);
+      padding: 4px 10px;
+      font-size: var(--text-2xs);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .proto-btn.active,
+    .proto-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* API Badges */
+    .api-tag {
+      display: none;
+      align-items: center;
+      padding: 2px 6px;
+      border-radius: var(--radius-xs);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+    }
+    body.show-api .api-tag { display: inline-flex; }
+    .api-tag.existing {
+      background: var(--domain-inherited-prop-soft);
+      color: var(--domain-inherited-prop);
+      border: 1px solid var(--domain-inherited-prop-border);
+    }
+    .api-tag.proposed {
+      background: var(--domain-override-soft);
+      color: var(--domain-override);
+      border: 1px solid var(--domain-override-border);
+    }
+
+    /* Editorial Masthead */
+    .masthead {
+      max-width: var(--container-wide);
+      margin: 0 auto;
+      padding: 28px 28px 18px;
+      border-bottom: 1px solid var(--border-default);
+    }
+    .masthead-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+    .issue-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: var(--text-xs);
+      letter-spacing: var(--tracking-wide);
+      text-transform: uppercase;
+      color: var(--accent);
+      font-weight: 700;
+    }
+    .masthead-title-row {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+    .masthead h1 {
+      margin: 0;
+      font-size: clamp(26px, 3.2vw, 40px);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.08;
+    }
+    .masthead-sub {
+      margin: 6px 0 0;
+      color: var(--text-secondary);
+      font-size: var(--text-base);
+    }
+    .editorial-nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-top: 20px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border-subtle);
+    }
+    .ed-tabs {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+    }
+    .ed-tab {
+      appearance: none;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-muted);
+      padding: 7px 14px;
+      border-radius: var(--radius-pill);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .ed-tab.active {
+      background: var(--bg-surface-2);
+      border-color: var(--accent-border);
+      color: var(--text-primary);
+    }
+    .ed-filters {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .ed-select, .ed-search {
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-default);
+      color: var(--text-primary);
+      border-radius: var(--radius-md);
+      padding: 7px 12px;
+      font-size: var(--text-xs);
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border-default);
+      background: var(--bg-surface-2);
+      color: var(--text-primary);
+      padding: 8px 14px;
+      border-radius: var(--radius-md);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--text-on-accent);
+    }
+
+    *:focus-visible {
+      outline: 2px solid var(--border-focus);
+      outline-offset: 2px;
+      box-shadow: var(--accent-glow);
+    }
+
+    /* Main Editorial Canvas */
+    .ed-main {
+      max-width: var(--container-wide);
+      margin: 0 auto;
+      padding: 24px 28px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 40px;
+    }
+
+    .ed-section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+      border-bottom: 1px solid var(--border-subtle);
+      padding-bottom: 10px;
+    }
+    .ed-section-head h2 {
+      margin: 0;
+      font-size: var(--text-xl);
+      letter-spacing: var(--tracking-tight);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .ed-kicker {
+      font-size: var(--text-2xs);
+      text-transform: uppercase;
+      letter-spacing: var(--tracking-wide);
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    /* 1. Asymmetric Bento Spread */
+    .bento-spread {
+      display: grid;
+      grid-template-columns: 1.45fr 1fr 1fr;
+      grid-template-rows: 230px 230px;
+      gap: 16px;
+    }
+    .bento-item {
+      position: relative;
+      border-radius: var(--radius-xl);
+      overflow: hidden;
+      background: var(--bg-media);
+      border: 1px solid var(--border-default);
+      cursor: pointer;
+      group: bento;
+    }
+    .bento-item.cover {
+      grid-row: 1 / span 2;
+    }
+    .bento-item img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      transition: transform var(--duration-normal);
+    }
+    .bento-item:hover img {
+      transform: scale(1.03);
+    }
+    .bento-item:hover {
+      border-color: var(--accent);
+    }
+    .bento-overlay {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(5,7,11,0.1) 25%, rgba(5,7,11,0.92) 100%);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .bento-top-tags {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .bento-badge {
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-glass-heavy);
+      border: 1px solid var(--border-default);
+      font-size: var(--text-2xs);
+      font-weight: 700;
+      color: var(--accent);
+    }
+    .bento-caption h3 {
+      margin: 0 0 6px;
+      font-size: var(--text-lg);
+      line-height: var(--leading-tight);
+    }
+    .bento-item.cover .bento-caption h3 {
+      font-size: 24px;
+    }
+    .bento-caption p {
+      margin: 0;
+      font-size: var(--text-xs);
+      color: var(--text-secondary);
+    }
+
+    /* 2. Curated Theme Collections (Tag & Folder Bundles) */
+    .collection-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+      gap: 20px;
+    }
+    .collection-card {
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-xl);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      cursor: pointer;
+      transition: border-color var(--duration-fast), transform var(--duration-fast);
+    }
+    .collection-card:hover {
+      border-color: var(--accent);
+      transform: translateY(-2px);
+    }
+    .collage-3 {
+      display: grid;
+      grid-template-columns: 1.4fr 1fr;
+      grid-template-rows: 95px 95px;
+      gap: 6px;
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+    }
+    .collage-3 img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .collage-3 img:first-child {
+      grid-row: 1 / span 2;
+    }
+    .collection-meta h3 {
+      margin: 4px 0;
+      font-size: var(--text-lg);
+    }
+    .collection-meta p {
+      margin: 0;
+      font-size: var(--text-xs);
+      color: var(--text-muted);
+      line-height: var(--leading-normal);
+    }
+    .collection-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-top: 10px;
+      border-top: 1px solid var(--border-subtle);
+      font-size: var(--text-xs);
+      color: var(--text-secondary);
+    }
+
+    /* 3. Creator Atelier (Editorial Rare Uploader Feature) */
+    .atelier-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
+      gap: 20px;
+    }
+    .atelier-card {
+      background: linear-gradient(135deg, var(--bg-surface-1), var(--bg-surface-2));
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-xl);
+      padding: 20px;
+      display: grid;
+      grid-template-columns: 160px 1fr;
+      gap: 18px;
+      align-items: center;
+      cursor: pointer;
+    }
+    .atelier-card:hover {
+      border-color: var(--domain-inherited-prop);
+    }
+    .atelier-art {
+      width: 160px;
+      height: 180px;
+      border-radius: var(--radius-lg);
+      object-fit: cover;
+      border: 1px solid var(--border-strong);
+    }
+    .atelier-body {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+    .atelier-quote {
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+      line-height: var(--leading-normal);
+      margin: 0;
+    }
+    .cadence-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 10px;
+      border-radius: var(--radius-md);
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      font-size: var(--text-2xs);
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .cadence-dots {
+      display: flex;
+      gap: 4px;
+      margin-left: auto;
+    }
+    .cadence-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--bg-surface-3);
+    }
+    .cadence-dot.hit {
+      background: var(--domain-inherited-prop);
+      box-shadow: 0 0 6px var(--domain-inherited-prop);
+    }
+
+    /* 4. Weekly Digest Masonry-like Strip */
+    .digest-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
+      gap: 18px;
+    }
+    .digest-card {
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      cursor: pointer;
+    }
+    .digest-card img {
+      width: 100%;
+      aspect-ratio: 4 / 5;
+      object-fit: cover;
+      display: block;
+    }
+    .digest-card-body {
+      padding: 14px;
+    }
+    .digest-card-body h4 {
+      margin: 0 0 4px;
+      font-size: var(--text-base);
+    }
+    .digest-card-body p {
+      margin: 0;
+      font-size: var(--text-xs);
+      color: var(--text-muted);
+    }
+    .state-box {
+      padding: 48px 24px;
+      text-align: center;
+      background: var(--bg-surface-1);
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-xl);
+    }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: var(--z-modal);
+      background: var(--bg-backdrop);
+      backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .modal-backdrop.hidden { display: none; }
+    .modal-dialog {
+      width: min(960px, 100%);
+      background: var(--bg-surface-1);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-xl);
+      overflow: hidden;
+      display: grid;
+      grid-template-columns: 1.3fr 1fr;
+      position: relative;
+    }
+    .modal-close {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border-default);
+      background: var(--bg-glass-heavy);
+      color: var(--text-primary);
+      cursor: pointer;
+    }
+
+    .bottom-nav {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: calc(14px + var(--safe-bottom));
+      display: flex;
+      justify-content: center;
+      z-index: var(--z-bottom-nav);
+      pointer-events: none;
+    }
+    .nav-track {
+      pointer-events: auto;
+      display: flex;
+      gap: 4px;
+      padding: 6px;
+      background: var(--bg-glass-heavy);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-pill);
+      box-shadow: var(--shadow-lg);
+    }
+    .nav-item {
+      padding: 8px 16px;
+      border-radius: var(--radius-pill);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--text-muted);
+      text-decoration: none;
+    }
+    .nav-item.active {
+      background: var(--accent);
+      color: var(--text-on-accent);
+    }
+
+    @media (max-width: 1080px) {
+      .bento-spread {
+        grid-template-columns: 1fr 1fr;
+        grid-template-rows: 280px 210px 210px;
+      }
+      .bento-item.cover {
+        grid-column: 1 / -1;
+        grid-row: 1;
+      }
+    }
+    @media (max-width: 720px) {
+      .masthead { padding: 18px 14px 14px; }
+      .ed-main { padding: 16px 14px 0; gap: 28px; }
+      .bento-spread {
+        grid-template-columns: 1fr;
+        grid-template-rows: auto;
+      }
+      .bento-item, .bento-item.cover { height: 230px; grid-row: auto; }
+      .atelier-card { grid-template-columns: 1fr; }
+      .atelier-art { width: 100%; height: 180px; }
+      .digest-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .modal-dialog { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body class="show-api">
+  <div class="proto-banner" role="region" aria-label="프로토타입 제어판">
+    <div class="proto-banner-left">
+      <span class="proto-pill">CONCEPT B · MAGAZINE / EDITORIAL</span>
+      <span><strong>목업 데이터 표시 중</strong> · 화보집 감상 · 태그/폴더 테마 컬렉션 · 작가 클로즈업 다이제스트</span>
+    </div>
+    <div class="proto-controls">
+      <button type="button" class="proto-btn active" id="btnNormal">화보 뷰</button>
+      <button type="button" class="proto-btn" id="btnEmpty">빈 상태(Empty)</button>
+      <button type="button" class="proto-btn active" id="btnApi">API 출처 배지</button>
+      <button type="button" class="proto-btn" id="btnTheme">라이트/다크 전환</button>
+    </div>
+  </div>
+
+  <header class="masthead">
+    <div class="masthead-top">
+      <div class="issue-meta">
+        <span>ARCHIVE CURATION DIGEST · ISSUE #46</span>
+        <span>·</span>
+        <span>2026.10 — 2026.11 (30 DAYS)</span>
+        <span class="api-tag existing">stats.window_posts (269)</span>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <a href="#home" class="btn" style="text-decoration:none;">← LAFhvst 대시보드</a>
+        <button type="button" class="btn primary">⚡ 이번 호 재편집(색인 갱신)</button>
+      </div>
+    </div>
+
+    <div class="masthead-title-row">
+      <div>
+        <h1>이달의 아카이브 큐레이션</h1>
+        <p class="masthead-sub">89개 소스에서 수집된 11,992점 중 최근 30일간의 대표작과 테마 컬렉션을 화보로 엮었습니다.</p>
+      </div>
+    </div>
+
+    <div class="editorial-nav">
+      <div class="ed-tabs" role="tablist">
+        <button type="button" class="ed-tab active" data-sec="all">전체 에디션</button>
+        <button type="button" class="ed-tab" data-sec="collections">테마 컬렉션 (3)</button>
+        <button type="button" class="ed-tab" data-sec="atelier">귀환 작가 스튜디오 (2)</button>
+        <button type="button" class="ed-tab" data-sec="digest">주간 갤러리</button>
+      </div>
+      <div class="ed-filters">
+        <select class="ed-select" aria-label="발행 기간">
+          <option value="30" selected>월간 에디션 (최근 30일)</option>
+          <option value="7">주간 다이제스트 (최근 7일)</option>
+          <option value="90">계간 아카이브 (최근 90일)</option>
+        </select>
+        <input type="search" id="edSearch" class="ed-search" placeholder="테마, 태그, 작가 검색…">
+      </div>
+    </div>
+  </header>
+
+  <main class="ed-main" id="edMain">
+    <!-- 1. Asymmetric Bento Cover Spread -->
+    <section aria-labelledby="spreadTitle">
+      <div class="ed-section-head">
+        <div>
+          <span class="ed-kicker">01 · COVER SPREAD</span>
+          <h2 id="spreadTitle">
+            에디터스 픽 · 사이트별 최고 반응 화보
+            <span class="api-tag existing">popular[0..4]</span>
+          </h2>
+        </div>
+        <span style="font-size:12px;color:var(--text-muted)">클릭하여 감상용 라이트박스 열기</span>
+      </div>
+      <div class="bento-spread" id="bentoGrid"></div>
+    </section>
+
+    <!-- 2. Curated Theme Collections -->
+    <section aria-labelledby="colTitle">
+      <div class="ed-section-head">
+        <div>
+          <span class="ed-kicker">02 · CURATED ANTHOLOGY</span>
+          <h2 id="colTitle">
+            테마 & 폴더별 큐레이션 묶음
+            <span class="api-tag existing">post.tags 클러스터</span>
+            <span class="api-tag proposed">신규: source.folder_name + .ih 상속태그 묶음</span>
+          </h2>
+        </div>
+        <span style="font-size:12px;color:var(--text-muted)">태그 빈도 및 DB 폴더 구조를 결합한 자동 묶음</span>
+      </div>
+      <div class="collection-grid" id="collectionGrid"></div>
+    </section>
+
+    <!-- 3. Creator Atelier -->
+    <section aria-labelledby="atelierTitle">
+      <div class="ed-section-head">
+        <div>
+          <span class="ed-kicker">03 · CREATOR ATELIER</span>
+          <h2 id="atelierTitle">
+            오랜 침묵을 깬 작가의 스튜디오
+            <span class="api-tag existing">rare_uploaders (gap_median_hours)</span>
+          </h2>
+        </div>
+        <span style="font-size:12px;color:var(--text-muted)">업로드 간격 중앙값 7일 이상인 희소 작가 집중 조명</span>
+      </div>
+      <div class="atelier-grid" id="atelierGrid"></div>
+    </section>
+
+    <!-- 4. Weekly Visual Digest -->
+    <section aria-labelledby="digestTitle">
+      <div class="ed-section-head">
+        <div>
+          <span class="ed-kicker">04 · VISUAL ARCHIVE</span>
+          <h2 id="digestTitle">
+            주간 다이제스트 갤러리
+            <span class="api-tag existing">recent</span>
+          </h2>
+        </div>
+      </div>
+      <div class="digest-grid" id="digestGrid"></div>
+    </section>
+  </main>
+
+  <!-- Lightbox Modal -->
+  <div class="modal-backdrop hidden" id="edModal" role="dialog" aria-modal="true" aria-label="화보 상세 보기">
+    <div class="modal-dialog">
+      <button type="button" class="modal-close" id="edModalClose" aria-label="닫기">×</button>
+      <div style="background:var(--bg-media);padding:20px;display:flex;align-items:center;justify-content:center;">
+        <img id="edModalImg" alt="" src="" style="max-width:100%;max-height:74vh;border-radius:10px;">
+      </div>
+      <div id="edModalBody" style="padding:26px;display:flex;flex-direction:column;gap:12px;"></div>
+    </div>
+  </div>
+
+  <nav class="bottom-nav" aria-label="앱 주요 메뉴">
+    <div class="nav-track">
+      <a class="nav-item" href="#home">Home</a>
+      <a class="nav-item" href="#db">DB</a>
+      <a class="nav-item active" href="#recommend">Recommend</a>
+      <a class="nav-item" href="#profiles">Profiles</a>
+      <a class="nav-item" href="#log">Log</a>
+      <a class="nav-item" href="#settings">Settings</a>
+    </div>
+  </nav>
+
+  <script>
+    (function () {
+      "use strict";
+
+      function art(c1, c2, acc, title, sub) {
+        var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="720" height="540" viewBox="0 0 720 540">' +
+          '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
+          '<stop offset="0%" stop-color="' + c1 + '"/><stop offset="100%" stop-color="' + c2 + '"/></linearGradient></defs>' +
+          '<rect width="720" height="540" fill="url(#g)"/>' +
+          '<circle cx="540" cy="150" r="130" fill="' + acc + '" opacity="0.24"/>' +
+          '<circle cx="170" cy="190" r="85" fill="' + acc + '" opacity="0.14"/>' +
+          '<path d="M0 370 Q 240 290 480 390 T 720 340 L 720 540 L 0 540 Z" fill="rgba(5,7,11,0.42)"/>' +
+          '<text x="40" y="96" fill="rgba(248,250,252,0.22)" font-family="sans-serif" font-size="22" font-weight="800" letter-spacing="2">' + title.toUpperCase() + '</text>' +
+          '</svg>';
+        return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+      }
+
+      var SPREAD = [
+        { id: 1, cover: true, title: "새벽 정거장과 은하수 열차 연작", author: "Aoi_Kaze", site: "Twitter", badge: "COVER STORY · 상위 0.6%", meta: "미디어 4장 · ♥ 4.8k · 배경 아카이브", img: art("#090d16", "#1e3a8a", "#38bdf8", "Milky Way Station", "Cover Feature · Aoi_Kaze") },
+        { id: 2, cover: false, title: "비 오는 날의 식물원 수채 스케치", author: "elele", site: "Pixiv", badge: "PIXIV SELECTION", meta: "북마크 640 · #풍경 #온실", img: art("#062e22", "#115e59", "#5eead4", "Botanical Rain", "elele · Pixiv") },
+        { id: 3, cover: false, title: "2026 가을 시즌 캐릭터 의상 시트", author: "GAMOU", site: "Twitter", badge: "CHARACTER DESIGN", meta: "♥ 2.1k · #원화 #의상", img: art("#27120b", "#7c2d12", "#f97316", "Autumn Character Sheet", "GAMOU · 2枚") },
+        { id: 4, cover: false, title: "구도 & 동세 드로잉 강좌 노트 #14", author: "taco1704", site: "Pixiv", badge: "LECTURE ARCHIVE", meta: "6페이지 연작 · #講座 #드로잉", img: art("#1e1b4b", "#3730a3", "#a5b4fc", "Dynamic Pose Notes", "taco1704 · 6P") },
+        { id: 5, cover: false, title: "메카닉 하드서피스 프롭 연구", author: "Nordic Lab", site: "Tumblr", badge: "CONCEPT ART", meta: "5장 · #메카닉 #레퍼런스", img: art("#18181b", "#3f3f46", "#fbbf24", "Hard-Surface Props", "Nordic Lab · Tumblr") }
+      ];
+
+      var COLLECTIONS = [
+        {
+          code: "COLLECTION 01 · FOLDER & TAG",
+          title: "빛과 공간: 배경 & 컨셉아트 18선",
+          desc: "DB 폴더 [일러스트/배경] 및 태그 #풍경 #야경 #컨셉아트 게시물을 하나로 묶은 테마 화보입니다.",
+          count: "게시물 18건 · 미디어 42장",
+          authors: "Aoi_Kaze, elele, COGA",
+          imgs: [SPREAD[0].img, SPREAD[1].img, SPREAD[4].img]
+        },
+        {
+          code: "COLLECTION 02 · CHARACTER SHEET",
+          title: "캐릭터 설정화 & 의상 디자인 시트",
+          desc: "다중 이미지(2장 이상)로 구성된 원화 설정 자료와 컬러 베리에이션 모음입니다.",
+          count: "게시물 12건 · 미디어 31장",
+          authors: "GAMOU, hikari, taracod",
+          imgs: [SPREAD[2].img, SPREAD[3].img, SPREAD[0].img]
+        },
+        {
+          code: "COLLECTION 03 · STUDY & LECTURE",
+          title: "작화 튜토리얼 & 해부학 크로키 노트",
+          desc: "Pixiv #講座 태그와 크로키 폴더에서 수집된 학습용 레퍼런스 컬렉션입니다.",
+          count: "게시물 9건 · 미디어 54장",
+          authors: "taco1704, Hana Studio",
+          imgs: [SPREAD[3].img, SPREAD[4].img, SPREAD[1].img]
+        }
+      ];
+
+      var ATELIERS = [
+        {
+          name: "Butter Cat",
+          site: "Pixiv",
+          gapText: "평균 9.0일 간격 · 최근 30일 2점 발표",
+          quote: "한 달에 단 두 번, 정교한 밀도의 일러스트만 발표하는 희소 업로더입니다. 10월 19일 신작이 아카이브에 도착했습니다.",
+          img: SPREAD[1].img,
+          dots: [0, 0, 1, 0, 0, 0, 0, 1, 0, 0]
+        },
+        {
+          name: "COGA · 배경원화",
+          site: "Pixiv",
+          gapText: "평균 14.2일 간격 · 최근 30일 1점 발표",
+          quote: "긴 호흡으로 대형 배경 작업을 올리는 작가입니다. 놓치기 쉬운 단 1건의 신규 업로드가 보존되었습니다.",
+          img: SPREAD[0].img,
+          dots: [0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+        }
+      ];
+
+      function byId(id) { return document.getElementById(id); }
+
+      function renderNormal() {
+        byId("bentoGrid").innerHTML = SPREAD.map(function (item) {
+          return '<article class="bento-item ' + (item.cover ? "cover" : "") + '" tabindex="0" data-id="' + item.id + '">' +
+            '<img src="' + item.img + '" alt="' + item.title + '">' +
+            '<div class="bento-overlay">' +
+              '<div class="bento-top-tags">' +
+                '<span class="bento-badge">' + item.badge + '</span>' +
+                '<span class="bento-badge" style="color:var(--text-primary)">' + item.site + '</span>' +
+              '</div>' +
+              '<div class="bento-caption">' +
+                '<h3>' + item.title + '</h3>' +
+                '<p>' + item.author + ' · ' + item.meta + '</p>' +
+              '</div>' +
+            '</div>' +
+          '</article>';
+        }).join("");
+
+        byId("collectionGrid").innerHTML = COLLECTIONS.map(function (c) {
+          return '<article class="collection-card" tabindex="0">' +
+            '<div class="collage-3">' +
+              '<img src="' + c.imgs[0] + '" alt="">' +
+              '<img src="' + c.imgs[1] + '" alt="">' +
+              '<img src="' + c.imgs[2] + '" alt="">' +
+            '</div>' +
+            '<div class="collection-meta">' +
+              '<span class="ed-kicker">' + c.code + '</span>' +
+              '<h3>' + c.title + '</h3>' +
+              '<p>' + c.desc + '</p>' +
+            '</div>' +
+            '<div class="collection-foot">' +
+              '<span>' + c.count + '</span>' +
+              '<strong style="color:var(--accent)">컬렉션 펼치기 →</strong>' +
+            '</div>' +
+          '</article>';
+        }).join("");
+
+        byId("atelierGrid").innerHTML = ATELIERS.map(function (a) {
+          var dots = a.dots.map(function (d) {
+            return '<span class="cadence-dot ' + (d ? "hit" : "") + '"></span>';
+          }).join("");
+          return '<article class="atelier-card" tabindex="0">' +
+            '<img class="atelier-art" src="' + a.img + '" alt="' + a.name + '">' +
+            '<div class="atelier-body">' +
+              '<span class="ed-kicker" style="color:var(--domain-inherited-prop)">RARE CREATOR SPOTLIGHT · ' + a.site + '</span>' +
+              '<h3 style="margin:0;font-size:20px;">' + a.name + '</h3>' +
+              '<p class="atelier-quote">' + a.quote + '</p>' +
+              '<div class="cadence-bar">' +
+                '<span>' + a.gapText + '</span>' +
+                '<div class="cadence-dots" title="최근 10주 업로드 리듬">' + dots + '</div>' +
+              '</div>' +
+            '</div>' +
+          '</article>';
+        }).join("");
+
+        byId("digestGrid").innerHTML = SPREAD.map(function (item) {
+          return '<article class="digest-card" tabindex="0" data-id="' + item.id + '">' +
+            '<img src="' + item.img + '" alt="' + item.title + '">' +
+            '<div class="digest-card-body">' +
+              '<h4>' + item.title + '</h4>' +
+              '<p>' + item.author + ' · ' + item.meta + '</p>' +
+            '</div>' +
+          '</article>';
+        }).join("");
+      }
+
+      document.addEventListener("click", function (e) {
+        var card = e.target.closest("[data-id]");
+        if (card) {
+          var item = SPREAD.filter(function (x) { return String(x.id) === String(card.dataset.id); })[0] || SPREAD[0];
+          byId("edModalImg").src = item.img;
+          byId("edModalBody").innerHTML =
+            '<span class="ed-kicker">' + item.badge + '</span>' +
+            '<h3 style="margin:0;font-size:22px;">' + item.title + '</h3>' +
+            '<p style="color:var(--text-secondary);font-size:14px;">작가: <strong>' + item.author + '</strong> (' + item.site + ')</p>' +
+            '<p style="color:var(--text-muted);font-size:13px;line-height:1.6;">' + item.meta + '<br>큐레이션 노트: 높은 시각적 완성도와 아카이브 보존 가치를 지닌 이번 호 추천 작품입니다.</p>' +
+            '<div style="margin-top:auto;display:flex;gap:8px;">' +
+              '<button type="button" class="btn primary">원본 해상도로 감상</button>' +
+              '<button type="button" class="btn">DB 폴더 열기</button>' +
+            '</div>';
+          byId("edModal").classList.remove("hidden");
+        }
+        if (e.target.id === "edModalClose" || e.target.id === "edModal") {
+          byId("edModal").classList.add("hidden");
+        }
+      });
+
+      byId("btnNormal").addEventListener("click", renderNormal);
+      byId("btnEmpty").addEventListener("click", function () {
+        byId("bentoGrid").innerHTML = '<div class="state-box" style="grid-column:1/-1"><h3>발행할 화보 데이터가 없습니다</h3><p>이 기간에 수집된 미디어가 없습니다. 기간을 넓히거나 색인을 갱신해 주세요.</p></div>';
+      });
+      byId("btnApi").addEventListener("click", function (e) {
+        document.body.classList.toggle("show-api");
+        e.target.classList.toggle("active");
+      });
+      byId("btnTheme").addEventListener("click", function () {
+        var root = document.documentElement;
+        root.setAttribute("data-theme", root.getAttribute("data-theme") === "light" ? "dark" : "light");
+      });
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") byId("edModal").classList.add("hidden");
+      });
+
+      renderNormal();
+    })();
+  </script>
+</body>
+</html>

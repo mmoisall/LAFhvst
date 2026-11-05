@@ -1,0 +1,223 @@
+/* ==========================================================================
+   LAFhvst Design System Tokens (Proposal v1.0)
+   Target: Offline-first PWA / pywebview Desktop & Mobile UI
+   Constraint: Zero external CDN/font dependencies; 100% local CSS variables
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* ------------------------------------------------------------------------
+     1. Surface & Background Elevation (Dark-first OLED-safe Hierarchy)
+     Fixes current collision where --panel-2 (#1f2937) === --border (#1f2937)
+     and replaces hardcoded #0b1220 / rgba(17,24,39,*) across CSS files.
+     ------------------------------------------------------------------------ */
+  --bg-canvas: #05070b;           /* Base app background (softer than pure #000) */
+  --bg-media: #080d16;            /* Media/thumbnail letterbox backdrop (was #0b1220) */
+  --bg-surface-1: #0f1623;        /* Primary card / widget / table container (was #111827) */
+  --bg-surface-2: #182234;        /* Secondary control / input / chip / row hover (was #1f2937) */
+  --bg-surface-3: #223049;        /* Active / raised control / selected pill */
+  --bg-glass: rgba(15, 22, 35, 0.88);        /* Sticky headers, bottom-nav, floating bars */
+  --bg-glass-heavy: rgba(10, 15, 25, 0.96);  /* Context menus, popovers, toasts, modals */
+  --bg-backdrop: rgba(2, 6, 14, 0.78);       /* Modal & lightbox dimmer */
+
+  /* ------------------------------------------------------------------------
+     2. Border & Divider Tokens
+     Separates structural borders from interactive and subtle dividers.
+     ------------------------------------------------------------------------ */
+  --border-subtle: rgba(148, 163, 184, 0.10); /* Table cell dividers, list separators */
+  --border-default: #263349;                  /* Card, input, toolbar border (distinct from surface-2) */
+  --border-strong: #364866;                   /* Hover state border, resizer handle */
+  --border-focus: #f97316;                    /* Keyboard focus & active input border */
+
+  /* ------------------------------------------------------------------------
+     3. Text & Iconography Hierarchy
+     ------------------------------------------------------------------------ */
+  --text-primary: #f8fafc;        /* Main headings, body values, titles */
+  --text-secondary: #cbd5e1;      /* Subtitles, table secondary cells, active labels */
+  --text-muted: #8b9bb4;          /* Captions, timestamps, empty hints (WCAG AA >= 4.6:1 on surface-1) */
+  --text-disabled: #52627a;       /* Disabled controls, unavailable metrics */
+  --text-on-accent: #090b10;      /* High-contrast dark text on orange/amber buttons & badges */
+
+  /* ------------------------------------------------------------------------
+     4. Brand & Domain Semantic Colors
+     Preserves LAFhvst's signature 3-color inheritance language while
+     resolving legacy sky-blue (--accent, #7dd3fc) fallback collisions.
+     ------------------------------------------------------------------------ */
+  --accent: #f97316;              /* Primary brand orange */
+  --accent-hover: #fb923c;        /* Hover / lighter orange */
+  --accent-soft: rgba(249, 115, 22, 0.14);
+  --accent-border: rgba(249, 115, 22, 0.45);
+  --accent-glow: 0 0 0 3px rgba(249, 115, 22, 0.22);
+
+  /* Domain: Inheritance & Override (LAFhvst 3-State Rule) */
+  --domain-inherited-tag: #22c55e;            /* Inherited tag (.ih / .iih) */
+  --domain-inherited-tag-soft: rgba(34, 197, 94, 0.12);
+  --domain-inherited-prop: #5eead4;           /* Inherited setting/column & Rare badge */
+  --domain-inherited-prop-soft: rgba(94, 234, 212, 0.12);
+  --domain-inherited-prop-border: rgba(94, 234, 212, 0.40);
+  --domain-override: #7dd3fc;                 /* Explicit item override & external link */
+  --domain-override-soft: rgba(125, 211, 252, 0.12);
+  --domain-override-border: rgba(125, 211, 252, 0.45);
+
+  /* Status & Feedback */
+  --status-success: #22c55e;
+  --status-success-soft: rgba(34, 197, 94, 0.12);
+  --status-success-border: rgba(34, 197, 94, 0.45);
+
+  --status-warn: #eab308;
+  --status-warn-soft: rgba(234, 179, 8, 0.12);
+  --status-warn-border: rgba(234, 179, 8, 0.45);
+
+  --status-danger: #ef4444;
+  --status-danger-text: #fca5a5;
+  --status-danger-soft: rgba(239, 68, 68, 0.14);
+  --status-danger-border: rgba(239, 68, 68, 0.50);
+
+  /* Site Brand Accents (used by .site-chip and filter pills) */
+  --site-twitter: #1d9bf0;
+  --site-pixiv: #0096fa;
+  --site-tumblr: #36465d;
+  --site-deviantart: #05cc47;
+  --site-instagram: #e1306c;
+  --site-bsky: #0285ff;
+  --site-e621: #1f4e79;
+
+  /* ------------------------------------------------------------------------
+     5. Typography Scale & Font Stacks (Offline System Stack, KR-Tuned)
+     ------------------------------------------------------------------------ */
+  --font-sans: "Pretendard Variable", "Pretendard", -apple-system, BlinkMacSystemFont,
+    "Apple SD Gothic Neo", "Malgun Gothic", "맑은 고딕", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+
+  --text-2xs: 0.6875rem;          /* 11px — compact chips, badges, timestamps */
+  --text-xs: 0.75rem;             /* 12px — table headers, metadata, field help */
+  --text-sm: 0.8125rem;           /* 13px — default UI body, table cells, card titles */
+  --text-base: 0.875rem;          /* 14px — primary buttons, inputs, nav items */
+  --text-md: 0.9375rem;           /* 15px — section headers, card group titles */
+  --text-lg: 1.125rem;            /* 18px — modal titles, hero subheadings */
+  --text-xl: 1.375rem;            /* 22px — page headers, feature titles */
+  --text-2xl: 1.75rem;            /* 28px — top-level view titles, KPI metrics */
+
+  --leading-tight: 1.2;
+  --leading-snug: 1.35;
+  --leading-normal: 1.55;
+
+  --tracking-tight: -0.02em;
+  --tracking-normal: 0em;
+  --tracking-wide: 0.06em;
+
+  /* ------------------------------------------------------------------------
+     6. Spacing Scale (4px Base Grid)
+     ------------------------------------------------------------------------ */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 48px;
+
+  /* Layout Containers */
+  --container-std: 1220px;
+  --container-wide: 1680px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+
+  /* ------------------------------------------------------------------------
+     7. Border Radius Scale
+     ------------------------------------------------------------------------ */
+  --radius-xs: 6px;               /* Site chips, inline code, tiny tags */
+  --radius-sm: 8px;               /* Compact thumbnails, inner modal tabs */
+  --radius-md: 10px;              /* Inputs, selects, small buttons, log rows */
+  --radius-lg: 14px;              /* Post cards, uploader cards, toasts */
+  --radius-xl: 16px;              /* Widgets, modals, tables, settings cards */
+  --radius-pill: 9999px;          /* Chips, badges, nav track, rank badges */
+
+  /* ------------------------------------------------------------------------
+     8. Shadows & Elevation
+     ------------------------------------------------------------------------ */
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.42);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.52);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.68);
+  --shadow-xl: 0 24px 64px rgba(0, 0, 0, 0.82);
+
+  /* ------------------------------------------------------------------------
+     9. Z-Index Registry (Eliminates ad-hoc collisions across views)
+     ------------------------------------------------------------------------ */
+  --z-sticky-cell: 5;
+  --z-sticky-bar: 30;
+  --z-dropdown: 60;
+  --z-bottom-nav: 500;
+  --z-floating-save: 600;
+  --z-modal: 1000;
+  --z-toast: 2000;
+  --z-context-menu: 2500;
+  --z-lightbox: 3000;
+  --z-popover: 3500;
+  --z-drag-ghost: 9999;
+
+  /* ------------------------------------------------------------------------
+     10. Motion & Interaction
+     ------------------------------------------------------------------------ */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --duration-fast: 140ms;
+  --duration-normal: 220ms;
+
+  /* ------------------------------------------------------------------------
+     11. Backward-Compatible Aliases (Drop-in compatibility with style.css)
+     ------------------------------------------------------------------------ */
+  --bg: var(--bg-canvas);
+  --panel: var(--bg-surface-1);
+  --panel-2: var(--bg-surface-2);
+  --border: var(--border-default);
+  --text: var(--text-primary);
+  --muted: var(--text-muted);
+  --inherited: var(--domain-inherited-tag);
+  --inherited-lite: var(--domain-inherited-prop);
+  --override: var(--domain-override);
+  --danger: var(--status-danger);
+  --success: var(--status-success);
+  --warn: var(--status-warn);
+  --radius: var(--radius-xl);
+}
+
+/* Optional Light Theme Variant (For daytime / high-ambient environments) */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: #f1f5f9;
+  --bg-media: #e2e8f0;
+  --bg-surface-1: #ffffff;
+  --bg-surface-2: #f8fafc;
+  --bg-surface-3: #e2e8f0;
+  --bg-glass: rgba(255, 255, 255, 0.88);
+  --bg-glass-heavy: rgba(255, 255, 255, 0.96);
+  --bg-backdrop: rgba(15, 23, 42, 0.55);
+
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-default: #cbd5e1;
+  --border-strong: #94a3b8;
+
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+  --text-disabled: #94a3b8;
+  --text-on-accent: #ffffff;
+
+  --accent: #ea580c;
+  --accent-hover: #f97316;
+  --domain-inherited-prop: #0d9488;
+  --domain-override: #0284c7;
+}
+
+/* Utility classes for tabular metrics & focus accessibility */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.focus-ring:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+  box-shadow: var(--accent-glow);
+}

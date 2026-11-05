@@ -1,7 +1,22 @@
 (function (window, document) {
   "use strict";
 
-  var state = { data: null, timer: null };
+  var state = {
+    data: null,
+    timer: null,
+    loading: false,
+    workbenchOpen: false
+  };
+
+  var SITE_COLORS = {
+    twitter: "var(--site-twitter)",
+    pixiv: "var(--site-pixiv)",
+    tumblr: "var(--site-tumblr)",
+    bluesky: "var(--site-bluesky)",
+    deviantart: "var(--site-deviantart)",
+    instagram: "var(--site-instagram)",
+    e621: "var(--site-e621)"
+  };
 
   function byId(id) {
     return document.getElementById(id);
@@ -23,7 +38,7 @@
     if (number >= 1000) {
       return (number / 1000).toFixed(1).replace(/\.0$/, "") + "k";
     }
-    return String(number);
+    return String(Math.round(number * 10) / 10);
   }
 
   function fmtDate(iso) {
@@ -41,6 +56,213 @@
       return "중앙 간격 " + Math.round(hours) + "시간";
     }
     return "중앙 간격 " + (hours / 24).toFixed(1) + "일";
+  }
+
+  // --------------------------------------------------- URL & Data Normalizers
+  function cleanUploaderName(raw, fallback) {
+    var text = String(raw == null ? "" : raw).trim();
+    var fb = String(fallback == null ? "" : fallback).trim();
+    if (!text) {
+      return fb ? cleanUploaderName(fb, "") : "";
+    }
+    if (/^https?:\/\//i.test(text)) {
+      if (fb && !/^https?:\/\//i.test(fb)) {
+        return fb;
+      }
+      var stripped = text.split("?")[0].split("#")[0].replace(/\/+$/, "");
+      var parts = stripped.split("/");
+      var last = parts[parts.length - 1] || text;
+      return last;
+    }
+    return text;
+  }
+
+  function cleanPostUrl(url, site, uploader, postId) {
+    var text = String(url == null ? "" : url).trim();
+    if (!text) {
+      return "";
+    }
+    var nested = text.match(/^https?:\/\/[^/]+\/.+?(https?:\/\/.+)$/i);
+    if (nested && nested[1]) {
+      return nested[1];
+    }
+    return text;
+  }
+
+  function calcEngagement(post) {
+    if (post.engagement && post.engagement > 0) {
+      return Number(post.engagement);
+    }
+    var likes = Number(post.likes) || 0;
+    var rts = Number(post.retweets) || 0;
+    var bms = Number(post.bookmarks) || 0;
+    var replies = Number(post.replies) || 0;
+    var quotes = Number(post.quotes) || 0;
+    var views = Number(post.views) || 0;
+    return Math.round((likes * 1 + rts * 2 + bms * 2 + replies * 1 + quotes * 1 + views * 0.001) * 100) / 100;
+  }
+
+  function normalizePost(post) {
+    if (!post) {
+      return post;
+    }
+    var copy = Object.assign({}, post);
+    copy.uploader = cleanUploaderName(copy.uploader, copy.uploader_name);
+    copy.uploader_name = cleanUploaderName(copy.uploader_name, copy.uploader);
+    copy.url = cleanPostUrl(copy.url, copy.site, copy.uploader_name || copy.uploader, copy.post_id);
+    copy.engagement = calcEngagement(copy);
+    if (!Array.isArray(copy.tags)) {
+      copy.tags = [];
+    }
+    copy.media_count = Number(copy.media_count) || 1;
+    return copy;
+  }
+
+  function normalizePayload(raw) {
+    if (!raw) {
+      return raw;
+    }
+    var data = Object.assign({}, raw);
+    data.recent = (raw.recent || []).map(normalizePost);
+    data.popular = (raw.popular || []).map(normalizePost);
+
+    // 구 서버 프로세스(재시작 전)에서 engagement=0, score=1.0으로 내려올 때 클라이언트 정규화 보장
+    var bySite = {};
+    data.popular.forEach(function (post) {
+      var key = post.site || "";
+      if (!bySite[key]) {
+        bySite[key] = [];
+      }
+      bySite[key].push(post);
+    });
+    Object.keys(bySite).forEach(function (siteKey) {
+      var list = bySite[siteKey];
+      var uniqueSet = {};
+      list.forEach(function (item) {
+        uniqueSet[item.engagement] = true;
+      });
+      var sortedVals = Object.keys(uniqueSet).map(Number).sort(function (a, b) { return a - b; });
+      var rankMap = {};
+      sortedVals.forEach(function (val, idx) {
+        rankMap[val] = idx;
+      });
+      var span = sortedVals.length - 1;
+      list.forEach(function (item) {
+        if (span > 0) {
+          item.score = Math.round((rankMap[item.engagement] / span) * 10000) / 10000;
+        } else if (item.score == null) {
+          item.score = 1.0;
+        }
+      });
+    });
+    data.popular.sort(function (a, b) {
+      var sa = a.score != null ? a.score : 0;
+      var sb = b.score != null ? b.score : 0;
+      if (sb !== sa) {
+        return sb - sa;
+      }
+      return (b.engagement || 0) - (a.engagement || 0);
+    });
+
+    // 내 소스 새 글 (fresh_drops) 하위 호환 생성
+    if (Array.isArray(raw.fresh_drops) && raw.fresh_drops.length) {
+      data.fresh_drops = raw.fresh_drops.map(normalizePost);
+    } else {
+      var seenSources = {};
+      var drops = [];
+      var overflow = [];
+      data.recent.forEach(function (post) {
+        var key = String(post.source_id || (post.site + ":" + post.uploader));
+        if (!seenSources[key]) {
+          seenSources[key] = true;
+          drops.push(post);
+        } else {
+          overflow.push(post);
+        }
+      });
+      data.fresh_drops = drops.concat(overflow).slice(0, 5);
+    }
+
+    // 드문 업로더 is_rare 필터 + 3장 미니 스트립 보강
+    var allUploaders = (raw.rare_uploaders || []).map(function (u) {
+      var copy = Object.assign({}, u);
+      copy.uploader = cleanUploaderName(copy.uploader, copy.name);
+      copy.name = cleanUploaderName(copy.name, copy.uploader);
+      if (copy.best) {
+        copy.best = normalizePost(copy.best);
+      }
+      if (!Array.isArray(copy.recent_thumbs) || !copy.recent_thumbs.length) {
+        var matching = data.recent.concat(data.popular).filter(function (p) {
+          return p.site === copy.site &&
+            (p.uploader === copy.uploader || p.uploader_name === copy.name);
+        });
+        var thumbs = [];
+        var seenThumb = {};
+        matching.forEach(function (p) {
+          if (p.thumbnail && !seenThumb[p.thumbnail] && thumbs.length < 3) {
+            seenThumb[p.thumbnail] = true;
+            thumbs.push(p.thumbnail);
+          }
+        });
+        if (!thumbs.length && copy.thumbnail) {
+          thumbs.push(copy.thumbnail);
+        }
+        copy.recent_thumbs = thumbs.slice(0, 3);
+      }
+      return copy;
+    });
+    var rareOnly = allUploaders.filter(function (u) { return Boolean(u.is_rare); });
+    data.rare_uploaders = rareOnly.length ? rareOnly : allUploaders;
+
+    return data;
+  }
+
+  // Fallback SVG Plate for offline / missing media thumbnails
+  function makeFallbackSvg(title, sub, site) {
+    var palettes = {
+      twitter: ["#0b1528", "#1e3a8a", "#38bdf8"],
+      pixiv: ["#081c24", "#0f52ba", "#5eead4"],
+      bluesky: ["#0f172a", "#1d4ed8", "#60a5fa"],
+      tumblr: ["#18181b", "#334155", "#f97316"],
+      deviantart: ["#052e16", "#14532d", "#4ade80"]
+    };
+    var pal = palettes[(site || "").toLowerCase()] || ["#0f1623", "#1e293b", "#f97316"];
+    var safeTitle = String(title || "ARCHIVE MEDIA").slice(0, 26).replace(/[<>&"']/g, "");
+    var safeSub = String(sub || site || "LAFhvst").slice(0, 34).replace(/[<>&"']/g, "");
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480" viewBox="0 0 640 480">' +
+      '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
+      '<stop offset="0%" stop-color="' + pal[0] + '"/>' +
+      '<stop offset="100%" stop-color="' + pal[1] + '"/></linearGradient></defs>' +
+      '<rect width="640" height="480" fill="url(#g)"/>' +
+      '<circle cx="510" cy="110" r="105" fill="' + pal[2] + '" opacity="0.18"/>' +
+      '<circle cx="130" cy="390" r="140" fill="' + pal[2] + '" opacity="0.10"/>' +
+      '<rect x="34" y="330" width="572" height="112" rx="14" fill="rgba(5,7,11,0.72)"/>' +
+      '<text x="56" y="376" fill="#f8fafc" font-family="sans-serif" font-size="22" font-weight="700">' + safeTitle + "</text>" +
+      '<text x="56" y="410" fill="#94a3b8" font-family="sans-serif" font-size="15">' + safeSub + " · 미리보기 플레이트</text>" +
+      "</svg>";
+    return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+  }
+
+  function bindImageFallbacks(root) {
+    var container = root || document;
+    var imgs = container.querySelectorAll("img[data-fallback-title]");
+    Array.prototype.forEach.call(imgs, function (img) {
+      if (img.dataset.boundFallback) {
+        return;
+      }
+      img.dataset.boundFallback = "1";
+      img.addEventListener("error", function () {
+        if (img.dataset.fallbackApplied) {
+          return;
+        }
+        img.dataset.fallbackApplied = "1";
+        img.src = makeFallbackSvg(
+          img.dataset.fallbackTitle,
+          img.dataset.fallbackSub,
+          img.dataset.fallbackSite
+        );
+      });
+    });
   }
 
   function request(path, options) {
@@ -62,25 +284,58 @@
   }
 
   // ------------------------------------------------------------------ render
-  function metricsChips(post) {
-    if (!post.has_engagement) {
-      return '<span class="rec-chip">반응 지표 없음</span>';
+  function siteChip(site) {
+    var name = String(site || "unknown").toLowerCase();
+    return '<span class="site-chip" data-site="' + esc(name) + '">' + esc(name) + "</span>";
+  }
+
+  function tagsMarkup(post, maxCount) {
+    var tags = Array.isArray(post.tags) ? post.tags : [];
+    if (!tags.length) {
+      return "";
     }
+    var limit = maxCount || 3;
+    var slice = tags.slice(0, limit);
+    var html = slice.map(function (tag) {
+      var clean = String(tag).replace(/^#+/, "");
+      return '<span class="rec-tag-pill" data-tag="' + esc(clean) + '">#' + esc(clean) + "</span>";
+    }).join("");
+    if (tags.length > limit) {
+      html += '<span class="rec-tag-pill">+' + (tags.length - limit) + "</span>";
+    }
+    return '<div class="rec-tag-list">' + html + "</div>";
+  }
+
+  function metricsChips(post, kind) {
     var chips = [];
-    if (post.likes) {
-      chips.push('<span class="rec-chip">♥ ' + compact(post.likes) + "</span>");
+    if (kind === "popular" && post.score != null) {
+      chips.push('<span class="rec-chip hot">백분위 ' + Math.round(post.score * 100) + "%</span>");
     }
-    if (post.retweets) {
-      chips.push('<span class="rec-chip">RT ' + compact(post.retweets) + "</span>");
-    }
-    if (post.bookmarks) {
-      chips.push('<span class="rec-chip">★ ' + compact(post.bookmarks) + "</span>");
-    }
-    if (post.views) {
-      chips.push('<span class="rec-chip">조회 ' + compact(post.views) + "</span>");
-    }
-    if (!chips.length) {
-      chips.push('<span class="rec-chip">반응 0</span>');
+    if (post.has_engagement) {
+      if (post.likes) {
+        chips.push('<span class="rec-chip">♥ ' + compact(post.likes) + "</span>");
+      }
+      if (post.retweets) {
+        chips.push('<span class="rec-chip">RT ' + compact(post.retweets) + "</span>");
+      }
+      if (post.bookmarks) {
+        chips.push('<span class="rec-chip">★ ' + compact(post.bookmarks) + "</span>");
+      }
+      if (post.views && chips.length < 3) {
+        chips.push('<span class="rec-chip">조회 ' + compact(post.views) + "</span>");
+      }
+      if (!chips.length) {
+        chips.push('<span class="rec-chip subtle">가중 ' + compact(post.engagement) + "pt</span>");
+      }
+    } else {
+      if (post.media_count > 1) {
+        chips.push('<span class="rec-chip rare">연작 ' + post.media_count + "장</span>");
+      }
+      if (post.tags && post.tags.length) {
+        chips.push('<span class="rec-chip subtle">태그 ' + post.tags.length + "개</span>");
+      } else {
+        chips.push('<span class="rec-chip subtle">' + (post.origin === "metadata" ? "메타 보존" : "아카이브 보존") + "</span>");
+      }
     }
     return chips.join("");
   }
@@ -88,45 +343,352 @@
   function postCard(post, index, kind) {
     var rank = "";
     if (kind === "popular" && index < 10) {
-      rank = '<span class="rec-rank">' + (index + 1) + "</span>";
+      rank = '<span class="rec-rank">#' + (index + 1) + "</span>";
     }
+    var mediaBadge = post.media_count > 1
+      ? '<span class="rec-media-badge">1/' + post.media_count + "장</span>"
+      : "";
     var gauge = "";
     if (kind === "popular" && post.score != null) {
-      gauge = '<div class="rec-gauge"><span style="width:' +
-        Math.round(Math.max(0, Math.min(1, post.score)) * 100) + '%"></span></div>';
+      var pct = Math.max(6, Math.round(Math.max(0, Math.min(1, post.score)) * 100));
+      gauge = '<div class="rec-gauge" title="사이트 내 백분위 ' + pct + '%"><span style="width:' + pct + '%"></span></div>';
     }
-    return '<div class="rec-card-wrap">' + rank +
-      '<article class="rec-card" data-post="' + post.id + '">' +
+    // Magazine visual rhythm: mix 4:5 portrait and 16:9 landscape frames
+    var ratioClass = (index % 5 === 1 || index % 5 === 3) ? "ratio-16-9" : "ratio-4-5";
+    var titleText = post.title ? String(post.title).trim() : "";
+    var titleHtml = titleText
+      ? '<p class="rec-card-title">' + esc(titleText) + "</p>"
+      : '<p class="rec-card-title" style="color:var(--text-muted)">' +
+        esc((post.uploader_name || post.uploader || "작가") + " · #" + post.post_id) + "</p>";
+    var folderPart = post.folder_name ? (" · 📁 " + post.folder_name) : "";
+    var mediaPart = post.media_count > 1 ? (" · 미디어 " + post.media_count + "장") : "";
+
+    return '<div class="rec-card-wrap">' +
+      '<article class="rec-card ' + ratioClass + '" tabindex="0" role="button" data-post="' + post.id +
+      '" aria-label="' + esc((post.uploader_name || post.uploader) + " " + (titleText || post.post_id)) + '">' +
+      '<div class="rec-thumb-frame">' +
+      rank + mediaBadge +
       '<img class="rec-thumb" loading="lazy" src="' + esc(post.thumbnail) +
       '" alt="' + esc(post.uploader_name || post.post_id) + '"' +
-      ' onerror="this.style.opacity=0.15">' +
+      ' data-fallback-title="' + esc(titleText || post.uploader_name || post.post_id) + '"' +
+      ' data-fallback-sub="' + esc((post.uploader_name || "") + " · " + (post.site || "")) + '"' +
+      ' data-fallback-site="' + esc(post.site || "") + '">' +
+      "</div>" +
       '<div class="rec-card-body">' +
+      '<div class="rec-card-head">' +
       '<span class="rec-name">' + esc(post.uploader_name || post.uploader || "-") + "</span>" +
-      '<span class="rec-sub">' + esc(post.site) + " · " + esc(fmtDate(post.posted_at)) +
-      (post.media_count > 1 ? " · 미디어 " + post.media_count : "") + "</span>" +
-      '<div class="rec-metrics">' + metricsChips(post) + "</div>" +
+      siteChip(post.site) +
+      "</div>" +
+      titleHtml +
+      '<span class="rec-sub">' + esc(fmtDate(post.posted_at)) + esc(folderPart) + esc(mediaPart) + "</span>" +
+      tagsMarkup(post, 3) +
+      '<div class="rec-metrics">' + metricsChips(post, kind) + "</div>" +
       gauge +
       "</div></article></div>";
   }
 
-  function uploaderCard(item) {
-    var badge = item.is_rare
-      ? '<span class="rec-chip rare">희소</span>'
-      : '<span class="rec-chip">' + item.posts_in_range + "건</span>";
-    return '<article class="rec-uploader" data-uploader="' +
-      esc(item.uploader) + '" data-site="' + esc(item.site) + '">' +
-      '<img loading="lazy" src="' + esc(item.thumbnail) + '" alt="" onerror="this.style.opacity=0.15">' +
-      '<div class="rec-uploader-info">' +
-      "<strong>" + esc(item.name || item.uploader) + "</strong>" +
-      '<span class="muted rec-sub">' + esc(item.site) + " · " + item.posts_in_range + "건 · " +
-      esc(fmtGap(item.gap_median_hours)) + "</span>" +
-      '<div class="rec-metrics">' + badge +
-      '<span class="rec-chip">희소도 ' + Math.round((item.rarity || 0) * 100) + "</span></div>" +
-      "</div></article>";
+  function renderHeroSpotlight(data) {
+    var box = byId("heroSpotlight");
+    if (!box) {
+      return;
+    }
+    var heroPost = (data.popular && data.popular[0]) || (data.recent && data.recent[0]) || null;
+    if (!heroPost) {
+      box.innerHTML = '<div class="rec-state-box" style="width:100%">' +
+        "<h3>표시할 하이라이트 작품이 없습니다</h3>" +
+        "<p>선택한 기간 또는 검색 조건에 해당하는 게시물이 없습니다. 필터를 초기화하거나 색인 갱신을 실행해 보세요.</p>" +
+        "</div>";
+      return;
+    }
+
+    var titleText = heroPost.title
+      ? String(heroPost.title).trim()
+      : (heroPost.uploader_name || heroPost.uploader) + " 대표 아카이브 작품 (#" + heroPost.post_id + ")";
+    var scorePct = heroPost.score != null ? Math.round(heroPost.score * 100) : 100;
+    var folderInfo = heroPost.folder_name
+      ? "소속 폴더 <strong>" + esc(heroPost.folder_name) + "</strong> · "
+      : "";
+    var descHtml = folderInfo +
+      "작가 <strong>" + esc(heroPost.uploader_name || heroPost.uploader) + "</strong>님의 게시물입니다. " +
+      (heroPost.has_engagement
+        ? ("가중 반응 점수 <strong>" + compact(heroPost.engagement) + "pt</strong> (사이트 내 백분위 상위권)을 기록했습니다.")
+        : "아카이브에 보존된 최신 미디어 게시물입니다.");
+
+    var statsPills = [];
+    if (heroPost.score != null && heroPost.has_engagement) {
+      statsPills.push('<span class="rec-chip hot">백분위 ' + scorePct + "%</span>");
+    }
+    if (heroPost.likes) {
+      statsPills.push('<span class="rec-chip">♥ ' + compact(heroPost.likes) + "</span>");
+    }
+    if (heroPost.retweets) {
+      statsPills.push('<span class="rec-chip">RT ' + compact(heroPost.retweets) + "</span>");
+    }
+    if (heroPost.bookmarks) {
+      statsPills.push('<span class="rec-chip">★ ' + compact(heroPost.bookmarks) + "</span>");
+    }
+    if (heroPost.views) {
+      statsPills.push('<span class="rec-chip">조회 ' + compact(heroPost.views) + "</span>");
+    }
+    statsPills.push('<span class="rec-chip">미디어 ' + (heroPost.media_count || 1) + "장</span>");
+
+    box.innerHTML =
+      '<article class="hero-spotlight" tabindex="0" data-post="' + heroPost.id + '">' +
+      '<div class="hero-media">' +
+      '<img src="' + esc(heroPost.thumbnail) + '" alt="' + esc(titleText) + '"' +
+      ' data-fallback-title="' + esc(titleText) + '"' +
+      ' data-fallback-sub="' + esc(heroPost.uploader_name || heroPost.uploader) + '"' +
+      ' data-fallback-site="' + esc(heroPost.site) + '">' +
+      '<div class="hero-float-badges">' +
+      '<span class="hero-pill-badge">🔥 TODAY\'S SPOTLIGHT</span>' +
+      siteChip(heroPost.site) +
+      "</div>" +
+      "</div>" +
+      '<div class="hero-content">' +
+      "<div>" +
+      '<div class="hero-eyebrow-row">' +
+      '<span class="ed-kicker" style="margin:0">FEATURED ARCHIVE PICK · ' + esc(fmtDate(heroPost.posted_at)) + "</span>" +
+      "</div>" +
+      '<h3 class="hero-title">' + esc(titleText) + "</h3>" +
+      '<p class="hero-desc">' + descHtml + "</p>" +
+      tagsMarkup(heroPost, 5) +
+      "</div>" +
+      "<div>" +
+      '<div class="hero-stats">' + statsPills.join("") + "</div>" +
+      '<div class="hero-actions">' +
+      '<button type="button" class="btn btn-sm primary" data-hero-open="' + heroPost.id + '">작품 상세 보기</button>' +
+      '<button type="button" class="btn btn-sm" data-filter-uploader="' + esc(heroPost.uploader || heroPost.uploader_name) + '">이 작가만 모아보기</button>' +
+      (heroPost.source_id
+        ? '<button type="button" class="btn btn-sm" data-reindex-source="' + heroPost.source_id + '">↻ 이 소스 색인</button>'
+        : "") +
+      "</div>" +
+      "</div>" +
+      "</div>" +
+      "</article>";
   }
 
-  function emptyBox(text) {
-    return '<p class="rec-empty">' + text + "</p>";
+  function renderFreshDrops(data) {
+    var grid = byId("freshGrid");
+    var meta = byId("freshMeta");
+    if (!grid) {
+      return;
+    }
+    var drops = data.fresh_drops || [];
+    if (meta) {
+      meta.textContent = "소스별 최신 수집 " + drops.length + "건";
+    }
+    if (!drops.length) {
+      grid.innerHTML = '<div class="rec-empty">이 기간에 새로 수집된 소스 게시물이 없습니다.</div>';
+      return;
+    }
+    grid.innerHTML = drops.slice(0, 4).map(function (post) {
+      var titleText = post.title
+        ? String(post.title).trim()
+        : "게시물 #" + post.post_id + (post.tags && post.tags.length ? (" · #" + post.tags[0]) : "");
+      var badgeLabel = post.media_count > 1 ? ("NEW +" + post.media_count + "장") : "NEW";
+      return '<div class="fresh-item" tabindex="0" role="button" data-post="' + post.id + '">' +
+        '<img class="fresh-item-thumb" loading="lazy" src="' + esc(post.thumbnail) + '" alt=""' +
+        ' data-fallback-title="' + esc(post.uploader_name || post.uploader) + '"' +
+        ' data-fallback-sub="' + esc(post.site) + '"' +
+        ' data-fallback-site="' + esc(post.site) + '">' +
+        '<div class="fresh-item-body">' +
+        '<div class="fresh-item-top">' +
+        '<span class="fresh-item-uploader">' + esc(post.uploader_name || post.uploader) + "</span>" +
+        siteChip(post.site) +
+        "</div>" +
+        '<div class="fresh-item-title">' + esc(titleText) + "</div>" +
+        '<div class="fresh-item-meta">' + esc(fmtDate(post.posted_at)) +
+        (post.folder_name ? (" · " + esc(post.folder_name)) : "") + "</div>" +
+        "</div>" +
+        '<span class="fresh-new-badge">' + esc(badgeLabel) + "</span>" +
+        "</div>";
+    }).join("");
+  }
+
+  function uploaderCard(item) {
+    var badge = item.is_rare
+      ? '<span class="rec-chip rare">💎 희소 ' + Math.round((item.rarity || 0) * 100) + "%</span>"
+      : '<span class="rec-chip">희소도 ' + Math.round((item.rarity || 0) * 100) + "%</span>";
+
+    var thumbs = Array.isArray(item.recent_thumbs) && item.recent_thumbs.length
+      ? item.recent_thumbs.slice(0, 3)
+      : (item.thumbnail ? [item.thumbnail] : []);
+
+    var stripCells = [];
+    for (var i = 0; i < 3; i += 1) {
+      if (thumbs[i]) {
+        stripCells.push(
+          '<div class="uploader-strip-cell">' +
+          '<img loading="lazy" src="' + esc(thumbs[i]) + '" alt=""' +
+          ' data-fallback-title="' + esc(item.name || item.uploader) + '"' +
+          ' data-fallback-sub="최근작 #' + (i + 1) + '"' +
+          ' data-fallback-site="' + esc(item.site) + '">' +
+          "</div>"
+        );
+      } else {
+        stripCells.push(
+          '<div class="uploader-strip-cell uploader-strip-empty"><span>아카이브 대기</span></div>'
+        );
+      }
+    }
+
+    return '<article class="rec-uploader" tabindex="0" role="button" data-uploader="' +
+      esc(item.uploader) + '" data-site="' + esc(item.site) +
+      '" aria-label="' + esc((item.name || item.uploader) + " 작가 작품 필터링") + '">' +
+      '<div class="rec-uploader-top">' +
+      '<img class="rec-uploader-avatar" loading="lazy" src="' + esc(item.thumbnail) + '" alt=""' +
+      ' data-fallback-title="' + esc(item.name || item.uploader) + '"' +
+      ' data-fallback-sub="' + esc(item.site) + '"' +
+      ' data-fallback-site="' + esc(item.site) + '">' +
+      '<div class="rec-uploader-info">' +
+      '<div class="rec-uploader-title-row">' +
+      "<strong>" + esc(item.name || item.uploader) + "</strong>" +
+      siteChip(item.site) +
+      "</div>" +
+      '<span class="rec-sub">기간 내 ' + item.posts_in_range + "건 · " +
+      esc(fmtGap(item.gap_median_hours)) + "</span>" +
+      "</div>" +
+      badge +
+      "</div>" +
+      '<div class="uploader-mini-strip" aria-label="최근 대표작 3장 스트립">' +
+      stripCells.join("") +
+      "</div>" +
+      "</article>";
+  }
+
+  function emptyBox(title, desc, showReset) {
+    return '<div class="rec-state-box">' +
+      "<h3>" + esc(title) + "</h3>" +
+      "<p>" + desc + "</p>" +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:4px;">' +
+      (showReset ? '<button type="button" class="btn btn-sm" data-action="reset-filters">필터 초기화</button>' : "") +
+      '<button type="button" class="btn btn-sm primary" data-action="trigger-reindex">⚡ 색인 갱신 실행</button>' +
+      "</div></div>";
+  }
+
+  function renderPills(data) {
+    var daysVal = String(byId("recDays").value || "30");
+    var periodWrap = byId("periodPills");
+    if (periodWrap) {
+      Array.prototype.forEach.call(periodWrap.querySelectorAll(".filter-pill"), function (btn) {
+        btn.classList.toggle("active", btn.dataset.days === daysVal);
+      });
+    }
+
+    var currentSite = byId("recSite").value || "";
+    var stats = (data && data.stats) || {};
+    var siteCounts = stats.sites || {};
+    var sites = (data && data.sites) || Object.keys(siteCounts);
+
+    var select = byId("recSite");
+    var options = ['<option value="">전체 사이트</option>'];
+    sites.forEach(function (site) {
+      options.push('<option value="' + esc(site) + '">' + esc(site) + "</option>");
+    });
+    select.innerHTML = options.join("");
+    select.value = currentSite;
+
+    var sitePills = byId("sitePills");
+    if (sitePills) {
+      var totalWindow = stats.window_posts != null ? stats.window_posts : "";
+      var pillHtml = [
+        '<button type="button" class="filter-pill ' + (currentSite === "" ? "active" : "") +
+        '" data-site="">전체 사이트' + (totalWindow !== "" ? " (" + totalWindow + ")" : "") + "</button>"
+      ];
+      sites.forEach(function (site) {
+        var count = siteCounts[site];
+        var dotColor = SITE_COLORS[String(site).toLowerCase()] || "var(--accent)";
+        var isActive = currentSite === site ? "active" : "";
+        pillHtml.push(
+          '<button type="button" class="filter-pill ' + isActive + '" data-site="' + esc(site) + '">' +
+          '<span class="site-dot" style="background:' + dotColor + '"></span>' +
+          esc(site) + (count != null ? " (" + count + ")" : "") +
+          "</button>"
+        );
+      });
+      sitePills.innerHTML = pillHtml.join("");
+    }
+
+    // Active filter banner
+    var queryVal = (byId("recQuery").value || "").trim();
+    var clearBtn = byId("recQueryClear");
+    if (clearBtn) {
+      clearBtn.classList.toggle("hidden", !queryVal);
+    }
+    var activeBar = byId("activeFilterBar");
+    var activeText = byId("activeFilterText");
+    if (activeBar && activeText) {
+      var parts = [];
+      if (currentSite) {
+        parts.push("사이트: " + currentSite);
+      }
+      if (queryVal) {
+        parts.push("검색어: \"" + queryVal + "\"");
+      }
+      if (byId("recSensitive").checked) {
+        parts.push("민감 포함");
+      }
+      if (parts.length) {
+        activeText.textContent = "활성 필터 — " + parts.join(" · ");
+        activeBar.classList.remove("hidden");
+      } else {
+        activeBar.classList.add("hidden");
+      }
+    }
+  }
+
+  function renderCoverageAndKpi(data) {
+    var stats = (data && data.stats) || {};
+    var indexedTotal = stats.indexed_posts || 0;
+    var windowPosts = stats.window_posts || 0;
+    var withEng = stats.window_with_engagement || 0;
+    var sourcesCount = stats.indexed_sources || 0;
+    var rate = windowPosts > 0 ? Math.round((withEng / windowPosts) * 1000) / 10 : 0;
+
+    if (byId("kpiIndexedTotal")) {
+      byId("kpiIndexedTotal").textContent = compact(indexedTotal) + "건";
+    }
+    if (byId("kpiWindowPosts")) {
+      byId("kpiWindowPosts").textContent = compact(windowPosts) + "건";
+    }
+    if (byId("kpiCoverageRate")) {
+      byId("kpiCoverageRate").textContent = rate + "%";
+    }
+    if (byId("kpiSourcesCount")) {
+      byId("kpiSourcesCount").textContent = sourcesCount + "개";
+    }
+
+    var covText = byId("coverageText");
+    var covBadge = byId("coverageBadge");
+    if (covText) {
+      covText.innerHTML =
+        "현재 조회 기간 내 게시물 <strong>" + windowPosts + "건</strong> 중 반응 지표(좋아요·RT·북마크) 보유분은 " +
+        "<strong>" + withEng + "건(" + rate + "%)</strong>입니다. " +
+        "반응 지표가 없는 사이트·게시물은 <strong>작품 제목·태그·희소 주기</strong>를 기반으로 보완 큐레이션됩니다.";
+    }
+    if (covBadge) {
+      covBadge.textContent = "COVERAGE " + rate + "%";
+    }
+  }
+
+  function showSkeletons() {
+    var skelCards = [1, 2, 3, 4, 5, 6].map(function () {
+      return '<div class="skeleton-pulse"></div>';
+    }).join("");
+    if (byId("heroSpotlight") && !state.data) {
+      byId("heroSpotlight").innerHTML = '<div class="skeleton-pulse" style="width:100%;min-height:300px;"></div>';
+    }
+    if (byId("popularGrid") && !state.data) {
+      byId("popularGrid").innerHTML = skelCards;
+    }
+    if (byId("rareGrid") && !state.data) {
+      byId("rareGrid").innerHTML = [1, 2, 3].map(function () {
+        return '<div class="skeleton-pulse" style="min-height:170px;"></div>';
+      }).join("");
+    }
+    if (byId("recentGrid") && !state.data) {
+      byId("recentGrid").innerHTML = skelCards;
+    }
   }
 
   function render() {
@@ -135,98 +697,143 @@
       return;
     }
     var stats = data.stats || {};
+    var hasFilter = Boolean(byId("recSite").value || (byId("recQuery").value || "").trim());
 
-    byId("recentMeta").textContent = (data.recent || []).length + "건";
-    byId("popularMeta").textContent = (data.popular || []).length + "건";
-    byId("rareMeta").textContent = (data.rare_uploaders || []).length + "명";
+    renderPills(data);
+    renderCoverageAndKpi(data);
+    renderHeroSpotlight(data);
+    renderFreshDrops(data);
+
+    byId("recentMeta").textContent = (data.recent || []).length + "건 표시 · 최신 업로드 순";
+    byId("popularMeta").textContent = (data.popular || []).length + "건 표시 · 사이트 내 백분위 정규화";
+    byId("rareMeta").textContent = (data.rare_uploaders || []).length + "명 선정 · 희소 주기 & 최근작 3장 스트립";
 
     byId("recentGrid").innerHTML = (data.recent || []).length
       ? data.recent.map(function (post, index) {
           return postCard(post, index, "recent");
         }).join("")
-      : emptyBox("이 기간에 색인된 게시물이 없습니다. <b>색인 갱신</b>을 눌러보세요.");
+      : emptyBox(
+          "조건에 맞는 최신 게시물이 없습니다",
+          "선택한 기간이나 검색 조건에 색인된 게시물이 없습니다. <b>색인 갱신</b>을 실행하거나 필터를 초기화해 보세요.",
+          hasFilter
+        );
 
     byId("popularGrid").innerHTML = (data.popular || []).length
       ? data.popular.map(function (post, index) {
           return postCard(post, index, "popular");
         }).join("")
       : emptyBox(
-          "반응 지표(좋아요/리트윗 등)가 있는 게시물이 없습니다.<br>" +
-          "수집 시 gallery-dl 메타데이터가 함께 저장되면 자동으로 채워집니다. " +
-          "(이 기간 " + (stats.window_posts || 0) + "건 중 지표 보유 " +
-          (stats.window_with_engagement || 0) + "건)"
+          "반응 지표(좋아요·RT·북마크)가 있는 게시물이 없습니다",
+          "이 기간(" + (stats.window_posts || 0) + "건 중 지표 보유 " +
+          (stats.window_with_engagement || 0) + "건)에는 반응 메타데이터가 포함된 게시물이 없습니다. 아래 최신 타임라인이나 숨은 보석 섹션을 확인해 보세요.",
+          hasFilter
         );
 
     byId("rareGrid").innerHTML = (data.rare_uploaders || []).length
       ? data.rare_uploaders.map(uploaderCard).join("")
-      : emptyBox("이 기간에 업로더 정보가 없습니다.");
+      : emptyBox(
+          "조건에 맞는 희소 업로더가 없습니다",
+          "이 기간에 활동한 희소 업로더 정보가 없습니다.",
+          hasFilter
+        );
 
     var rangeLabel = data.days > 0 ? "최근 " + data.days + "일" : "전체 기간";
     byId("recStatus").textContent =
-      rangeLabel + " · 색인 " + (stats.indexed_posts || 0) + "건 / 소스 " +
-      (stats.indexed_sources || 0) + "개" +
+      rangeLabel + " · 색인 " + (stats.indexed_posts || 0) + "건 (기간 내 " +
+      (stats.window_posts || 0) + "건 · 지표 보유 " + (stats.window_with_engagement || 0) +
+      "건) · 소스 " + (stats.indexed_sources || 0) + "개" +
       (stats.last_indexed_at ? " · 마지막 색인 " + fmtDate(stats.last_indexed_at) : "");
 
-    var select = byId("recSite");
-    var current = select.value;
-    var options = ['<option value="">전체 사이트</option>'];
-    (data.sites || []).forEach(function (site) {
-      options.push('<option value="' + esc(site) + '">' + esc(site) + "</option>");
-    });
-    select.innerHTML = options.join("");
-    select.value = current;
+    bindImageFallbacks(document);
   }
 
   // ------------------------------------------------------------------- modal
-  function openModal(postId) {
+  function findPostById(postId) {
     var data = state.data || {};
-    var pool = (data.recent || []).concat(data.popular || []);
-    var post = null;
+    var pool = (data.popular || []).concat(data.recent || []).concat(data.fresh_drops || []);
     for (var i = 0; i < pool.length; i += 1) {
       if (String(pool[i].id) === String(postId)) {
-        post = pool[i];
-        break;
+        return pool[i];
       }
     }
-    if (!post) {
-      (data.rare_uploaders || []).forEach(function (item) {
-        if (item.best && String(item.best.id) === String(postId)) {
-          post = item.best;
+    var rare = data.rare_uploaders || [];
+    for (var j = 0; j < rare.length; j += 1) {
+      if (rare[j].best && String(rare[j].best.id) === String(postId)) {
+        return rare[j].best;
+      }
+      var recents = rare[j].recent_posts || [];
+      for (var k = 0; k < recents.length; k += 1) {
+        if (String(recents[k].id) === String(postId)) {
+          return recents[k];
         }
-      });
+      }
     }
+    return null;
+  }
+
+  function openModal(postId) {
+    var post = findPostById(postId);
     if (!post) {
       return;
     }
-    byId("recModalImage").src = post.thumbnail + "?full=1";
-    byId("recModalImage").alt = post.uploader_name || post.post_id;
+    var modalImg = byId("recModalImage");
+    delete modalImg.dataset.fallbackApplied;
+    delete modalImg.dataset.boundFallback;
+    modalImg.dataset.fallbackTitle = post.title || post.uploader_name || post.post_id;
+    modalImg.dataset.fallbackSub = (post.uploader_name || "") + " · " + (post.site || "");
+    modalImg.dataset.fallbackSite = post.site || "";
+    modalImg.src = post.thumbnail + "?full=1";
+    modalImg.alt = post.uploader_name || post.post_id;
+    bindImageFallbacks(byId("recModal"));
+
     var rows = [
-      ["업로더", post.uploader_name || post.uploader],
-      ["사이트", post.site],
-      ["게시일", fmtDate(post.posted_at)],
-      ["게시물 ID", post.post_id],
-      ["미디어", post.media_count + "개"],
-      ["좋아요", post.has_engagement ? compact(post.likes) : "-"],
-      ["리트윗", post.has_engagement ? compact(post.retweets) : "-"],
-      ["북마크", post.has_engagement ? compact(post.bookmarks) : "-"],
-      ["조회", post.has_engagement ? compact(post.views) : "-"],
-      ["지표 출처", post.origin === "metadata" ? "메타데이터" : "파일명/mtime"],
+      ["업로더", (post.uploader_name || post.uploader || "-") +
+        (post.uploader && post.uploader !== post.uploader_name ? " (" + post.uploader + ")" : "")],
+      ["사이트", post.site || "-"],
+      ["소속 폴더", post.folder_name || "기본 루트"],
+      ["게시 시각", fmtDate(post.posted_at)],
+      ["게시물 ID", post.post_id || "-"],
+      ["미디어 수", (post.media_count || 1) + "개 파일"],
+      ["좋아요 / RT", post.has_engagement ? ("♥ " + compact(post.likes) + " · RT " + compact(post.retweets)) : "미수집"],
+      ["북마크 / 조회", post.has_engagement ? ("★ " + compact(post.bookmarks) + " · 조회 " + compact(post.views)) : "미수집"],
+      ["가중 반응 점수", post.has_engagement
+        ? (compact(post.engagement) + " pt" + (post.score != null ? " (백분위 " + Math.round(post.score * 100) + "%)" : ""))
+        : "-"],
+      ["메타 출처", post.origin === "metadata" ? "gallery-dl .metadata JSON" : "파일명 / mtime 파싱"]
     ];
-    var body = "<h3>" + esc(post.uploader_name || post.uploader || "게시물") + "</h3>";
+
+    var body = '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-right:32px;">' +
+      siteChip(post.site) +
+      '<span class="muted" style="font-size:11px;">ID #' + esc(post.id) + "</span></div>";
+
+    body += '<h3 id="recModalTitle">' + esc(post.uploader_name || post.uploader || "게시물") + "</h3>";
     if (post.title) {
-      body += '<p class="muted">' + esc(String(post.title).slice(0, 400)) + "</p>";
+      body += '<p class="rec-modal-title-sub">' + esc(String(post.title).slice(0, 400)) + "</p>";
     }
+
+    body += '<div class="rec-kv-grid">';
     rows.forEach(function (pair) {
-      body += '<div class="rec-kv"><b>' + esc(pair[0]) + "</b><span>" + esc(pair[1]) + "</span></div>";
+      body += "<b>" + esc(pair[0]) + "</b><span>" + esc(pair[1]) + "</span>";
     });
+    body += "</div>";
+
     if (post.tags && post.tags.length) {
-      body += '<div class="rec-kv"><b>태그</b><span>' +
-        esc(post.tags.slice(0, 20).join(", ")) + "</span></div>";
+      body += "<div><b style=\"font-size:11px;color:var(--text-muted);display:block;margin-bottom:4px;\">태그 (클릭 시 검색)</b>" +
+        tagsMarkup(post, 18) + "</div>";
     }
+
+    body += '<div class="rec-modal-actions">';
+    if (post.source_id) {
+      body += '<button type="button" class="btn btn-sm primary" data-collect-source="' + post.source_id + '">⚡ 이 소스 즉시 수집</button>';
+      body += '<button type="button" class="btn btn-sm" data-reindex-source="' + post.source_id + '">↻ 이 소스 색인 갱신</button>';
+    }
+    body += '<button type="button" class="btn btn-sm" data-filter-uploader="' + esc(post.uploader || post.uploader_name) + '">🔍 이 작가만 보기</button>';
     if (post.url) {
-      body += '<a class="rec-link" href="' + esc(post.url) +
+      body += '<a class="btn btn-sm rec-link" href="' + esc(post.url) +
         '" target="_blank" rel="noopener noreferrer">원문 열기 ↗</a>';
     }
+    body += "</div>";
+
     byId("recModalBody").innerHTML = body;
     byId("recModal").classList.remove("hidden");
   }
@@ -251,22 +858,41 @@
     if (byId("recSensitive").checked) {
       params.push("include_sensitive=1");
     }
-    byId("recStatus").textContent = "불러오는 중…";
+    state.loading = true;
+    byId("recStatus").textContent = "색인 데이터를 불러오는 중…";
+    showSkeletons();
+
     return request("/api/recommendations?" + params.join("&"))
-      .then(function (data) {
-        state.data = data;
+      .then(function (raw) {
+        state.loading = false;
+        state.data = normalizePayload(raw);
         render();
       })
       .catch(function (error) {
-        byId("recStatus").textContent = error.message || "불러오기 실패";
+        state.loading = false;
+        var msg = error.message || "불러오기 실패";
+        byId("recStatus").textContent = "오류: " + msg;
+        if (byId("popularGrid")) {
+          byId("popularGrid").innerHTML =
+            '<div class="rec-state-box error">' +
+            "<h3>추천 데이터를 불러오지 못했습니다</h3>" +
+            "<p>" + esc(msg) + "</p>" +
+            '<button type="button" class="btn btn-sm primary" data-action="retry-load">↻ 다시 시도</button>' +
+            "</div>";
+        }
       });
   }
 
-  function reindex() {
+  function reindex(sourceId) {
     var button = byId("recIndex");
-    button.disabled = true;
-    byId("recStatus").textContent = "색인 갱신 중… (파일 수에 따라 시간이 걸립니다)";
-    request("/api/recommendations/refresh", { method: "POST", body: {} })
+    if (button) {
+      button.disabled = true;
+    }
+    byId("recStatus").textContent = sourceId
+      ? ("소스 #" + sourceId + " 색인 갱신 중…")
+      : "전체 소스 색인 갱신 중… (파일 수에 따라 시간이 걸립니다)";
+    var body = sourceId ? { source_id: Number(sourceId) } : {};
+    return request("/api/recommendations/refresh", { method: "POST", body: body })
       .then(function (result) {
         var summary = (result && result.result) || {};
         byId("recStatus").textContent =
@@ -277,8 +903,55 @@
         byId("recStatus").textContent = error.message || "색인 실패";
       })
       .finally(function () {
-        button.disabled = false;
+        if (button) {
+          button.disabled = false;
+        }
       });
+  }
+
+  function triggerSourceCollect(sourceId, btnEl) {
+    if (!sourceId) {
+      return;
+    }
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = "수집 요청 중…";
+    }
+    request("/api/sources/download", { method: "POST", body: { source_id: Number(sourceId) } })
+      .then(function () {
+        if (btnEl) {
+          btnEl.textContent = "✓ 수집 큐 등록됨";
+        }
+        byId("recStatus").textContent = "소스 #" + sourceId + " 수집 요청이 등록되었습니다.";
+      })
+      .catch(function (error) {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = "⚡ 이 소스 즉시 수집";
+        }
+        byId("recStatus").textContent = "수집 요청 실패: " + (error.message || "");
+      });
+  }
+
+  function resetFilters() {
+    byId("recSite").value = "";
+    byId("recQuery").value = "";
+    byId("recSensitive").checked = false;
+    load();
+  }
+
+  function applyUploaderFilter(uploaderKeyOrName) {
+    if (!uploaderKeyOrName) {
+      return;
+    }
+    closeModal();
+    byId("recQuery").value = uploaderKeyOrName;
+    load().then(function () {
+      var recentSec = byId("secRecent");
+      if (recentSec && recentSec.scrollIntoView) {
+        recentSec.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
   }
 
   function bind() {
@@ -286,35 +959,178 @@
     byId("recSite").addEventListener("change", load);
     byId("recSensitive").addEventListener("change", load);
     byId("recReload").addEventListener("click", load);
-    byId("recIndex").addEventListener("click", reindex);
+    byId("recIndex").addEventListener("click", function () {
+      reindex();
+    });
+
     byId("recQuery").addEventListener("input", function () {
+      var clearBtn = byId("recQueryClear");
+      if (clearBtn) {
+        clearBtn.classList.toggle("hidden", !byId("recQuery").value.trim());
+      }
       if (state.timer) {
         window.clearTimeout(state.timer);
       }
-      state.timer = window.setTimeout(load, 350);
+      state.timer = window.setTimeout(load, 320);
     });
 
+    if (byId("recQueryClear")) {
+      byId("recQueryClear").addEventListener("click", function () {
+        byId("recQuery").value = "";
+        byId("recQueryClear").classList.add("hidden");
+        load();
+      });
+    }
+
+    if (byId("btnResetFilters")) {
+      byId("btnResetFilters").addEventListener("click", resetFilters);
+    }
+
+    if (byId("btnToggleWorkbench")) {
+      byId("btnToggleWorkbench").addEventListener("click", function () {
+        state.workbenchOpen = !state.workbenchOpen;
+        var drawer = byId("workbenchDrawer");
+        if (drawer) {
+          drawer.classList.toggle("hidden", !state.workbenchOpen);
+        }
+        byId("btnToggleWorkbench").setAttribute("aria-expanded", state.workbenchOpen ? "true" : "false");
+      });
+    }
+
+    if (byId("wbBtnReindexAll")) {
+      byId("wbBtnReindexAll").addEventListener("click", function () {
+        reindex();
+      });
+    }
+
     document.addEventListener("click", function (event) {
-      var card = event.target.closest ? event.target.closest(".rec-card") : null;
-      if (card) {
-        openModal(card.dataset.post);
+      var target = event.target;
+      if (!target || !target.closest) {
         return;
       }
-      var uploader = event.target.closest ? event.target.closest(".rec-uploader") : null;
-      if (uploader) {
-        byId("recQuery").value = uploader.dataset.uploader || "";
+
+      // Period pill click
+      var periodPill = target.closest("#periodPills .filter-pill[data-days]");
+      if (periodPill) {
+        byId("recDays").value = periodPill.dataset.days;
         load();
         return;
       }
-      if (event.target === byId("recModal")) {
+
+      // Site pill click
+      var sitePill = target.closest("#sitePills .filter-pill[data-site]");
+      if (sitePill) {
+        byId("recSite").value = sitePill.dataset.site || "";
+        load();
+        return;
+      }
+
+      // C Workbench preset click
+      var presetBtn = target.closest(".filter-pill[data-preset]");
+      if (presetBtn) {
+        var preset = presetBtn.dataset.preset;
+        if (preset === "all") {
+          resetFilters();
+        } else {
+          byId("recSite").value = preset;
+          load();
+        }
+        return;
+      }
+
+      // Tag pill click -> filter by tag
+      var tagPill = target.closest(".rec-tag-pill[data-tag]");
+      if (tagPill) {
+        event.stopPropagation();
+        closeModal();
+        byId("recQuery").value = tagPill.dataset.tag || "";
+        load();
+        return;
+      }
+
+      // Action buttons (reset / retry / reindex / collect / filter-uploader)
+      var actionBtn = target.closest("[data-action]");
+      if (actionBtn) {
+        var act = actionBtn.dataset.action;
+        if (act === "reset-filters") {
+          resetFilters();
+        } else if (act === "trigger-reindex") {
+          reindex();
+        } else if (act === "retry-load") {
+          load();
+        }
+        return;
+      }
+
+      var filterAuthorBtn = target.closest("[data-filter-uploader]");
+      if (filterAuthorBtn) {
+        event.stopPropagation();
+        applyUploaderFilter(filterAuthorBtn.dataset.filterUploader);
+        return;
+      }
+
+      var reindexSrcBtn = target.closest("[data-reindex-source]");
+      if (reindexSrcBtn) {
+        event.stopPropagation();
+        reindex(reindexSrcBtn.dataset.reindexSource);
+        return;
+      }
+
+      var collectSrcBtn = target.closest("[data-collect-source]");
+      if (collectSrcBtn) {
+        event.stopPropagation();
+        triggerSourceCollect(collectSrcBtn.dataset.collectSource, collectSrcBtn);
+        return;
+      }
+
+      var heroOpenBtn = target.closest("[data-hero-open]");
+      if (heroOpenBtn) {
+        event.stopPropagation();
+        openModal(heroOpenBtn.dataset.heroOpen);
+        return;
+      }
+
+      var card = target.closest(".rec-card, .fresh-item, .hero-spotlight");
+      if (card && card.dataset.post) {
+        openModal(card.dataset.post);
+        return;
+      }
+
+      var uploader = target.closest(".rec-uploader");
+      if (uploader) {
+        applyUploaderFilter(uploader.dataset.uploader || "");
+        return;
+      }
+
+      if (target === byId("recModal")) {
         closeModal();
       }
     });
 
     byId("recModalClose").addEventListener("click", closeModal);
+
+    // Keyboard accessibility: Enter / Space on cards, Escape on modal
     document.addEventListener("keydown", function (event) {
       if (event.key === "Escape") {
         closeModal();
+        return;
+      }
+      if (event.key === "Enter" || event.key === " ") {
+        var active = document.activeElement;
+        if (!active || !active.classList) {
+          return;
+        }
+        if (
+          active.classList.contains("rec-card") ||
+          active.classList.contains("fresh-item") ||
+          active.classList.contains("hero-spotlight")
+        ) {
+          event.preventDefault();
+          openModal(active.dataset.post);
+        } else if (active.classList.contains("rec-uploader")) {
+          event.preventDefault();
+          applyUploaderFilter(active.dataset.uploader || "");
+        }
       }
     });
   }
