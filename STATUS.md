@@ -1,16 +1,16 @@
 # STATUS — LAFhvst 운영 (24h 상주)
 
-갱신: 2026-11-06 21:00 KST (7h 점검 #13) · 담당: main 오케스트레이터
+갱신: 2026-11-07 00:00 KST (7h 점검 #14) · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
-- 현재: 정상(pid 14780, settings/live 200), 스케줄러 **active 8/8 + 대기 20(`queued` 분리 실동작 확인)**, `server.err` 기동 오류 0. 17:02 타 에이전트가 `78c674f`(remote QR 페어링) 반영해 재기동.
-- 다음: 00:00 점검. 재시작 불필요. 신규 `#` 오탐 0건. Twitter 재로그인 안내 유지.
-- 검증: open 11,744→**6,835**(08:00 이후 5,494건 resolved), 소스 done 125/error 81. 코드 변경 없음.
-- 블로커(사용자 조치): **Twitter 프로필 1 재로그인** — `AuthRequired` 누적, 상태 `잠금`. 잔여 `#` 오탐 101건은 수정(`09a7490`, 11-04) 이전 생성분.
-- 최근커밋: `78c674f` remote QR merge · `280849c` SSE 재시도 · `b75814b` 페어링 링크 붙여넣기.
+- 현재: 정상(pid 25400, settings/live 200), 스케줄러 active 3/8, 큐 3(대기 0), `server.err` 기동 4줄만(오류 0). 23:55 타 에이전트가 peer guard/추천 피드백 반영해 재기동.
+- 다음: 07:00 점검. 재시작 불필요. 신규 `#` 오탐 0건 유지.
+- 검증: open 6,835→**6,509**, 최근 3h `auth` **0건**(Twitter 재로그인 효과), 소스 done 142/error 65. 코드 변경 없음.
+- 블로커: 없음(치명). Twitter 프로필 1은 11-06 16:48 재로그인 후 `정상`, `--simulate` exit 0 — 다음 실수집 확인 대기.
+- 최근커밋: `a5ed619` 점검#13 · `78c674f` remote QR merge · `b75814b` 페어링 링크.
 
 ## 주의: 동시 작업
-- 2026-11-06 17:02 이후 타 에이전트가 같은 워크트리에서 작업 중: 커밋 `78c674f`/`f286052`/`280849c`/`b75814b` + **미커밋** `server.py`·`frontend/{index.html,css/style.css,js/api.js}`·`README.md`, untracked `core/trash.py`·`frontend/js/trash.js`·`tests/test_trash.py`. 본 오케스트레이터는 STATUS.md 외 파일을 건드리지 않는다.
+- 2026-11-07 00:00 기준 타 에이전트가 같은 워크트리에서 계속 작업 중: **미커밋** `server.py`·`README.md`·`frontend/{index.html,recommend.html,css/style.css,css/recommend.css,js/api.js,js/recommend.js}`·`core/post_index.py`·`tests/test_peer_api.py`·`tests/test_post_index.py`, untracked `core/trash.py`·`frontend/js/trash.js`·`tests/test_trash.py`. 본 오케스트레이터는 STATUS.md 외 파일을 건드리지 않는다.
 
 ## 즉시 조치 완료
 1. **Friends/Peer 작업 병합**: grand-dog 워크트리(base `427a31d`, +2,810줄, 미커밋) → `friends-wip.patch` 보존 후 main 기준 새 워크트리(`.paseo/worktrees/grand-dog-v2`)에 `git apply --3way` 재적용. 충돌 3파일(server.py 6블록, index.html, style.css) 해소.
@@ -58,11 +58,15 @@
 - [x] `scheduler.running` 이 대기 작업까지 포함해 130으로 표시(실제 프로세스 8) — `_active` 분리(`eb50546`). 2026-11-04 14:00 재시작으로 **17363 에 반영 완료**.
 - [x] Friends/Peer 기능 프로덕션 반영 — 14:00 재시작 후 `/api/friends`·`/api/peer/config` 200, `peer.js?v=66` 확인.
 - [x] Twitter 쿠키 재로그인(프로필 1) — 2026-11-06 16:48 갱신, `cookies.txt` 2,668B, 프로필 `정상`, `gallery-dl --simulate` exit 0. 다음 실제 수집에서 최종 확인.
-- [ ] `gallery-dl_error.log` 537KB / open 로그 6,835건 정리 정책 결정(자동 resolve 금지, 수동 승인). `#` 오탐·재시도 WARN 포함.
+- [ ] `gallery-dl_error.log` 537KB / open 로그 6,509건 정리 정책 결정(자동 resolve 금지, 수동 승인). `#` 오탐·재시도 WARN 포함.
+- [x] 2026-11-06 23:56 **Friend/Peer 원격 guard 수정** — `/api/peer/ping|sources|manifest|file`·`/api/friend/*`는 자체 토큰으로 통과, `/api/peer/config|sync|test|status`·`/api/friends/*`는 loopback 유지. `pytest` 170 passed. LAN에서 peer ping 200/config 401 확인. 17363 pid 25400.
+- [x] 2026-11-06 22:20 **추천 페이지 피드백 배포** — 다중 히어로(개수 조절), 종합 랭킹(반응/상승/소스/희소/복귀), 희소 업로더 표기, 스크롤 스파이, 테마·폴더 묶음. `pytest` 169 passed, 라이브 UI 스모크 오류 0. 17363 재시작(pid 11872).
 - [x] 2026-11-06 17:05 **휴지통(삭제 백업)** — 소스/폴더/프로파일/로그 삭제 전 `data/trash` JSON 백업 + 설정 UI 복원/영구삭제. `pytest tests` 168 passed, 임시 서버 UI 스모크 통과, 17363 재시작·`/api/trash` 200.
-- [x] 2026-11-06 외부 17363 접속 불가 — Windows Firewall의 `python.exe` **Block(Private)** 2건이 포트 Allow보다 우선했다. Block 해제 + `LAFhvst 17363 (TCP)` Allow(Private) 추가. 외부 check-host `200`. `remoteAllowDestructive=true` 유지 중 — 필요 없으면 끄기.
+- [x] 2026-11-06 외부 17363 접속 불가 — Windows Firewall의 `python.exe` **Block(Private)** 2건이 포트 Allow보다 우선했다. Block 해제 + `LAFhvst 17363 (TCP)` Allow(Private) 추가. 외부 check-host `200`. `remoteAllowDestructive=true` **유지(2026-11-06 사용자 결정)**. 원격 삭제는 휴지통 백업과 함께 동작.
 
 ## 점검이력 (7h)
+- 2026-11-07 00:00 #14 — settings/live 200, pid 25400(23:55 타 에이전트 재기동), 스케줄러 active 3/8, 큐 3(대기 0), gallery-dl 3. `server.err` 4줄(기동만, 오류 0). `gallery-dl_error.log` 967KB. 디스크 C 300G·D 539G. 워치독 Ready. 코드 변경 없음.
+  - open 6,835→6,509(최근 3h: run 158 / system 53 / network 11 / title 9 / short_rate 1). **`auth` 0건** — Twitter 쿠키 재로그인(11-06 16:48) 이후 인증 오류 소멸, 남은 건 age-restricted(NotFound)와 외부 451/403/reset. 신규 `#` 0건.
 - 2026-11-06 21:00 #13 — settings/live 200, pid 14780(17:02 타 에이전트 재기동), 스케줄러 **active 8/8 + 대기 20**, `server.err` 4줄(기동만, proactor reset 0). `gallery-dl_error.log` 956KB. 디스크 C 301G·D 539G. 워치독 Ready. 코드 변경 없음.
   - open 11,744→6,835(08:00 이후 5,494건 resolved). 신규 `#` 0건, 잔여 open `#` 101건은 11-04 03:01 이전 생성분. `title` 카테고리 9건 신규(타 에이전트 인덱싱 작업).
 - 2026-11-06 14:02 #12 — settings/live 200, 스케줄러 active 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 44줄(기동 4 + proactor reset 5, 앱 오류 0). `gallery-dl_error.log` 924KB. 디스크 C 301G·D 541G. 워치독 Ready. 코드 변경 없음.
