@@ -24,6 +24,7 @@ var SHELL_ASSETS = [
   "/css/style.css",
   "/js/api.js",
   "/js/e2e.js",
+  "/js/pairing.js",
   "/js/app.js",
   "/js/remote.js",
   "/js/nav.js",
