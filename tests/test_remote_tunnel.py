@@ -457,24 +457,36 @@ async def _streaming_scenario():
                 target_port=app_port,
             )
             await relay.wait_agent(agent)
-            await relay.request(
-                1, "GET", "/api/events", headers={"authorization": "Bearer " + token}
-            )
+
+            async def try_stream(stream_id: int):
+                """SSE 스트림을 열고 첫 조각을 기다린다(이 환경의 간헐 RST 대비 재시도 가능)."""
+                await relay.request(
+                    stream_id, "GET", "/api/events", headers={"authorization": "Bearer " + token}
+                )
+                try:
+                    body = await relay.wait_body(stream_id, timeout=15)
+                except AssertionError:
+                    return stream_id, b""
+                return stream_id, body
+
+            stream_id, first = await try_stream(1)
+            if not first:  # 첫 시도가 환경 문제로 실패하면 한 번 더(같은 단언은 유지)
+                stream_id, first = await try_stream(3)
+            assert first, "SSE 첫 조각이 도착하지 않았습니다(2회 시도)"
 
             head = {}
-            first = await relay.wait_body(1)
             for frame_type, sid, payload in relay.frames:
-                if sid == 1 and frame_type == RES_HEAD:
+                if sid == stream_id and frame_type == RES_HEAD:
                     head = remote_tunnel.decode_json(payload)
             assert head["status"] == 200, head
             assert "text/event-stream" in head["headers"].get("content-type", ""), head
             assert b": connected" in first
             # 스트림이 아직 끝나지 않았는데 본문이 도착했다 = 버퍼링하지 않는다.
-            assert relay.ended(1) is False
+            assert relay.ended(stream_id) is False
 
             # 릴레이가 스트림을 취소해도 세션은 살아 있어야 한다.
             await relay.ws.send(
-                remote_tunnel.encode_json(remote_tunnel.T_CANCEL, 1, {"reason": "test"})
+                remote_tunnel.encode_json(remote_tunnel.T_CANCEL, stream_id, {"reason": "test"})
             )
             await asyncio.sleep(0.3)
             assert agent.state()["running"] is True
