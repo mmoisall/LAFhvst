@@ -67,6 +67,7 @@
 ## 점검이력 (7h)
 - 2026-11-08 21:02 #21 — settings/diag 200. **pool**: `checkout 5,281,838 / checkin 5,281,837`(차이 1 = 진행 중 요청), `in_use 1`, `max_in_use 11`, `slow 0`, `open_connections 1(0.5s)` → 누수 없음. 스케줄러 active 8/8, 큐 8(대기 0), gallery-dl 8. `server.err` 4줄(오류 0), `server.out` 500/502/503 0. `gallery-dl_error.log` 1.11MB. 디스크 C 299G·D 539G. 워치독 Ready. 코드 변경 없음.
   - open 7,983→8,287(최근 7h: run 219 / system 93 / network 22 / short_rate 2). `auth` 0건 유지, 신규 `#` 0건. 잔존: age-restricted 33, wixmp 403 11, reset 9.
+  - 21:30 재확인: `checkout 5,643,063 == checkin 5,643,063`, `in_use 0`, `slow 0`, `open_connections []`. 스케줄러 3/8, gallery-dl 3, `server.err` 오류 0, 500/QueuePool **0**. 14:00 재시작 후 누수·재발 없음.
 - 2026-11-08 14:00 #20 — **DB pool 수정 통제 재시작 완료**. 사전: settings 200, 큐 4(active 4), gallery-dl 4, diag 404(구코드).
   1. `pytest tests -q` **177 passed**(실제 워킹트리).
   2. `scheduler off` → 소스 188·211·262·266 stop(261은 이미 종료) → 큐 0, gallery-dl 0.
