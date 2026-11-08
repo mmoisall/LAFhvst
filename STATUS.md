@@ -1,13 +1,13 @@
 # STATUS — LAFhvst 운영 (24h 상주)
 
-갱신: 2026-11-08 21:02 KST (7h 점검 #21) · 담당: main 오케스트레이터
+갱신: 2026-11-09 00:04 KST (7h 점검 #22) · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
-- 현재: pool 정상(pid 5508, settings/diag 200): `checkout 5,281,838 / checkin 5,281,837 / in_use 1 / slow 0`, NullPool. 스케줄러 active 8/8, 큐 8, `server.err` 오류 0, 500 0.
-- 다음: 00:00 점검. pool 누수(체크아웃-체크인 증가) 재확인. 재시작 불필요.
-- 검증: open 7,983→8,287(최근 7h: run 219 / system 93 / network 22), `auth` 0건 유지, 소스 done 143/error 62. 디스크 C 299G(68%)·D 539G.
-- 블로커/리스크: **변경분 여전히 미커밋**(HEAD `218417a`, 19 entries) — 배포는 워킹트리 기준. 담당 에이전트 커밋 필요.
-- 최근커밋: `218417a` 점검#20/재시작 · `96ed8c7` 점검#19 · `c41ca36` 점검#18.
+- 현재: 정상(pid 23288, 재부팅 후 자동 기동). settings/diag 200 — `checkout 1,317,809 / checkin 1,317,808`(차이 1=진행 중), `in_use 1`, `max_in_use 6`, `slow 0`, `NullPool`. 스케줄러 0/8, 큐 0, `server.err` 오류 0·500 0.
+- 다음: 07:00 점검에서 pool 누수·500/QueuePool 재발 0 재확인. 재시작 불필요.
+- 검증: open 8,287→8,424(최근 7h: run 265 / system 102 / network 25), `auth` 0건·신규 `#` 0건, 소스 done 145/error 65. 디스크 C **314G(67%)**·D 539G(72%).
+- 블로커/리스크: **미커밋 20건 유지**(HEAD `becd372`) — 배포는 워킹트리 기준. 커밋 전 체크아웃/리셋 금지.
+- 최근커밋: `becd372` 21:30 pool recheck · `218417a` 점검#20/재시작 · `96ed8c7` 점검#19.
 
 ## 주의: 동시 작업
 - 2026-11-08 14:00 기준 DB pool 수정 코드가 **커밋되지 않은 상태**로 17363에 배포됨: `core/database.py`(NullPool+통계)·`core/gdl_executor.py`·`core/models.py`·`core/utils.py`·`core/post_index.py`·`server.py`(`/api/diagnostics/db`)·`tests/test_database_pool.py` 등, 함께 `trash`·recommend·peer guard 변경도 미커밋. 담당 에이전트가 커밋할 때까지 본 오케스트레이터는 STATUS.md 외 파일을 수정하지 않는다.
@@ -58,13 +58,15 @@
 - [x] `scheduler.running` 이 대기 작업까지 포함해 130으로 표시(실제 프로세스 8) — `_active` 분리(`eb50546`). 2026-11-04 14:00 재시작으로 **17363 에 반영 완료**.
 - [x] Friends/Peer 기능 프로덕션 반영 — 14:00 재시작 후 `/api/friends`·`/api/peer/config` 200, `peer.js?v=66` 확인.
 - [x] Twitter 쿠키 재로그인(프로필 1) — 2026-11-06 16:48 갱신, `cookies.txt` 2,668B, 프로필 `정상`, `gallery-dl --simulate` exit 0. 다음 실제 수집에서 최종 확인.
-- [ ] `gallery-dl_error.log` 537KB / open 로그 8,287건 정리 정책 결정(자동 resolve 금지, 수동 승인). `#` 오탐·재시도 WARN 포함.
+- [ ] `gallery-dl_error.log` 537KB / open 로그 8,424건 정리 정책 결정(자동 resolve 금지, 수동 승인). `#` 오탐·재시도 WARN 포함.
 - [x] 2026-11-06 23:56 **Friend/Peer 원격 guard 수정** — `/api/peer/ping|sources|manifest|file`·`/api/friend/*`는 자체 토큰으로 통과, `/api/peer/config|sync|test|status`·`/api/friends/*`는 loopback 유지. `pytest` 170 passed. LAN에서 peer ping 200/config 401 확인. 17363 pid 25400.
 - [x] 2026-11-06 22:20 **추천 페이지 피드백 배포** — 다중 히어로(개수 조절), 종합 랭킹(반응/상승/소스/희소/복귀), 희소 업로더 표기, 스크롤 스파이, 테마·폴더 묶음. `pytest` 169 passed, 라이브 UI 스모크 오류 0. 17363 재시작(pid 11872).
 - [x] 2026-11-06 17:05 **휴지통(삭제 백업)** — 소스/폴더/프로파일/로그 삭제 전 `data/trash` JSON 백업 + 설정 UI 복원/영구삭제. `pytest tests` 168 passed, 임시 서버 UI 스모크 통과, 17363 재시작·`/api/trash` 200.
 - [x] 2026-11-06 외부 17363 접속 불가 — Windows Firewall의 `python.exe` **Block(Private)** 2건이 포트 Allow보다 우선했다. Block 해제 + `LAFhvst 17363 (TCP)` Allow(Private) 추가. 외부 check-host `200`. `remoteAllowDestructive=true` **유지(2026-11-06 사용자 결정)**. 원격 삭제는 휴지통 백업과 함께 동작.
 
 ## 점검이력 (7h)
+- 2026-11-09 00:04 #22 — 재부팅 후 자동 기동 확인(pid 23288, 22:13 기동). settings/diag 200. **pool**: `checkout 1,317,809 / checkin 1,317,808`(차이 1), `in_use 1`, `max_in_use 6`, `slow 0`, `open_connections 1(5s)`, `NullPool`. 스케줄러 0/8, 큐 0(gallery-dl 0). `server.err` 4줄(오류 0), `server.out` 500/502/503 0. `gallery-dl_error.log` 1.12MB. 디스크 C 314G(67%, 15G 증가)·D 539G. 워치독 Ready. 코드 변경 없음.
+  - open 8,287→8,424(최근 7h: run 265 / system 102 / network 25 / short_rate 4). `auth` 0건, 신규 `#` 0건. 소스 done 145 / error 65 / idle 7.
 - 2026-11-08 21:02 #21 — settings/diag 200. **pool**: `checkout 5,281,838 / checkin 5,281,837`(차이 1 = 진행 중 요청), `in_use 1`, `max_in_use 11`, `slow 0`, `open_connections 1(0.5s)` → 누수 없음. 스케줄러 active 8/8, 큐 8(대기 0), gallery-dl 8. `server.err` 4줄(오류 0), `server.out` 500/502/503 0. `gallery-dl_error.log` 1.11MB. 디스크 C 299G·D 539G. 워치독 Ready. 코드 변경 없음.
   - open 7,983→8,287(최근 7h: run 219 / system 93 / network 22 / short_rate 2). `auth` 0건 유지, 신규 `#` 0건. 잔존: age-restricted 33, wixmp 403 11, reset 9.
   - 21:30 재확인: `checkout 5,643,063 == checkin 5,643,063`, `in_use 0`, `slow 0`, `open_connections []`. 스케줄러 3/8, gallery-dl 3, `server.err` 오류 0, 500/QueuePool **0**. 14:00 재시작 후 누수·재발 없음.
