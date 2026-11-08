@@ -3,11 +3,11 @@
 갱신: 2026-11-09 00:04 KST (7h 점검 #22) · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
-- 현재: 정상(pid 23288, 재부팅 후 자동 기동). settings/diag 200 — `checkout 1,317,809 / checkin 1,317,808`(차이 1=진행 중), `in_use 1`, `max_in_use 6`, `slow 0`, `NullPool`. 스케줄러 0/8, 큐 0, `server.err` 오류 0·500 0.
+- 현재: 정상(pid 23288). settings/diag 200 — **00:30 재확인 `checkout 1,647,895 == checkin 1,647,895`, `in_use 0`, `max_in_use 6`, `slow 0`, `NullPool`**. 스케줄러 1/8, 큐 1, `server.err` 오류 0·500 0.
 - 다음: 07:00 점검에서 pool 누수·500/QueuePool 재발 0 재확인. 재시작 불필요.
 - 검증: open 8,287→8,424(최근 7h: run 265 / system 102 / network 25), `auth` 0건·신규 `#` 0건, 소스 done 145/error 65. 디스크 C **314G(67%)**·D 539G(72%).
-- 블로커/리스크: **미커밋 20건 유지**(HEAD `becd372`) — 배포는 워킹트리 기준. 커밋 전 체크아웃/리셋 금지.
-- 최근커밋: `becd372` 21:30 pool recheck · `218417a` 점검#20/재시작 · `96ed8c7` 점검#19.
+- 블로커/리스크: **미커밋 19건 유지**(HEAD `f4b392b`) — 배포는 워킹트리 기준. 커밋 전 체크아웃/리셋 금지.
+- 최근커밋: `f4b392b` 점검#22 · `becd372` 21:30 pool recheck · `218417a` 점검#20/재시작.
 
 ## 주의: 동시 작업
 - 2026-11-08 14:00 기준 DB pool 수정 코드가 **커밋되지 않은 상태**로 17363에 배포됨: `core/database.py`(NullPool+통계)·`core/gdl_executor.py`·`core/models.py`·`core/utils.py`·`core/post_index.py`·`server.py`(`/api/diagnostics/db`)·`tests/test_database_pool.py` 등, 함께 `trash`·recommend·peer guard 변경도 미커밋. 담당 에이전트가 커밋할 때까지 본 오케스트레이터는 STATUS.md 외 파일을 수정하지 않는다.
@@ -67,6 +67,7 @@
 ## 점검이력 (7h)
 - 2026-11-09 00:04 #22 — 재부팅 후 자동 기동 확인(pid 23288, 22:13 기동). settings/diag 200. **pool**: `checkout 1,317,809 / checkin 1,317,808`(차이 1), `in_use 1`, `max_in_use 6`, `slow 0`, `open_connections 1(5s)`, `NullPool`. 스케줄러 0/8, 큐 0(gallery-dl 0). `server.err` 4줄(오류 0), `server.out` 500/502/503 0. `gallery-dl_error.log` 1.12MB. 디스크 C 314G(67%, 15G 증가)·D 539G. 워치독 Ready. 코드 변경 없음.
   - open 8,287→8,424(최근 7h: run 265 / system 102 / network 25 / short_rate 4). `auth` 0건, 신규 `#` 0건. 소스 done 145 / error 65 / idle 7.
+  - 00:30 재확인: `checkout 1,647,895 == checkin 1,647,895`, `in_use 0`, `slow 0`, `open_connections []`. 스케줄러 1/8, 큐 1, watcher 정상(twitter·pixiv), `server.err` 오류 0, 500/QueuePool **0**. 재부팅 후 누수·재발 없음.
 - 2026-11-08 21:02 #21 — settings/diag 200. **pool**: `checkout 5,281,838 / checkin 5,281,837`(차이 1 = 진행 중 요청), `in_use 1`, `max_in_use 11`, `slow 0`, `open_connections 1(0.5s)` → 누수 없음. 스케줄러 active 8/8, 큐 8(대기 0), gallery-dl 8. `server.err` 4줄(오류 0), `server.out` 500/502/503 0. `gallery-dl_error.log` 1.11MB. 디스크 C 299G·D 539G. 워치독 Ready. 코드 변경 없음.
   - open 7,983→8,287(최근 7h: run 219 / system 93 / network 22 / short_rate 2). `auth` 0건 유지, 신규 `#` 0건. 잔존: age-restricted 33, wixmp 403 11, reset 9.
   - 21:30 재확인: `checkout 5,643,063 == checkin 5,643,063`, `in_use 0`, `slow 0`, `open_connections []`. 스케줄러 3/8, gallery-dl 3, `server.err` 오류 0, 500/QueuePool **0**. 14:00 재시작 후 누수·재발 없음.
