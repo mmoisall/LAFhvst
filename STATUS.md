@@ -1,13 +1,13 @@
 # STATUS — LAFhvst 운영 (24h 상주)
 
-갱신: 2026-11-10 00:00 KST (7h 점검 #26) · 담당: main 오케스트레이터
+갱신: 2026-11-10 00:30 KST (점검 #26 + 00:30 재확인) · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
-- 현재: 정상(pid 23288). settings/diag 200 — **`checkout 18,915,812 == checkin 18,915,812`, `in_use 0`, `max_in_use 14`, `slow 0`, `NullPool`**. 스케줄러 2/8, 큐 2, 500 0.
+- 현재: 정상(pid 23288). settings/diag 200 — **`checkout 18,966,687 == checkin 18,966,687`, `in_use 0`, `max_in_use 14`, `slow 0`, `NullPool`**. 스케줄러 2/8, 큐 2, 500 0.
 - 다음: 07:00 점검. 재시작 불필요. pool 누수·500/QueuePool 재발 0 재확인.
-- 검증: open 9,303→9,492(최근 3h: run 166 / system 65 / network 12), `auth` 0건·신규 `#` 0건, 소스 done 152/error 63. 디스크 C 313G(67%)·D 539G(72%).
-- 블로커/리스크: **미커밋 19건 유지**(HEAD `3cbe4b5`). `server.err` 28줄 중 앱 오류 0(proactor `ConnectionReset` 3건은 클라이언트 종료, 무해).
-- 최근커밋: `3cbe4b5` 점검#25 · `dcee335` 14:30 체크포인트 · `50dd4d1` 점검#24.
+- 검증: open 9,492, `auth` 0건·신규 `#` 0건, 소스 done 152/error 63. 디스크 C 313G(67%)·D 539G(72%).
+- **오류 기준선**: `server.err` 28줄 = 기동 4 + asyncio proactor `ConnectionResetError [WinError 10054]` 3건(전부 `_call_connection_lost`→`_sock.shutdown`, **클라이언트 종료**, 앱 오류 0). 500/QueuePool/Traceback(앱) 0. 이 3건은 재발해도 정상.
+- 블로커/리스크: **미커밋 19건 유지**(HEAD `3cbe4b5`) — 배포는 워킹트리 기준, 커밋 전 체크아웃/리셋 금지. 최근커밋 `3cbe4b5` 점검#25.
 
 ## 주의: 동시 작업
 - 2026-11-08 14:00 기준 DB pool 수정 코드가 **커밋되지 않은 상태**로 17363에 배포됨: `core/database.py`(NullPool+통계)·`core/gdl_executor.py`·`core/models.py`·`core/utils.py`·`core/post_index.py`·`server.py`(`/api/diagnostics/db`)·`tests/test_database_pool.py` 등, 함께 `trash`·recommend·peer guard 변경도 미커밋. 담당 에이전트가 커밋할 때까지 본 오케스트레이터는 STATUS.md 외 파일을 수정하지 않는다.
@@ -67,6 +67,7 @@
 ## 점검이력 (7h)
 - 2026-11-10 00:00 #26 — settings/diag 200. **pool**: `checkout 18,915,812 == checkin 18,915,812`, `in_use 0`, `max_in_use 14`, `slow 0`, `open_connections []`, `NullPool` → 누수 0. 스케줄러 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 28줄 = 기동 4 + proactor `ConnectionReset` trace 3건(클라이언트 종료, 앱 오류 0), `server.out` 500 0. `gallery-dl_error.log` 1.20MB. 디스크 C 313G·D 539G. 코드 변경 없음.
   - open 9,303→9,492(최근 3h: run 166 / system 65 / network 12 / short_rate 1). `auth` 0건, 신규 `#` 0건. 소스 done 152 / error 63 / running 2.
+  - 00:30 재확인: `checkout 18,966,687 == checkin 18,966,687`, `in_use 0`, `slow 0`. 신규 `ConnectionResetError` 1건 추가 판정 — 전부 proactor `_call_connection_lost`(클라이언트가 응답 전 연결 종료)이며 앱 예외/500/QueuePool 아님. 동일 pid 23288 계속 LISTENING. 오류 기준선 갱신 완료.
 - 2026-11-09 21:00 #25 — settings/diag 200. **pool**: 초기 스냅샷 `in_use 1`(진행 요청) → 30·40초 샘플에서 `checkout 16,990,123 == checkin 16,990,123`, `in_use 0`, `slow 0`, `open_connections []` → 누수 아님. 스케줄러 6/8, 큐 6(대기 0), gallery-dl 6. `server.err` 4줄(오류 0), `server.out` 500 0. `gallery-dl_error.log` 1.19MB. 디스크 C 314G·D 539G. 워치독 Ready. 코드 변경 없음.
   - open 8,984→9,303(최근 7h: run 209 / system 113 / network 20 / short_rate 3 / title 1). `auth` 0건, 신규 `#` 0건. 소스 done 144 / error 66 / running 6.
 - 2026-11-09 14:00 #24 — settings/diag 200. **pool**: `checkout 11,776,990 == checkin 11,776,990`, `in_use 0`, `max_in_use 14`, `slow 0`, `open_connections []`, `NullPool` → 누수 0. 스케줄러 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 4줄(오류 0), `server.out` 500 0. `gallery-dl_error.log` 1.16MB. 디스크 C 314G·D 539G. 워치독 Ready. 코드 변경 없음.
