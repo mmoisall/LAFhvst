@@ -67,6 +67,7 @@
 ## 점검이력 (7h)
 - 2026-11-09 14:00 #24 — settings/diag 200. **pool**: `checkout 11,776,990 == checkin 11,776,990`, `in_use 0`, `max_in_use 14`, `slow 0`, `open_connections []`, `NullPool` → 누수 0. 스케줄러 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 4줄(오류 0), `server.out` 500 0. `gallery-dl_error.log` 1.16MB. 디스크 C 314G·D 539G. 워치독 Ready. 코드 변경 없음.
   - open 8,676→8,984(최근 7h: run 200 / system 94 / network 21 / short_rate 3). `auth` 0건, 신규 `#` 0건. 소스 done 148 / error 64 / running 2.
+  - 14:30 체크포인트: `checkout 12,154,599 == checkin 12,154,599`, `in_use 0`, `slow 0`, `open_connections []`. 스케줄러 1/8, 큐 1, gallery-dl 1. `server.err` 오류 0, 500/QueuePool **0**. 15:00–19:00 조용한 구간: LAF만 유지, 신규 작업 없음.
 - 2026-11-09 07:00 #23 — settings/diag 200. **pool**: `checkout 6,542,935 == checkin 6,542,935`, `in_use 0`, `max_in_use 7`, `slow 0`, `open_connections []`, `NullPool` → 7h 동안 누수 0. 스케줄러 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 4줄(오류 0), `server.out` 500 0. `gallery-dl_error.log` 1.14MB. 디스크 C 314G·D 539G. 워치독 Ready. 코드 변경 없음.
   - open 8,424→8,676(최근 7h: run 180 / system 64 / network 19 / short_rate 2). `auth` 0건, 신규 `#` 0건. 소스 done 147 / error 65 / running 2.
   - 07:30 재확인: `checkout 6,919,081 == checkin 6,919,081`, `in_use 0`, `slow 0`, `open_connections []`. 스케줄러 3/8, 큐 3, watcher 정상(twitter·pixiv). `server.err` 오류 0, 500/QueuePool **0**.
