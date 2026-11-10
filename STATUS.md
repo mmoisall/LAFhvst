@@ -67,6 +67,7 @@
 ## 점검이력 (7h)
 - 2026-11-10 14:00 #28 — settings/diag 200. **pool**: `checkout 20,313,564 == checkin 20,313,564`, `in_use 0`, `max_in_use 14`, `slow 0`, `open_connections []` → 누수 0. 스케줄러 1/8, 큐 1(대기 0), gallery-dl 1. `server.err` 28줄 그대로(신규 reset 0), `server.out` 500 0. `gallery-dl_error.log` 1.24MB. 디스크 C 317G·D 538G. 코드 변경 없음, 재시작 불필요.
   - open 9,773→10,112(최근 7h: run 203 / system 135 / network 20 / short_rate 3 / title 1). `auth` 0건, 신규 `#` 0건. 소스 done 153 / error 63 / running 1.
+  - 14:30 체크포인트: 1차 샘플 `in_use 1`(0.1s 진행 요청) → 2차 `checkout 20,365,187 == checkin 20,365,187`, `in_use 0`, `slow 0`, `open_connections []`. 스케줄러 2/8, 큐 2, gallery-dl 2. `server.err` 28줄 그대로(proactor reset만), 앱 500 0. 15:00–19:00 LAF 17363 단독 유지.
 - 2026-11-10 07:00 #27 — settings/diag 200. **pool**: `checkout 19,612,854 == checkin 19,612,854`, `in_use 0`, `max_in_use 14`, `slow 0`, `open_connections []` → 누수 0. 스케줄러 1/8, 큐 1(대기 0), gallery-dl 1. `server.err` 28줄 변화 없음(신규 reset 0, 앱 오류 0), `server.out` 500 0. `gallery-dl_error.log` 1.22MB. 디스크 C 318G·D 538G. 코드 변경 없음.
   - open 9,492→9,773(최근 7h: run 169 / system 103 / network 18 / short_rate 3). `auth` 0건, 신규 `#` 0건. 소스 done 153 / error 63 / running 1.
   - 07:30 재확인: `checkout 19,664,704 == checkin 19,664,704`, `in_use 0`, `slow 0`, `open_connections []`. 스케줄러 1/8, 큐 1, gallery-dl 1. `server.err` 28줄 그대로(신규 reset 0), 앱 500/QueuePool/크래시 0.
