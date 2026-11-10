@@ -1,13 +1,13 @@
 # STATUS — LAFhvst 운영 (24h 상주)
 
-갱신: 2026-11-10 14:00 KST (7h 점검 #28) · 담당: main 오케스트레이터
+갱신: 2026-11-10 21:00 KST (7h 점검 #29) · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
-- 현재: 정상(pid 23288). settings/diag 200 — **`checkout 20,313,564 == checkin 20,313,564`, `in_use 0`, `max_in_use 14`, `slow 0`, `NullPool`**. 스케줄러 1/8, 큐 1, 500 0.
-- 다음: 21:00 점검. 재시작 불필요. pool 누수·500/QueuePool 재발 0 재확인.
-- 검증: open 9,773→10,112(최근 7h: run 203 / system 135 / network 20), `auth` 0건·신규 `#` 0건, 소스 done 153/error 63. 디스크 C 317G(66%)·D 538G(72%).
-- **오류 기준선**: `server.err` 28줄 그대로(22:07 이후 신규 reset 0) = 기동 4 + proactor `ConnectionResetError` 3건(클라이언트 종료). 앱 500/QueuePool/크래시 **0**.
-- 블로커/리스크: **미커밋 19건 유지**(HEAD `b80cc9d`) — 배포는 워킹트리 기준, 커밋 전 체크아웃/리셋 금지.
+- 현재: 정상(pid 23288). settings/diag 200 — **`checkout 21,626,653 == checkin 21,626,653`, `in_use 0`, `max_in_use 14`, `slow 0`, `NullPool`**. 스케줄러 **8/8 + 대기 4**(`queued` 분리 동작), 500 0.
+- 다음: 00:00 점검. 재시작 불필요. pool 누수·500/QueuePool 재발 0 재확인.
+- 검증: open 10,112→10,455(최근 7h: run 214 / system 134 / network 16), `auth` 0건·신규 `#` 0건, 소스 done 147/error 62. 디스크 C 315G(67%)·D 538G(72%).
+- **오류 기준선**: `server.err` 28줄 그대로 = 기동 4 + proactor `ConnectionResetError` 3건(클라이언트 종료). 앱 500/QueuePool/크래시 **0**.
+- 블로커/리스크: **미커밋 19건 유지**(HEAD `4232427`) — 배포는 워킹트리 기준, 커밋 전 체크아웃/리셋 금지.
 
 ## 주의: 동시 작업
 - 2026-11-08 14:00 기준 DB pool 수정 코드가 **커밋되지 않은 상태**로 17363에 배포됨: `core/database.py`(NullPool+통계)·`core/gdl_executor.py`·`core/models.py`·`core/utils.py`·`core/post_index.py`·`server.py`(`/api/diagnostics/db`)·`tests/test_database_pool.py` 등, 함께 `trash`·recommend·peer guard 변경도 미커밋. 담당 에이전트가 커밋할 때까지 본 오케스트레이터는 STATUS.md 외 파일을 수정하지 않는다.
@@ -58,13 +58,15 @@
 - [x] `scheduler.running` 이 대기 작업까지 포함해 130으로 표시(실제 프로세스 8) — `_active` 분리(`eb50546`). 2026-11-04 14:00 재시작으로 **17363 에 반영 완료**.
 - [x] Friends/Peer 기능 프로덕션 반영 — 14:00 재시작 후 `/api/friends`·`/api/peer/config` 200, `peer.js?v=66` 확인.
 - [x] Twitter 쿠키 재로그인(프로필 1) — 2026-11-06 16:48 갱신, `cookies.txt` 2,668B, 프로필 `정상`, `gallery-dl --simulate` exit 0. 다음 실제 수집에서 최종 확인.
-- [ ] `gallery-dl_error.log` 537KB / open 로그 10,112건 정리 정책 결정(자동 resolve 금지, 수동 승인). `#` 오탐·재시도 WARN 포함.
+- [ ] `gallery-dl_error.log` 537KB / open 로그 10,455건 정리 정책 결정(자동 resolve 금지, 수동 승인). `#` 오탐·재시도 WARN 포함.
 - [x] 2026-11-06 23:56 **Friend/Peer 원격 guard 수정** — `/api/peer/ping|sources|manifest|file`·`/api/friend/*`는 자체 토큰으로 통과, `/api/peer/config|sync|test|status`·`/api/friends/*`는 loopback 유지. `pytest` 170 passed. LAN에서 peer ping 200/config 401 확인. 17363 pid 25400.
 - [x] 2026-11-06 22:20 **추천 페이지 피드백 배포** — 다중 히어로(개수 조절), 종합 랭킹(반응/상승/소스/희소/복귀), 희소 업로더 표기, 스크롤 스파이, 테마·폴더 묶음. `pytest` 169 passed, 라이브 UI 스모크 오류 0. 17363 재시작(pid 11872).
 - [x] 2026-11-06 17:05 **휴지통(삭제 백업)** — 소스/폴더/프로파일/로그 삭제 전 `data/trash` JSON 백업 + 설정 UI 복원/영구삭제. `pytest tests` 168 passed, 임시 서버 UI 스모크 통과, 17363 재시작·`/api/trash` 200.
 - [x] 2026-11-06 외부 17363 접속 불가 — Windows Firewall의 `python.exe` **Block(Private)** 2건이 포트 Allow보다 우선했다. Block 해제 + `LAFhvst 17363 (TCP)` Allow(Private) 추가. 외부 check-host `200`. `remoteAllowDestructive=true` **유지(2026-11-06 사용자 결정)**. 원격 삭제는 휴지통 백업과 함께 동작.
 
 ## 점검이력 (7h)
+- 2026-11-10 21:00 #29 — settings/diag 200. **pool**: `checkout 21,626,653 == checkin 21,626,653`, `in_use 0`, `max_in_use 14`, `slow 0`, `open_connections []` → 누수 0. 스케줄러 8/8 + 대기 4(`queued` 상태 정상 노출), gallery-dl 7. `server.err` 28줄 그대로(신규 reset 0), `server.out` 500 0. `gallery-dl_error.log` 1.26MB. 디스크 C 315G·D 538G. 코드 변경 없음.
+  - open 10,112→10,455(최근 7h: run 214 / system 134 / network 16 / short_rate 3). `auth` 0건, 신규 `#` 0건. 소스 done 147 / error 62 / running 8.
 - 2026-11-10 14:00 #28 — settings/diag 200. **pool**: `checkout 20,313,564 == checkin 20,313,564`, `in_use 0`, `max_in_use 14`, `slow 0`, `open_connections []` → 누수 0. 스케줄러 1/8, 큐 1(대기 0), gallery-dl 1. `server.err` 28줄 그대로(신규 reset 0), `server.out` 500 0. `gallery-dl_error.log` 1.24MB. 디스크 C 317G·D 538G. 코드 변경 없음, 재시작 불필요.
   - open 9,773→10,112(최근 7h: run 203 / system 135 / network 20 / short_rate 3 / title 1). `auth` 0건, 신규 `#` 0건. 소스 done 153 / error 63 / running 1.
   - 14:30 체크포인트: 1차 샘플 `in_use 1`(0.1s 진행 요청) → 2차 `checkout 20,365,187 == checkin 20,365,187`, `in_use 0`, `slow 0`, `open_connections []`. 스케줄러 2/8, 큐 2, gallery-dl 2. `server.err` 28줄 그대로(proactor reset만), 앱 500 0. 15:00–19:00 LAF 17363 단독 유지.
