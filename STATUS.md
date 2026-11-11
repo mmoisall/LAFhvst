@@ -1,13 +1,13 @@
 # STATUS — LAFhvst 운영 (24h 상주)
 
-갱신: 2026-11-11 14:01 KST (7h 점검 #32) · 담당: main 오케스트레이터
+갱신: 2026-11-11 21:00 KST (7h 점검 #33) · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
-- 현재: 정상(pid 23288). settings/diag 200 — **`checkout 23,324,565 == checkin 23,324,565`, `in_use 0`, `max_in_use 14`, `slow 0`, `NullPool`**. 스케줄러 1/8, 큐 1, 500 0.
-- 다음: 21:00 점검. 재시작 불필요. **C: 여유 251G(74%) — 7h 사이 64G 감소, LAF 원인 아님(아래 경고)**.
-- 검증: open 10,924→11,212(최근 7h: run 206 / system 73 / network 20), `auth` 0건·신규 `#` 0건, 소스 done 152/error 64. D: 538G(72%) 불변.
-- **경고(외부)**: C: 사용 616G→680G. LAF 저장소 합계 1.5G(`data` 792M·`dist` 282M·`build` 113M), Temp 2.4G, 다운로드 루트는 `D:/LAF`(불변) → LAF 밖 프로세스(Windows Update/타 앱)가 원인. 서버 오류 아님.
-- 블로커/리스크: **미커밋 19건 유지**(HEAD `2fab920`) — 배포는 워킹트리 기준, 커밋 전 체크아웃/리셋 금지.
+- 현재: 정상(pid 23288). settings/diag 200 — **`checkout 24,020,339 == checkin 24,020,339`, `in_use 0`, `max_in_use 14`, `slow 0`, `NullPool`**. 스케줄러 **8/8 + 대기 2**, 500 0.
+- 다음: 00:00 점검. 재시작 불필요. pool 누수·500/QueuePool 재발 0 재확인.
+- 검증: open 11,212→11,520(최근 7h: run 215 / system 88 / network 20), `auth` 0건·신규 `#` 0건, 소스 done 146/error 63. D: 538G(72%).
+- **디스크**: C: 677G 사용/254G 여유(73%) — 14:01 대비 증가폭 3G로 안정화(직전 64G 스파이크는 외부 요인). LAF 저장소 1.5G 유지.
+- 블로커/리스크: **미커밋 19건 유지**(HEAD `5dca15a`) — 배포는 워킹트리 기준, 커밋 전 체크아웃/리셋 금지.
 
 ## 주의: 동시 작업
 - 2026-11-08 14:00 기준 DB pool 수정 코드가 **커밋되지 않은 상태**로 17363에 배포됨: `core/database.py`(NullPool+통계)·`core/gdl_executor.py`·`core/models.py`·`core/utils.py`·`core/post_index.py`·`server.py`(`/api/diagnostics/db`)·`tests/test_database_pool.py` 등, 함께 `trash`·recommend·peer guard 변경도 미커밋. 담당 에이전트가 커밋할 때까지 본 오케스트레이터는 STATUS.md 외 파일을 수정하지 않는다.
@@ -58,13 +58,15 @@
 - [x] `scheduler.running` 이 대기 작업까지 포함해 130으로 표시(실제 프로세스 8) — `_active` 분리(`eb50546`). 2026-11-04 14:00 재시작으로 **17363 에 반영 완료**.
 - [x] Friends/Peer 기능 프로덕션 반영 — 14:00 재시작 후 `/api/friends`·`/api/peer/config` 200, `peer.js?v=66` 확인.
 - [x] Twitter 쿠키 재로그인(프로필 1) — 2026-11-06 16:48 갱신, `cookies.txt` 2,668B, 프로필 `정상`, `gallery-dl --simulate` exit 0. 다음 실제 수집에서 최종 확인.
-- [ ] `gallery-dl_error.log` 537KB / open 로그 11,212건 정리 정책 결정(자동 resolve 금지, 수동 승인). `#` 오탐·재시도 WARN 포함.
+- [ ] `gallery-dl_error.log` 537KB / open 로그 11,520건 정리 정책 결정(자동 resolve 금지, 수동 승인). `#` 오탐·재시도 WARN 포함.
 - [x] 2026-11-06 23:56 **Friend/Peer 원격 guard 수정** — `/api/peer/ping|sources|manifest|file`·`/api/friend/*`는 자체 토큰으로 통과, `/api/peer/config|sync|test|status`·`/api/friends/*`는 loopback 유지. `pytest` 170 passed. LAN에서 peer ping 200/config 401 확인. 17363 pid 25400.
 - [x] 2026-11-06 22:20 **추천 페이지 피드백 배포** — 다중 히어로(개수 조절), 종합 랭킹(반응/상승/소스/희소/복귀), 희소 업로더 표기, 스크롤 스파이, 테마·폴더 묶음. `pytest` 169 passed, 라이브 UI 스모크 오류 0. 17363 재시작(pid 11872).
 - [x] 2026-11-06 17:05 **휴지통(삭제 백업)** — 소스/폴더/프로파일/로그 삭제 전 `data/trash` JSON 백업 + 설정 UI 복원/영구삭제. `pytest tests` 168 passed, 임시 서버 UI 스모크 통과, 17363 재시작·`/api/trash` 200.
 - [x] 2026-11-06 외부 17363 접속 불가 — Windows Firewall의 `python.exe` **Block(Private)** 2건이 포트 Allow보다 우선했다. Block 해제 + `LAFhvst 17363 (TCP)` Allow(Private) 추가. 외부 check-host `200`. `remoteAllowDestructive=true` **유지(2026-11-06 사용자 결정)**. 원격 삭제는 휴지통 백업과 함께 동작.
 
 ## 점검이력 (7h)
+- 2026-11-11 21:00 #33 — settings/diag 200. **pool**: `checkout 24,020,339 == checkin 24,020,339`, `in_use 0`, `slow 0`, `open_connections []` → 누수 0. 스케줄러 8/8 + 대기 2(`queued` 정상), gallery-dl 8. `server.err` 28줄 그대로(신규 reset 0, 앱 500/QueuePool/크래시 0), `server.out` 500 0. `gallery-dl_error.log` 1.34MB. 디스크 C 677G/254G(73%) — 증가폭 3G로 안정. 코드 변경 없음.
+  - open 11,212→11,520(최근 7h: run 215 / system 88 / network 20 / short_rate 3 / title 1). `auth` 0건, 신규 `#` 0건. 소스 done 146 / error 63 / running 8.
 - 2026-11-11 14:01 #32 — settings/diag 200. **pool**: `checkout 23,324,565 == checkin 23,324,565`, `in_use 0`, `slow 0`, `open_connections []` → 누수 0. 스케줄러 1/8, 큐 1, gallery-dl 1. `server.err` 28줄 그대로(신규 reset 0, 앱 500/QueuePool/크래시 0), `server.out` 500 0. `gallery-dl_error.log` 1.32MB. 코드 변경 없음.
   - open 10,924→11,212(최근 7h: run 206 / system 73 / network 20 / short_rate 2). `auth` 0건, 신규 `#` 0건. 소스 done 152 / error 64 / running 1.
   - **디스크 경고**: C: 680G 사용/251G 여유(74%), 7h 전 616G/315G 대비 64G 증가. LAF 저장소 1.5G·Temp 2.4G·다운로드 루트 `D:/LAF`(불변) → LAF 외부 요인. 데이터 손상/오류 징후 없음.
