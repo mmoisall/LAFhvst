@@ -1,13 +1,13 @@
 # STATUS — LAFhvst 운영 (24h 상주)
 
-갱신: 2026-11-13 00:30 KST (00:30 점검) · 담당: main 오케스트레이터
+갱신: 2026-11-13 07:00 KST (7h 점검 #39) · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
-- 현재: 정상(pid 29828). settings/diag 200 — `checkout 5,969,838 / checkin 5,969,837`(차이 1=진행 수집), `in_use 1`(0.8s), `slow 0`, `NullPool`. 스케줄러 1/8, 큐 1.
-- 다음: 07:00 점검. 재시작 불필요.
-- 검증: open 12,762. 최근 1h: run 28 / system 9 / network 1, 신규 `#` 0건. 30초 이상 장기 점유 세션 없음(`slow 0`, 임계 30s).
-- **오류 기준선**: `server.err` 4줄(기동만), 신규 500/QueuePool/크래시 **0**. `server.out` 500 0.
-- 블로커/리스크: **미커밋 36건**(HEAD `352698b`) — 배포는 워킹트리 기준, 커밋 전 체크아웃/리셋 금지.
+- 현재: 정상(pid 29828). settings/diag 200 — **`checkout 13,289,035 == checkin 13,289,035`, `in_use 0`, `slow 0`, `NullPool`**. 스케줄러 2/8, 큐 2, 500 0.
+- 다음: 14:00 점검. 재시작 불필요. pool 누수·500/QueuePool 재발 0 재확인.
+- 검증: open 12,762→13,035(최근 7h: run 211 / system 87 / network 18), `auth` 신규 0건·신규 `#` 0건, 소스 done 153/error 63. 디스크 C 679G/252G(73%)·D 538G(72%).
+- **오류 기준선**: `server.err` 4줄(기동만, reset 0) — 앱 500/QueuePool/크래시 **0**. `server.out` 500 0.
+- 블로커/리스크: **미커밋 36건**(HEAD `a6a87b9`) — 배포는 워킹트리 기준, 커밋 전 체크아웃/리셋 금지.
 
 ## 주의: 동시 작업
 - 2026-11-08 14:00 기준 DB pool 수정 코드가 **커밋되지 않은 상태**로 17363에 배포됨: `core/database.py`(NullPool+통계)·`core/gdl_executor.py`·`core/models.py`·`core/utils.py`·`core/post_index.py`·`server.py`(`/api/diagnostics/db`)·`tests/test_database_pool.py` 등, 함께 `trash`·recommend·peer guard 변경도 미커밋. 담당 에이전트가 커밋할 때까지 본 오케스트레이터는 STATUS.md 외 파일을 수정하지 않는다.
@@ -65,6 +65,8 @@
 - [x] 2026-11-06 외부 17363 접속 불가 — Windows Firewall의 `python.exe` **Block(Private)** 2건이 포트 Allow보다 우선했다. Block 해제 + `LAFhvst 17363 (TCP)` Allow(Private) 추가. 외부 check-host `200`. `remoteAllowDestructive=true` **유지(2026-11-06 사용자 결정)**. 원격 삭제는 휴지통 백업과 함께 동작.
 
 ## 점검이력 (7h)
+- 2026-11-13 07:00 #39 — settings/diag 200. **pool**: `checkout 13,289,035 == checkin 13,289,035`, `in_use 0`, `slow 0`, `open_connections []` → 누수 0. 스케줄러 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 4줄(기동만, reset 0), `server.out` 500 0. `gallery-dl_error.log` 1.45MB. 디스크 C 679G·D 538G. 코드 변경 없음.
+  - open 12,762→13,035(최근 7h: run 211 / system 87 / network 18 / short_rate 3). `auth` 신규 0건, 신규 `#` 0건. 소스 done 153 / error 63 / running 1.
 - 2026-11-13 00:30 재확인 — settings/diag 200, pid 29828 유지. pool `checkout 5,969,838 / checkin 5,969,837`(차이 1 = 진행 수집), `in_use 1`(0.8s), `slow 0`, `max_in_use 11`. 스케줄러 1/8, 큐 1, gallery-dl 1. `server.err` 4줄 유지(신규 500/QueuePool/크래시 0). 최근 1h run 28 / system 9 / network 1. 조치 없음.
 - 2026-11-13 00:01 #38 — settings/diag 200. **pool**: 첫 샘플 `in_use 1`(0.0s) → 5초 후 `checkout 5,368,483 == checkin 5,368,483`, `in_use 0`, `slow 0`, `open_connections []` → 누수 아님. 스케줄러 1/8, 큐 1, gallery-dl 1. `server.err` 4줄(기동만, reset 0), `server.out` 500 0. `gallery-dl_error.log` 1.43MB. 디스크 C 677G·D 538G. 코드 변경 없음.
   - open 12,596→12,734(최근 3h: run 127 / system 46 / network 10 / short_rate 2 / auth 1). auth 1 = `[twitter] AuthorizationError: bokchoe's Tweets are protected`(source 236, 보호 계정 — 외부 조건). 신규 `#` 0건. 소스 done 147 / error 64 / idle 5 / running 1.
