@@ -645,6 +645,23 @@ _REMOTE_PUBLIC_PATHS = {
     "/api/e2e",
 }
 _REMOTE_PUBLIC_PREFIXES = ("/css/", "/js/", "/assets/", "/vendor/", "/icons/")
+
+# Peer/Friend 프로토콜 엔드포인트는 자체 토큰(피어 토큰/친구 토큰/요청 시크릿)으로
+# 인증한다. 기기 Bearer 토큰(remote_guard)을 요구하면 두 LAFhvst 인스턴스가
+# 서로 직접 통신할 수 없으므로, 이 경로만 guard를 통과시킨다.
+# 주의: /api/peer/config·sync·test·status와 /api/friends/* 관리 API는 제외한다.
+_REMOTE_TOKEN_AUTH_PATHS = {
+    ("GET", "/api/peer/ping"),
+    ("GET", "/api/peer/sources"),
+    ("GET", "/api/peer/manifest"),
+    ("GET", "/api/peer/file"),
+    ("POST", "/api/peer/file"),
+    ("POST", "/api/friend/request"),
+    ("POST", "/api/friend/accept"),
+    ("POST", "/api/friend/remove"),
+    ("GET", "/api/friend/status"),
+    ("POST", "/api/friend/collect"),
+}
 # 앱 셸(정적 자산) — 캐시 재검증 대상
 _SHELL_CACHE_PREFIXES = ("/js/", "/css/", "/vendor/", "/icons/", "/assets/")
 
@@ -732,7 +749,11 @@ async def static_cache_control(request: Request, call_next):
 @app.middleware("http")
 async def remote_guard(request: Request, call_next):
     request.state.remote_device = None
-    if not _remote_request_is_remote(request) or _remote_path_is_public(request.url.path):
+    if (
+        not _remote_request_is_remote(request)
+        or _remote_path_is_public(request.url.path)
+        or (request.method, request.url.path) in _REMOTE_TOKEN_AUTH_PATHS
+    ):
         return await call_next(request)
     if not SETTINGS.get("remoteEnabled"):
         return JSONResponse({"detail": "원격 접속이 꺼져 있습니다."}, status_code=403)

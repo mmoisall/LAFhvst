@@ -164,6 +164,17 @@ def test_friend_token_is_recognized(local_client, friend_row):
     assert body["role"] == "friend"
 
 
+def test_peer_api_token_works_from_non_loopback(local_client, remote_client):
+    """Friend/Peer 프로토콜은 기기 페어링 없이 피어 토큰으로 원격 호출돼야 한다."""
+    server.SETTINGS["peerToken"] = OWNER_TOKEN
+    body = remote_client.get("/api/peer/ping", headers=headers(OWNER_TOKEN))
+    assert body.status_code == 200, body.text
+    assert body.json()["role"] == "owner"
+    assert remote_client.get("/api/peer/ping").status_code in (401, 403)
+    # 관리 API는 여전히 loopback 전용
+    assert remote_client.get("/api/peer/config").status_code == 403
+
+
 def test_peer_config_is_local_only(local_client, remote_client):
     assert remote_client.get("/api/peer/config").status_code == 403
     body = local_client.get("/api/peer/config").json()
