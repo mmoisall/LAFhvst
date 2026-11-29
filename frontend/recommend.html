@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>아카이브 큐레이션 &amp; 추천 · LAFhvst</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="css/style.css?v=47">
-  <link rel="stylesheet" href="css/recommend.css?v=47">
+  <link rel="stylesheet" href="css/style.css?v=49">
+  <link rel="stylesheet" href="css/recommend.css?v=49">
 </head>
 <body class="rec-body">
   <!-- Editorial Masthead & Sticky Filter Bar (B Visual + A/C Controls) -->
@@ -27,7 +27,7 @@
 
       <div class="masthead-title-row">
         <div class="rec-title">
-          <h1>오늘의 아카이브 큐레이션</h1>
+          <h1 id="recPageTitle">오늘의 아카이브 큐레이션</h1>
           <p class="rec-status-line tabular-nums" id="recStatus">색인 데이터를 불러오는 중…</p>
         </div>
         <div class="masthead-kpi-mini tabular-nums" id="recKpiMini" aria-label="색인 요약 지표">
@@ -48,6 +48,12 @@
             <strong id="kpiSourcesCount">-</strong>
           </div>
         </div>
+      </div>
+
+      <div class="rec-section-spy" id="recSectionSpy" role="status" aria-live="polite">
+        <span class="spy-kicker">NOW VIEWING</span>
+        <strong id="recSpyTitle">오늘의 아카이브 큐레이션</strong>
+        <span class="spy-meta" id="recSpyMeta">아카이브 큐레이션 · 추천</span>
       </div>
 
       <!-- Filter Strip: Period Pills + Site Pills + Search + Sensitive -->
@@ -106,7 +112,12 @@
           <span class="ed-kicker">01 · EDITORIAL SPOTLIGHT &amp; FRESH DROPS</span>
           <h2 id="heroHeading">오늘의 발견 &amp; 내 소스 새 글</h2>
         </div>
-        <span class="muted" id="freshMeta">소스별 최신 수집 브리핑</span>
+        <div class="hero-head-tools">
+          <span class="muted" id="freshMeta">소스별 최신 수집 브리핑</span>
+          <label class="hero-count-control" title="1위 외에 순위별로 노출할 히어로 수">
+            히어로 <input type="number" id="heroCount" min="1" max="12" value="5" inputmode="numeric">명
+          </label>
+        </div>
       </div>
 
       <div class="hero-bento-grid">
@@ -125,6 +136,7 @@
           <div class="fresh-list" id="freshGrid"></div>
         </aside>
       </div>
+      <div class="hero-rank-strip" id="heroRankStrip" aria-label="히어로 순위"></div>
     </section>
 
     <!-- C Utility: Metadata Coverage Banner & Backfill/Collection Guide -->
@@ -167,7 +179,7 @@
               <button type="button" class="filter-pill" data-preset="twitter">Twitter 고반응</button>
               <button type="button" class="filter-pill" data-preset="pixiv">Pixiv 작품</button>
               <button type="button" class="filter-pill" data-preset="bluesky">Bluesky 피드</button>
-              <a href="#secRare" class="filter-pill" style="text-decoration:none;">💎 숨은 보석 작가로 이동</a>
+              <a href="#secRare" class="filter-pill" style="text-decoration:none;">희소 업로더로 이동</a>
               <a href="#secRecent" class="filter-pill" style="text-decoration:none;">🕒 최신 타임라인으로 이동</a>
             </div>
           </div>
@@ -191,19 +203,31 @@
     <section class="rec-section" id="secRare" aria-labelledby="rareHeading">
       <div class="rec-sec-head editorial-head">
         <div>
-          <span class="ed-kicker rare-kicker">03 · RARE CREATOR ATELIER</span>
-          <h2 id="rareHeading">숨은 보석 · 오랜만에 돌아온 업로더</h2>
+          <span class="ed-kicker rare-kicker">03 · RARE UPLOADERS</span>
+          <h2 id="rareHeading">희소 업로더 · 오랜만에 돌아온 창작자</h2>
         </div>
         <span class="muted tabular-nums" id="rareMeta"></span>
       </div>
       <div class="rec-grid rec-uploader-grid" id="rareGrid"></div>
     </section>
 
-    <!-- 04. Recent Archive Timeline -->
+    <!-- 04. Theme & Folder Collections -->
+    <section class="rec-section" id="secCollections" aria-labelledby="collectionsHeading">
+      <div class="rec-sec-head editorial-head">
+        <div>
+          <span class="ed-kicker">04 · THEME &amp; FOLDER COLLECTIONS</span>
+          <h2 id="collectionsHeading">테마 · 폴더별 묶음</h2>
+        </div>
+        <span class="muted" id="collectionsMeta"></span>
+      </div>
+      <div id="collectionGroups"></div>
+    </section>
+
+    <!-- 05. Recent Archive Timeline -->
     <section class="rec-section" id="secRecent" aria-labelledby="recentHeading">
       <div class="rec-sec-head editorial-head">
         <div>
-          <span class="ed-kicker">04 · ARCHIVE TIMELINE</span>
+          <span class="ed-kicker">05 · ARCHIVE TIMELINE</span>
           <h2 id="recentHeading">최신 아카이브 타임라인</h2>
         </div>
         <span class="muted tabular-nums" id="recentMeta"></span>
@@ -235,6 +259,6 @@
     </div>
   </nav>
 
-  <script src="js/recommend.js?v=47"></script>
+  <script src="js/recommend.js?v=49"></script>
 </body>
 </html>

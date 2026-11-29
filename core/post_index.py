@@ -35,6 +35,16 @@ DEFAULT_WEIGHTS = {
     "view": 0.001,
 }
 
+# 인기 랭킹 종합 점수. 반응수(사이트 내 백분위) 외에
+# 상승 속도, 소스 내 순위, 희소성, 장기 공백 후 복귀를 함께 본다.
+RANK_WEIGHTS = {
+    "reaction": 0.45,
+    "rising": 0.20,
+    "source_rank": 0.15,
+    "rarity": 0.10,
+    "return_bonus": 0.10,
+}
+
 _ID_KEYS = ("tweet_id", "id", "post_id", "illust_id", "media_id", "key", "shortcode")
 _TITLE_KEYS = ("content", "description", "title", "caption", "comment", "text")
 _TAG_KEYS = ("tags", "tag_list", "tag", "tag_string")
@@ -645,7 +655,7 @@ def _source_meta_map(session):
     return result
 
 
-def _row_to_dict(row, score=None, engagement=None, folder_name=None):
+def _row_to_dict(row, score=None, engagement=None, folder_name=None, rank_score=None, ranking=None):
     clean_key = _clean_uploader_name(row.uploader_key, row.uploader_name)
     clean_name = _clean_uploader_name(row.uploader_name, clean_key)
     clean_url = _clean_post_url(
@@ -676,6 +686,8 @@ def _row_to_dict(row, score=None, engagement=None, folder_name=None):
         "sensitive": bool(row.sensitive),
         "origin": row.origin,
         "score": round(score, 4) if score is not None else None,
+        "rank_score": round(rank_score, 4) if rank_score is not None else None,
+        "ranking": ranking or {},
         "thumbnail": "/api/posts/%d/thumbnail" % row.id,
     }
 
@@ -737,6 +749,91 @@ def section_fresh_drops(
     ]
 
 
+def _percentile_groups(rows, key_fn, value_fn):
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(key_fn(row), []).append(row)
+    result = {}
+    for items in grouped.values():
+        values = sorted({value_fn(item) for item in items})
+        rank = {value: index for index, value in enumerate(values)}
+        span = len(values) - 1
+        for item in items:
+            value = value_fn(item)
+            result[item.id] = (rank[value] / span) if span else 1.0
+    return result
+
+
+def _popular_breakdown(session, rows, weights, site=None, include_sensitive=False, query=None):
+    """인기 게시물의 종합 랭킹 구성요소.
+
+    - reaction: 사이트 내 반응(engagement) 백분위
+    - rising: 게시 후 경과 시간 대비 반응 속도(engagement/hour) 백분위
+    - source_rank: 같은 소스 안에서의 반응 백분위
+    - rarity: 같은 업로더가 기간 내 올린 게시물 수가 적을수록 높음
+    - return_bonus: 같은 업로더의 직전 게시물과 30일 이상 공백이면 1.0
+    """
+    if not rows:
+        return {}
+    reaction = _normalized_scores(rows, weights)
+    now = datetime.now()
+
+    def _age_hours(row):
+        if not row.posted_at:
+            return 24.0
+        return max(1.0, (now - row.posted_at).total_seconds() / 3600.0)
+
+    rising = _percentile_groups(
+        rows,
+        lambda row: row.site or "",
+        lambda row: _row_engagement(row, weights) / _age_hours(row),
+    )
+    source_rank = _percentile_groups(
+        rows,
+        lambda row: row.source_id if row.source_id is not None else ((row.site or ""), row.uploader_key or ""),
+        lambda row: _row_engagement(row, weights),
+    )
+
+    uploader_counts = {}
+    for row in rows:
+        key = (row.site or "", row.uploader_key or row.uploader_name or "")
+        uploader_counts[key] = uploader_counts.get(key, 0) + 1
+    max_count = max(uploader_counts.values(), default=1)
+
+    all_rows = _window_rows(session, 0, site, include_sensitive, query)
+    dates = {}
+    for row in all_rows:
+        key = (row.site or "", row.uploader_key or row.uploader_name or "")
+        if row.posted_at:
+            dates.setdefault(key, []).append((row.posted_at, row.id))
+    for values in dates.values():
+        values.sort()
+    previous = {}
+    for key, values in dates.items():
+        for index, (posted, row_id) in enumerate(values):
+            previous[row_id] = values[index - 1][0] if index else None
+
+    result = {}
+    for row in rows:
+        key = (row.site or "", row.uploader_key or row.uploader_name or "")
+        count = uploader_counts.get(key, 1)
+        rarity = 1.0 - ((count - 1) / max(1, max_count - 1))
+        prev = previous.get(row.id)
+        gap_days = ((row.posted_at - prev).total_seconds() / 86400.0) if (prev and row.posted_at) else 0.0
+        return_bonus = min(1.0, max(0.0, gap_days / 30.0))
+        parts = {
+            "reaction": round(reaction.get(row.id, 0.0), 4),
+            "rising": round(rising.get(row.id, 0.0), 4),
+            "source_rank": round(source_rank.get(row.id, 0.0), 4),
+            "rarity": round(rarity, 4),
+            "return_bonus": round(return_bonus, 4),
+        }
+        total = sum(parts[key_name] * weight for key_name, weight in RANK_WEIGHTS.items())
+        parts["total"] = round(total, 4)
+        result[row.id] = parts
+    return result
+
+
 def section_popular(
     session, days=30, limit=24, min_engagement=0, site=None,
     include_sensitive=False, query=None, weights=None,
@@ -746,8 +843,16 @@ def section_popular(
     rows = [row for row in _window_rows(session, days, site, include_sensitive, query) if row.has_engagement]
     rows = [row for row in rows if _row_engagement(row, weights) >= float(min_engagement or 0)]
     scores = _normalized_scores(rows, weights)
+    breakdown = _popular_breakdown(
+        session, rows, weights, site=site, include_sensitive=include_sensitive, query=query
+    )
     rows.sort(
-        key=lambda row: (scores.get(row.id, 0.0), _row_engagement(row, weights)), reverse=True
+        key=lambda row: (
+            (breakdown.get(row.id) or {}).get("total", 0.0),
+            scores.get(row.id, 0.0),
+            _row_engagement(row, weights),
+        ),
+        reverse=True,
     )
     return [
         _row_to_dict(
@@ -755,6 +860,8 @@ def section_popular(
             scores.get(row.id, 0.0),
             _row_engagement(row, weights),
             folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
+            rank_score=(breakdown.get(row.id) or {}).get("total"),
+            ranking=breakdown.get(row.id),
         )
         for row in rows[:limit]
     ]
@@ -834,6 +941,59 @@ def section_rare_uploaders(
     rare_only = [item for item in uploaders if item["is_rare"]]
     target = rare_only if rare_only else uploaders
     return target[:limit]
+
+
+def section_collections(
+    session, days=30, group_limit=8, posts_per_group=10, site=None,
+    include_sensitive=False, query=None, weights=None,
+):
+    """폴더·태그(테마)별 묶음. 각 묶음은 최신/반응 순 게시물을 가진다."""
+    weights = weights or DEFAULT_WEIGHTS
+    meta_map = _source_meta_map(session)
+    rows = _window_rows(session, days, site, include_sensitive, query)
+    folders = {}
+    themes = {}
+    for row in rows:
+        post = _row_to_dict(
+            row,
+            engagement=_row_engagement(row, weights),
+            folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
+        )
+        folder_name = post.get("folder_name") or ""
+        if folder_name:
+            folders.setdefault(folder_name, []).append(post)
+        for tag in post.get("tags") or []:
+            clean = _as_text(tag).lstrip("#")
+            if clean:
+                themes.setdefault(clean, []).append(post)
+
+    def _pack(kind, mapping, minimum):
+        groups = []
+        for title, posts in mapping.items():
+            unique = {}
+            for post in posts:
+                unique[post["id"]] = post
+            values = list(unique.values())
+            values.sort(
+                key=lambda post: (post.get("engagement") or 0.0, post.get("posted_at") or ""),
+                reverse=True,
+            )
+            if len(values) < minimum:
+                continue
+            groups.append({
+                "kind": kind,
+                "title": title,
+                "count": len(values),
+                "posts": values[:posts_per_group],
+            })
+        groups.sort(key=lambda group: (group["count"], group["title"]), reverse=True)
+        return groups[:group_limit]
+
+    folder_groups = _pack("folder", folders, 1)
+    theme_groups = _pack("theme", themes, 2)
+    if not theme_groups:
+        theme_groups = _pack("theme", themes, 1)
+    return {"folders": folder_groups, "themes": theme_groups}
 
 
 def stats(session, days=30):

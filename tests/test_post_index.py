@@ -274,7 +274,7 @@ def test_recommendations_api_contract_and_fresh_drops(local_client):
         res = local_client.get("/api/recommendations?days=30")
         assert res.status_code == 200
         data = res.json()
-        for key in ("days", "recent", "popular", "rare_uploaders", "fresh_drops", "sites", "stats", "generated_at"):
+        for key in ("days", "recent", "popular", "rare_uploaders", "fresh_drops", "collections", "sites", "stats", "generated_at"):
             assert key in data
 
         assert len(data["popular"]) == 1
@@ -290,6 +290,75 @@ def test_recommendations_api_contract_and_fresh_drops(local_client):
         _clear_post_index(session)
         if src is not None and src.id:
             obj = session.get(models.Source, src.id)
+            if obj:
+                session.delete(obj)
+        if folder is not None and folder.id:
+            obj = session.get(models.Folder, folder.id)
+            if obj:
+                session.delete(obj)
+        session.commit()
+        session.close()
+
+
+def test_popular_rank_components_and_collections():
+    """인기 랭킹 구성요소와 폴더/테마 묶음이 API 계약에 포함된다."""
+    session = database.SessionLocal()
+    folder = None
+    source = None
+    try:
+        _clear_post_index(session)
+        folder = models.Folder(name="컬렉션 폴더")
+        session.add(folder)
+        session.flush()
+        source = models.Source(
+            folder_id=folder.id,
+            name="collector",
+            site="twitter",
+            key="collector",
+            url="https://x.com/collector",
+        )
+        session.add(source)
+        session.flush()
+        now = datetime.now()
+        for index, days_ago in enumerate((1, 20, 2)):
+            session.add(
+                models.PostIndex(
+                    source_id=source.id,
+                    site="twitter",
+                    uploader_key="collector",
+                    uploader_name="Collector",
+                    post_id="rank-%d" % index,
+                    posted_at=now - timedelta(days=days_ago),
+                    title="collection %d" % index,
+                    tags=json.dumps(["공통", "테마%d" % index], ensure_ascii=False),
+                    likes=100 + index * 50,
+                    retweets=10,
+                    bookmarks=5,
+                    views=1000,
+                    has_engagement=True,
+                )
+            )
+        session.commit()
+
+        popular = post_index.section_popular(session, days=30, limit=10)
+        assert popular
+        assert "rank_score" in popular[0]
+        assert 0.0 <= popular[0]["rank_score"] <= 1.0
+        assert set(("reaction", "rising", "source_rank", "rarity", "return_bonus", "total")).issubset(
+            popular[0]["ranking"]
+        )
+
+        collections = post_index.section_collections(session, days=30)
+        assert collections["folders"]
+        assert collections["folders"][0]["title"] == "컬렉션 폴더"
+        assert len(collections["folders"][0]["posts"]) == 3
+        assert collections["themes"]
+        assert any(group["title"] == "공통" for group in collections["themes"])
+    finally:
+        session.rollback()
+        _clear_post_index(session)
+        if source is not None and source.id:
+            obj = session.get(models.Source, source.id)
             if obj:
                 session.delete(obj)
         if folder is not None and folder.id:
