@@ -32,14 +32,24 @@ DEFAULT_TIMEOUT = 30.0
 READ_CHUNK = 1024 * 1024
 META_PREFIX = utils.METADATA_DIRNAME + "/"
 MAX_ERROR_TEXT = 300
+# 메타데이터 JSON 은 작으므로 내용 해시(sha1)까지 비교한다. 큰 파일은 해시 비용
+# 때문에 크기만 비교한다(비교 단계가 소스 전체를 다시 읽으면 너무 느려진다).
+META_HASH_LIMIT = 1024 * 1024
+# 미리보기(공백 비교) 결과에 싣는 파일 샘플 개수 상한.
+SAMPLE_LIMIT = 20
 
 
 class PeerError(RuntimeError):
-    """피어 통신 실패(연결/인증/HTTP 오류)."""
+    """피어 통신 실패(연결/인증/HTTP 오류).
 
-    def __init__(self, message: str, status: int | None = None):
+    ``transient`` 가 False 인 오류(무결성·크기 불일치 등)는 재시도하지 않고
+    즉시 실패로 처리한다 — 같은 바이트를 다시 받아도 결과가 같기 때문이다.
+    """
+
+    def __init__(self, message: str, status: int | None = None, transient: bool = True):
         super().__init__(message)
         self.status = status
+        self.transient = bool(transient)
 
 
 # ------------------------------------------------------------------ 파일 유틸
@@ -52,6 +62,14 @@ def sha1_file(path: str, chunk: int = READ_CHUNK) -> str:
                 break
             digest.update(block)
     return digest.hexdigest()
+
+
+def _sha1_path(path: str) -> str:
+    """파일 sha1(읽을 수 없으면 빈 문자열). 매니페스트 생성은 실패해도 계속한다."""
+    try:
+        return sha1_file(path)
+    except OSError:
+        return ""
 
 
 def normalize_rel(rel) -> str | None:
@@ -113,11 +131,19 @@ def iter_entries(directory: str):
 
 
 def build_manifest(directory: str, site: str, key: str, name: str = "") -> dict:
-    """소스 하나의 매니페스트(파일 목록)를 만든다."""
-    files = [
-        {"rel": rel, "kind": kind, "size": size, "mtime": mtime}
-        for rel, kind, size, mtime in iter_entries(directory)
-    ]
+    """소스 하나의 매니페스트(파일 목록)를 만든다.
+
+    메타데이터 JSON 은 태그·메모만 고쳐도 크기가 같을 수 있으므로 ``META_HASH_LIMIT``
+    이하일 때 sha1 을 함께 싣는다 — 크기만 비교하면 그런 변경을 놓친다.
+    """
+    files = []
+    for rel, kind, size, mtime in iter_entries(directory):
+        entry = {"rel": rel, "kind": kind, "size": size, "mtime": mtime}
+        if kind == "meta" and size <= META_HASH_LIMIT:
+            digest = _sha1_path(os.path.join(directory, rel.replace("/", os.sep)))
+            if digest:
+                entry["sha1"] = digest
+        files.append(entry)
     files.sort(key=lambda item: item["rel"])
     return {
         "site": (site or "").strip(),
@@ -143,6 +169,7 @@ def manifest_index(manifest: dict) -> dict[str, dict]:
             "kind": entry.get("kind") or "media",
             "size": int(entry.get("size") or 0),
             "mtime": float(entry.get("mtime") or 0.0),
+            "sha1": str(entry.get("sha1") or "").strip().lower(),
         }
     return index
 
@@ -222,13 +249,29 @@ def match_sources(local: list[dict], remote: list[dict]):
     return pairs, unmatched_local, unmatched_remote
 
 
+def diff_reason(local_entry: dict, remote_entry: dict) -> str:
+    """같은 경로의 두 항목이 어긋난 이유(같으면 빈 문자열).
+
+    크기가 다르면 ``"size"``. 크기가 같아도 양쪽에 sha1 이 있는데 다르면
+    ``"meta"`` — 크기만 봐서는 드러나지 않는 메타데이터 변경이다.
+    """
+    if int(local_entry.get("size") or 0) != int(remote_entry.get("size") or 0):
+        return "size"
+    local_sha1 = str(local_entry.get("sha1") or "").strip().lower()
+    remote_sha1 = str(remote_entry.get("sha1") or "").strip().lower()
+    if local_sha1 and remote_sha1 and local_sha1 != remote_sha1:
+        return "meta"
+    return ""
+
+
 def plan_sync(local_files: dict, remote_files: dict, overwrite: bool = False) -> dict:
     """두 파일 인덱스의 차이를 계산한다.
 
-    - ``pull``: 원격에만 있거나(또는 overwrite 시) 크기가 다른 파일 → 내려받기
+    - ``pull``: 원격에만 있거나(또는 overwrite 시) 내용이 다른 파일 → 내려받기
     - ``push``: 로컬에만 있는 파일 → 올려주기
-    - ``conflicts``: 같은 경로인데 크기가 다른 파일(기본은 건드리지 않음)
-    - ``same``: 경로·크기가 같은 파일 수
+    - ``conflicts``: 같은 경로인데 내용이 다른 파일 — 기본은 건드리지 않는다
+      (``reason``: ``"size"`` 또는 ``"meta"``)
+    - ``same``: 경로·크기·메타 해시가 같은 파일 수
     """
     pull = []
     push = []
@@ -239,10 +282,12 @@ def plan_sync(local_files: dict, remote_files: dict, overwrite: bool = False) ->
         if lentry is None:
             pull.append(rentry)
             continue
-        if lentry["size"] != rentry["size"]:
+        reason = diff_reason(lentry, rentry)
+        if reason:
             conflicts.append(
                 {
                     "rel": rel,
+                    "reason": reason,
                     "local_size": lentry["size"],
                     "remote_size": rentry["size"],
                     "kind": rentry.get("kind") or lentry.get("kind") or "media",
@@ -258,6 +303,23 @@ def plan_sync(local_files: dict, remote_files: dict, overwrite: bool = False) ->
     pull.sort(key=lambda item: item["rel"])
     push.sort(key=lambda item: item["rel"])
     return {"pull": pull, "push": push, "conflicts": conflicts, "same": same}
+
+
+def entry_sample(entries, limit: int = SAMPLE_LIMIT) -> list[dict]:
+    """미리보기용 파일 샘플(경로·종류·크기). 전체 목록은 보고서를 너무 키운다."""
+    return [
+        {
+            "rel": str(item.get("rel") or ""),
+            "kind": item.get("kind") or "media",
+            "size": int(item.get("size") or 0),
+        }
+        for item in (entries or [])[: max(0, int(limit))]
+    ]
+
+
+def count_kind(entries, kind: str = "meta") -> int:
+    """항목 목록에서 특정 종류(``meta``/``media``) 개수를 센다."""
+    return sum(1 for item in entries or [] if (item.get("kind") or "media") == kind)
 
 
 # ------------------------------------------------------------------ HTTP 클라이언트
@@ -393,8 +455,13 @@ class PeerClient:
     def manifest(self, site: str, key: str) -> dict:
         return self.get_json("/api/peer/manifest", {"site": site, "key": key})
 
-    def download(self, site: str, key: str, rel: str, dest: str, verify: bool = True) -> dict:
-        """원격 파일을 ``dest`` 로 내려받는다(.part → 원자적 교체)."""
+    def download(
+        self, site: str, key: str, rel: str, dest: str, verify: bool = True, mtime: float | None = None
+    ) -> dict:
+        """원격 파일을 ``dest`` 로 내려받는다(.part → 원자적 교체).
+
+        ``mtime`` 을 주면 저장 후 수정 시각을 원본과 맞춘다.
+        """
         norm = normalize_rel(rel)
         if norm is None:
             raise PeerError("잘못된 상대경로: %s" % (rel,))
@@ -425,15 +492,19 @@ class PeerClient:
                         digest.update(block)
                         written += len(block)
                 if expect_size is not None and expect_size.isdigit() and int(expect_size) != written:
-                    raise PeerError("크기 불일치(%s): %s != %s" % (norm, written, expect_size))
+                    raise PeerError(
+                        "크기 불일치(%s): %s != %s" % (norm, written, expect_size),
+                        transient=False,
+                    )
                 actual = digest.hexdigest()
                 if verify and expect_sha1 and actual != expect_sha1:
-                    raise PeerError("무결성 검증 실패(sha1): " + norm)
+                    raise PeerError("무결성 검증 실패(sha1): " + norm, transient=False)
                 os.replace(temp, dest)
+                apply_mtime(dest, mtime)
                 return {"rel": norm, "size": written, "sha1": actual}
             except PeerError as exc:
                 _remove_quiet(temp)
-                if exc.status in (400, 401, 403, 404):
+                if exc.status in (400, 401, 403, 404) or not exc.transient:
                     raise
                 last = exc
             except (http.client.HTTPException, OSError) as exc:
@@ -477,7 +548,7 @@ class PeerClient:
                     )
                 return {"rel": norm, "size": size, "sha1": sha1}
             except PeerError as exc:
-                if exc.status in (400, 401, 403, 404):
+                if exc.status in (400, 401, 403, 404) or not exc.transient:
                     raise
                 last = exc
             except (http.client.HTTPException, OSError) as exc:
@@ -506,6 +577,20 @@ def _http_detail(status: int, raw: bytes) -> str:
 def _remove_quiet(path: str) -> None:
     try:
         os.remove(path)
+    except OSError:
+        pass
+
+
+def apply_mtime(path: str, mtime) -> None:
+    """저장한 파일의 수정 시각을 원본과 맞춘다(실패해도 전송 결과는 유효)."""
+    try:
+        stamp = float(mtime or 0)
+    except (TypeError, ValueError):
+        return
+    if stamp <= 0:
+        return
+    try:
+        os.utime(path, (stamp, stamp))
     except OSError:
         pass
 
@@ -622,72 +707,79 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
         report["sources"].append(entry)
         _emit(progress, phase="source", site=site, key=key, done=index, total=total_pairs,
               message="%s:%s 비교" % (site, key))
+        plan = None
+        planned_pull: list[dict] = []
+        planned_push: list[dict] = []
         try:
             remote_manifest = client.manifest(site, key)
         except PeerError as exc:
             entry["errors"].append(_error_text(exc))
-            continue
-        local_manifest = build_manifest(directory, site, key, name) if directory else {
-            "files": []
-        }
-        local_files = manifest_index(local_manifest)
-        remote_files = manifest_index(remote_manifest)
-        plan = plan_sync(local_files, remote_files, overwrite=overwrite)
-        entry["conflicts"] = len(plan["conflicts"])
-        entry["same"] = plan["same"]
-        if plan["conflicts"]:
-            entry["conflict_samples"] = plan["conflicts"][:10]
-        if dry_run:
-            pull_list = plan["pull"] if do_pull else []
-            push_list = plan["push"] if do_push else []
-            entry["pull"] = len(pull_list)
-            entry["push"] = len(push_list)
-            entry["bytes"] = sum(item["size"] for item in pull_list + push_list)
-            report["totals"]["pull"] += entry["pull"]
-            report["totals"]["push"] += entry["push"]
-            report["totals"]["conflicts"] += entry["conflicts"]
-            report["totals"]["bytes"] += entry["bytes"]
-            continue
+        else:
+            local_manifest = build_manifest(directory, site, key, name) if directory else {
+                "files": []
+            }
+            local_files = manifest_index(local_manifest)
+            remote_files = manifest_index(remote_manifest)
+            plan = plan_sync(local_files, remote_files, overwrite=overwrite)
+            planned_pull = list(plan["pull"]) if do_pull else []
+            planned_push = list(plan["push"]) if do_push else []
+            entry["conflicts"] = len(plan["conflicts"])
+            entry["same"] = plan["same"]
+            entry["pull_meta"] = count_kind(planned_pull)
+            entry["push_meta"] = count_kind(planned_push)
+            if plan["conflicts"]:
+                entry["conflict_samples"] = plan["conflicts"][:10]
 
-        for step, item in enumerate(plan["pull"] if do_pull else [], start=1):
-            dest = safe_join(directory, item["rel"])
-            if dest is None:
-                entry["errors"].append("잘못된 경로: " + item["rel"])
-                continue
-            _emit(progress, phase="pull", site=site, key=key, rel=item["rel"], done=step,
-                  total=len(plan["pull"]), message="당겨오기 " + item["rel"])
-            try:
-                result = client.download(site, key, item["rel"], dest, verify=verify)
-                entry["pull"] += 1
-                entry["bytes"] += int(result.get("size") or 0)
-                report["totals"]["pull"] += 1
-                report["totals"]["bytes"] += int(result.get("size") or 0)
-            except PeerError as exc:
-                entry["errors"].append(_error_text(exc))
-                report["totals"]["errors"] += 1
+        if plan is not None and dry_run:
+            entry["pull"] = len(planned_pull)
+            entry["push"] = len(planned_push)
+            entry["pull_samples"] = entry_sample(planned_pull)
+            entry["push_samples"] = entry_sample(planned_push)
+            entry["bytes"] = sum(item["size"] for item in planned_pull + planned_push)
+        elif plan is not None:
+            for step, item in enumerate(planned_pull, start=1):
+                dest = safe_join(directory, item["rel"])
+                if dest is None:
+                    entry["errors"].append("잘못된 경로: " + item["rel"])
+                    continue
+                _emit(progress, phase="pull", site=site, key=key, rel=item["rel"], done=step,
+                      total=len(planned_pull), message="당겨오기 " + item["rel"])
+                try:
+                    result = client.download(
+                        site, key, item["rel"], dest, verify=verify, mtime=item.get("mtime")
+                    )
+                    entry["pull"] += 1
+                    entry["bytes"] += int(result.get("size") or 0)
+                except (PeerError, OSError) as exc:
+                    entry["errors"].append(_error_text(exc))
 
-        for step, item in enumerate(plan["push"] if do_push else [], start=1):
-            src = safe_join(directory, item["rel"])
-            if src is None or not os.path.isfile(src):
-                continue
-            _emit(progress, phase="push", site=site, key=key, rel=item["rel"], done=step,
-                  total=len(plan["push"]), message="밀어주기 " + item["rel"])
-            try:
-                result = client.upload(site, key, item["rel"], src, verify=verify)
-                entry["push"] += 1
-                entry["bytes"] += int(result.get("size") or 0)
-                report["totals"]["push"] += 1
-                report["totals"]["bytes"] += int(result.get("size") or 0)
-            except PeerError as exc:
-                entry["errors"].append(_error_text(exc))
-                report["totals"]["errors"] += 1
+            for step, item in enumerate(planned_push, start=1):
+                src = safe_join(directory, item["rel"])
+                if src is None:
+                    entry["errors"].append("잘못된 경로: " + item["rel"])
+                    continue
+                if not os.path.isfile(src):
+                    continue
+                _emit(progress, phase="push", site=site, key=key, rel=item["rel"], done=step,
+                      total=len(planned_push), message="밀어주기 " + item["rel"])
+                try:
+                    result = client.upload(site, key, item["rel"], src, verify=verify)
+                    entry["push"] += 1
+                    entry["bytes"] += int(result.get("size") or 0)
+                except (PeerError, OSError) as exc:
+                    entry["errors"].append(_error_text(exc))
 
+            if on_source_done is not None and (entry["pull"] or entry["push"]):
+                try:
+                    on_source_done(site, key, directory, entry)
+                except Exception as exc:
+                    entry["errors"].append("후처리 실패: " + _error_text(exc))
+
+        report["totals"]["pull"] += entry["pull"]
+        report["totals"]["push"] += entry["push"]
         report["totals"]["conflicts"] += entry["conflicts"]
-        if on_source_done is not None and (entry["pull"] or entry["push"]):
-            try:
-                on_source_done(site, key, directory, entry)
-            except Exception as exc:
-                entry["errors"].append("후처리 실패: " + _error_text(exc))
+        report["totals"]["bytes"] += entry["bytes"]
+        report["totals"]["errors"] += len(entry["errors"])
 
     report["ok"] = report["totals"]["errors"] == 0
     report["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")

@@ -968,7 +968,7 @@
     }
     writePanel(id, "gaps", '<p class="muted">공백을 비교하는 중…</p>');
     window.API.friendGaps(id).then(function (result) {
-      if (!result || !result.ok) {
+      if (!result || (!result.report && !result.reports)) {
         var message = (result && result.error) ||
           (result && result.hidden ? "상대가 소스 현황 공유를 꺼 두었습니다." : "공백을 비교할 수 없습니다.");
         writePanel(id, "gaps", '<p class="friend-error-text">' + escapeHtml(message) + "</p>");
@@ -979,7 +979,11 @@
         writePanel(id, "gaps", '<p class="muted">비교 결과가 없습니다.</p>');
         return;
       }
-      writePanel(id, "gaps", reports.map(reportCardHtml).join(""));
+      // 일부 소스에서만 오류가 난 경우에도 나머지 비교 결과는 보여준다.
+      var note = result.error
+        ? '<p class="friend-error-text">' + escapeHtml(result.error) + "</p>"
+        : "";
+      writePanel(id, "gaps", note + reports.map(reportCardHtml).join(""));
     }).catch(function (error) {
       writePanel(id, "gaps", '<p class="friend-error-text">' + escapeHtml(error.message || "공백 비교 실패") + "</p>");
     });
@@ -1159,6 +1163,30 @@
       "</div>";
   }
 
+  function conflictDetail(sample) {
+    if (sample.reason === "meta") {
+      return "메타데이터 내용 다름";
+    }
+    return fmtBytes(sample.local_size) + " ↔ " + fmtBytes(sample.remote_size);
+  }
+
+  function sampleListHtml(entry, field, label) {
+    var samples = entry[field] || [];
+    if (!samples.length) {
+      return "";
+    }
+    var total = field === "pull_samples" ? entry.pull : entry.push;
+    var metaCount = field === "pull_samples" ? entry.pull_meta : entry.push_meta;
+    var heading = label + " " + fmtNumber(total) +
+      (metaCount ? " · 메타 " + fmtNumber(metaCount) : "");
+    return '<details class="peer-samples"><summary>' + escapeHtml(heading) + "</summary><ul>" +
+      samples.map(function (item) {
+        return "<li>" + escapeHtml(item.rel) +
+          ' <span class="muted">' + escapeHtml(item.kind === "meta" ? "메타데이터" : "미디어") +
+          " · " + fmtBytes(item.size) + "</span></li>";
+      }).join("") + "</ul></details>";
+  }
+
   function sourceRowHtml(entry) {
     var errors = entry.errors || [];
     var errHtml = "-";
@@ -1174,14 +1202,15 @@
       conflictHtml = '<details class="peer-conflicts"><summary>충돌 샘플 ' + fmtNumber(samples.length) + "</summary><ul>" +
         samples.map(function (sample) {
           return "<li>" + escapeHtml(sample.rel) +
-            ' <span class="muted">(' + fmtBytes(sample.local_size) +
-            " ↔ " + fmtBytes(sample.remote_size) + ")</span></li>";
+            ' <span class="muted">(' + escapeHtml(conflictDetail(sample)) + ")</span></li>";
         }).join("") + "</ul></details>";
     }
+    var gapHtml = sampleListHtml(entry, "pull_samples", "당길 파일") +
+      sampleListHtml(entry, "push_samples", "보낼 파일");
     var label = String(entry.site || "") + (entry.key ? ":" + entry.key : "");
     return "<tr>" +
       '<td class="peer-src-name"><div>' + escapeHtml(entry.name || label) + "</div>" +
-        '<div class="muted">' + escapeHtml(label) + "</div>" + conflictHtml + "</td>" +
+        '<div class="muted">' + escapeHtml(label) + "</div>" + gapHtml + conflictHtml + "</td>" +
       "<td>" + fmtNumber(entry.pull) + "</td>" +
       "<td>" + fmtNumber(entry.push) + "</td>" +
       "<td>" + fmtNumber(entry.conflicts) + "</td>" +

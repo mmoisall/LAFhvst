@@ -4544,6 +4544,21 @@ async def _friend_scheduler_tick() -> None:
         await _friend_start_sync(friend_id, {}, auto=True)
 
 
+def _sync_verify() -> bool:
+    return bool(SETTINGS.get("peerVerify", True))
+
+
+def _sync_overwrite(value=None) -> bool:
+    """명시 값이 없으면 전역 설정(peerOverwrite)을 따른다.
+
+    실제 동기화(`_peer_start_sync`)가 같은 기준을 쓰므로, 미리보기만 기본값으로
+    계산해 보여주는 어긋남을 막는다.
+    """
+    if value is None:
+        return bool(SETTINGS.get("peerOverwrite", False))
+    return bool(value)
+
+
 def _friend_sync_flags(friend_id) -> dict:
     """친구의 접속 상태/권한으로부터 동기화 방향을 결정한다."""
     presence = _FRIEND_STATE["presence"].get(friend_id) or {}
@@ -4611,6 +4626,28 @@ async def friend_request_incoming(payload: FriendRequestPayload) -> dict:
     try:
         if friends.find_friend_by_node(session, node.node_id) is not None:
             return {"ok": True, "status": "already_friends", "node": _peer_node_info()}
+        retried = (
+            session.execute(
+                select(models.FriendRequest).where(
+                    models.FriendRequest.direction == "in",
+                    models.FriendRequest.status == "pending",
+                    models.FriendRequest.node_id == node.node_id,
+                    models.FriendRequest.secret == str(payload.secret),
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if retried is not None:
+            # 응답이 유실돼 같은 요청이 다시 온 경우: 초대는 이미 소모됐지만 결과는
+            # 그대로 pending 이다. 새 요청을 만들지 않고 같은 요청을 돌려준다.
+            return {
+                "ok": True,
+                "status": "pending",
+                "request_id": retried.id,
+                "node": _peer_node_info(),
+                "retry": True,
+            }
         invites = friends.load_invites(SETTINGS)
         match = None
         for item in invites:
@@ -4690,7 +4727,27 @@ async def friend_accept_incoming(payload: FriendAcceptPayload) -> dict:
             .first()
         )
         if row is None:
-            raise HTTPException(status_code=403, detail="요청 토큰이 유효하지 않습니다.")
+            done = (
+                session.execute(
+                    select(models.FriendRequest).where(
+                        models.FriendRequest.direction == "out",
+                        models.FriendRequest.status == "accepted",
+                        models.FriendRequest.request_token == token,
+                    )
+                )
+                .scalars()
+                .first()
+            )
+            if done is None:
+                raise HTTPException(status_code=403, detail="요청 토큰이 유효하지 않습니다.")
+            # 응답이 유실돼 같은 수락 통보가 다시 온 경우: 이미 성립한 친구를 알려준다.
+            return {
+                "ok": True,
+                "friend_id": done.friend_id,
+                "node": _peer_node_info(),
+                "existing": True,
+                "retry": True,
+            }
         existing = friends.find_friend_by_node(session, node.node_id)
         if existing is not None:
             existing.url = url
@@ -5240,7 +5297,13 @@ async def friends_gaps(request: Request, friend_id: int) -> dict:
     flags = _friend_sync_flags(friend_id)
     if not flags["online"] or flags["hidden"]:
         return {"ok": False, "hidden": flags["hidden"], "error": flags.get("error") or "접속 상태를 확인할 수 없습니다.", "report": None}
-    options = {"dry_run": True, "pull": flags["pull"], "push": flags["push"]}
+    options = {
+        "dry_run": True,
+        "pull": flags["pull"],
+        "push": flags["push"],
+        "verify": _sync_verify(),
+        "overwrite": _sync_overwrite(),
+    }
     try:
         report = await asyncio.to_thread(peer_sync.sync_peer, _friend_node(friend), options)
     except peer_sync.PeerError as exc:
@@ -5262,6 +5325,8 @@ async def friends_sync(request: Request, friend_id: int, payload: FriendSyncPayl
     }
     if payload.dry_run:
         options["dry_run"] = True
+        options["verify"] = _sync_verify()
+        options["overwrite"] = _sync_overwrite(options["overwrite"])
         await _presence_now(friend_id)
         flags = _friend_sync_flags(friend_id)
         if not flags["online"] or flags["hidden"]:

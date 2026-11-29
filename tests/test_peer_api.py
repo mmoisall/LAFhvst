@@ -9,13 +9,15 @@
 
 import hashlib
 import json
+import socket
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 import uvicorn
 from fastapi.testclient import TestClient
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 import server
 from core import friends, models, peer_sync
@@ -533,3 +535,483 @@ def test_peer_client_surfaces_auth_error(live_server, source_dir):
         with pytest.raises(peer_sync.PeerError) as excinfo:
             client.ping()
     assert excinfo.value.status == 401
+
+
+# ---------------------------------------------------------------- 클라이언트 강인성
+class _StubHandler(BaseHTTPRequestHandler):
+    """다운로드/핸드셰이크 시나리오용 최소 피어 서버.
+
+    - ``reset_once``: 첫 번째 /api/peer/file 요청에서 연결을 즉시 끊는다.
+    - ``corrupt``    : 본문과 맞지 않는 sha1 헤더를 보낸다.
+    - ``ok``         : 정상 응답(기본).
+    - ``sources`` / ``manifest_files`` / ``manifest_status``: 소스·매니페스트 응답.
+    """
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def _send_json(self, payload):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/api/peer/ping":
+            self._send_json({"ok": True, "name": "stub", "version": "test"})
+            return
+        if path == "/api/peer/sources":
+            self._send_json({"sources": self.server.sources})
+            return
+        if path == "/api/peer/manifest":
+            if self.server.manifest_status != 200:
+                body = b'{"detail":"manifest failed"}'
+                self.send_response(self.server.manifest_status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self._send_json(
+                {
+                    "site": "twitter",
+                    "key": "k1",
+                    "count": len(self.server.manifest_files),
+                    "files": self.server.manifest_files,
+                }
+            )
+            return
+        if path == "/api/peer/file":
+            self.server.hits += 1
+            mode = self.server.mode
+            if mode == "reset_once" and self.server.hits == 1:
+                self.connection.close()
+                return
+            body = b"payload-data"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header(peer_sync.SHA1_HEADER, self.server.sha1)
+            self.send_header(peer_sync.SIZE_HEADER, str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+@pytest.fixture
+def stub_server():
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _StubHandler)
+    httpd.mode = "ok"
+    httpd.sha1 = hashlib.sha1(b"payload-data").hexdigest()
+    httpd.hits = 0
+    httpd.sources = []
+    httpd.manifest_files = []
+    httpd.manifest_status = 200
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    yield "http://127.0.0.1:%d" % httpd.server_address[1], httpd
+    httpd.shutdown()
+    httpd.server_close()
+    thread.join(5)
+
+
+def test_download_recovers_from_connection_reset(stub_server, tmp_path):
+    url, httpd = stub_server
+    httpd.mode = "reset_once"
+    dest = tmp_path / "pulled.bin"
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=5.0) as client:
+        result = client.download("twitter", "k1", "a.jpg", str(dest))
+    assert dest.read_bytes() == b"payload-data"
+    assert httpd.hits == 2  # 첫 시도는 연결 끊김 → 재시도로 성공
+    assert result["sha1"] == hashlib.sha1(b"payload-data").hexdigest()
+
+
+def test_download_rejects_corrupt_transfer_without_retry(stub_server, tmp_path):
+    url, httpd = stub_server
+    httpd.mode = "corrupt"
+    httpd.sha1 = "0" * 40
+    dest = tmp_path / "corrupt.bin"
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=5.0) as client:
+        with pytest.raises(peer_sync.PeerError) as excinfo:
+            client.download("twitter", "k1", "a.jpg", str(dest))
+    assert "무결성" in str(excinfo.value)
+    assert httpd.hits == 1  # 일시적 오류가 아니므로 재시도하지 않는다
+    assert not dest.exists()
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_download_verify_false_accepts_unverified_payload(stub_server, tmp_path):
+    url, httpd = stub_server
+    httpd.sha1 = "0" * 40  # 서버가 틀린 sha1을 보내도
+    dest = tmp_path / "pulled.bin"
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=5.0) as client:
+        client.download("twitter", "k1", "a.jpg", str(dest), verify=False)
+    assert dest.read_bytes() == b"payload-data"
+
+
+@pytest.mark.parametrize("rel", ["../escape.jpg", "a/../../b.jpg", ""])
+def test_client_rejects_unsafe_rel_before_http(stub_server, tmp_path, rel):
+    url, _httpd = stub_server
+    src = tmp_path / "src.bin"
+    src.write_bytes(b"x")
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=5.0) as client:
+        with pytest.raises(peer_sync.PeerError):
+            client.download("twitter", "k1", rel, str(tmp_path / "out.bin"))
+        with pytest.raises(peer_sync.PeerError):
+            client.upload("twitter", "k1", rel, str(src))
+
+
+def test_sync_peer_completes_handshake_with_stub(stub_server):
+    url, httpd = stub_server
+    report = peer_sync.sync_peer(
+        {"id": 7, "name": "stub", "url": url, "token": OWNER_TOKEN},
+        {"dry_run": True, "timeout": 5.0},
+    )
+    assert report["ok"] is True
+    assert report["peer"]["name"] == "stub"
+    assert report["peer"]["version"] == "test"
+    assert report["sources"] == []
+    assert report["totals"]["pull"] == 0 and report["totals"]["push"] == 0
+
+
+def test_sync_peer_unreachable_returns_error_report():
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    events = []
+    report = peer_sync.sync_peer(
+        {"id": 1, "name": "gone", "url": "http://127.0.0.1:%d" % port, "token": "t"},
+        {"timeout": 2.0, "dry_run": True},
+        progress=events.append,
+    )
+    assert report["ok"] is False
+    assert report["errors"]
+    assert report["finished_at"]
+    assert any(event.get("phase") == "error" for event in events)
+
+
+def test_normalize_rel_variants():
+    assert peer_sync.normalize_rel("a\\b\\c.jpg") == "a/b/c.jpg"
+    assert peer_sync.normalize_rel("./a/./b.jpg") == "a/b.jpg"
+    assert peer_sync.normalize_rel("  spaced.jpg  ") == "spaced.jpg"
+    for bad in ("", "..", "../x", "a/../..", "C:/x", "http://x", "/abs"):
+        assert peer_sync.normalize_rel(bad) is None
+
+
+def test_safe_join_keeps_files_inside_base(tmp_path):
+    base = tmp_path / "base"
+    base.mkdir()
+    joined = peer_sync.safe_join(str(base), "sub/a.jpg")
+    assert joined is not None
+    assert joined.startswith(str(base))
+    assert peer_sync.safe_join(str(base), "../out.jpg") is None
+    assert peer_sync.safe_join("", "a.jpg") is None
+
+
+def test_match_sources_pairs_and_unmatched():
+    local = [
+        {"site": "twitter", "key": "1"},
+        {"site": "pixiv", "key": "2"},
+        {"site": "", "key": "3"},
+    ]
+    remote = [
+        {"site": "twitter", "key": "1"},
+        {"site": "pixiv", "key": "9"},
+        {"site": "danbooru", "key": "2"},
+    ]
+    pairs, unmatched_local, unmatched_remote = peer_sync.match_sources(local, remote)
+    assert [(a["site"], a["key"]) for a, _b in pairs] == [("twitter", "1")]
+    assert {(i["site"], i["key"]) for i in unmatched_local} == {("pixiv", "2"), ("", "3")}
+    assert {(i["site"], i["key"]) for i in unmatched_remote} == {("pixiv", "9"), ("danbooru", "2")}
+
+
+def test_plan_sync_empty_indexes():
+    plan = peer_sync.plan_sync({}, {})
+    assert plan == {"pull": [], "push": [], "conflicts": [], "same": 0}
+
+
+# ---------------------------------------------------------------- 핸드셰이크 재시도
+def test_friend_request_retry_returns_same_pending(local_client):
+    invite = local_client.post("/api/friends/invite", json={}).json()
+    secret = friends.decode_invite(invite["code"])["secret"]
+    body = {
+        "secret": secret,
+        "request_token": "rt-retry",
+        "node": {
+            "node_id": "node-retry",
+            "name": "R",
+            "url": "http://127.0.0.1:19997",
+            "token": "tok-r",
+        },
+    }
+    first = local_client.post("/api/friend/request", json=body)
+    assert first.status_code == 200, first.text
+    assert first.json()["status"] == "pending"
+
+    again = local_client.post("/api/friend/request", json=body)  # 응답 유실 후 재시도
+    assert again.status_code == 200, again.text
+    assert again.json()["request_id"] == first.json()["request_id"]
+    assert again.json().get("retry") is True
+
+    session = server._session()
+    try:
+        rows = (
+            session.execute(
+                select(models.FriendRequest).where(models.FriendRequest.node_id == "node-retry")
+            )
+            .scalars()
+            .all()
+        )
+        assert len(rows) == 1
+    finally:
+        session.close()
+
+
+def test_friend_accept_retry_returns_existing_friend(local_client):
+    session = server._session()
+    try:
+        session.add(
+            models.FriendRequest(
+                direction="out",
+                status="pending",
+                secret="s",
+                request_token="accept-retry",
+                node_id="node-r",
+                name="R",
+                url="http://127.0.0.1:19996",
+                token="my-token-r",
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+    body = {
+        "request_token": "accept-retry",
+        "node": {
+            "node_id": "node-r",
+            "name": "R",
+            "url": "http://127.0.0.1:19996",
+            "token": "tok-r",
+        },
+    }
+    first = local_client.post("/api/friend/accept", json=body)
+    assert first.status_code == 200, first.text
+    friend_id = first.json()["friend_id"]
+
+    again = local_client.post("/api/friend/accept", json=body)
+    assert again.status_code == 200, again.text
+    assert again.json()["friend_id"] == friend_id
+    assert again.json().get("retry") is True
+
+
+# ---------------------------------------------------------------- 메타데이터 공백
+def test_manifest_hashes_metadata_but_not_media(local_client, source_dir):
+    server.SETTINGS["peerToken"] = OWNER_TOKEN
+    body = local_client.get(
+        "/api/peer/manifest", params={"site": "twitter", "key": "k1"}, headers=headers(OWNER_TOKEN)
+    ).json()
+    entries = {item["rel"]: item for item in body["files"]}
+    assert entries[".metadata/a.jpg.json"]["sha1"] == hashlib.sha1(b"{}").hexdigest()
+    assert "sha1" not in entries["a.jpg"]
+
+
+def test_plan_sync_detects_metadata_change_at_same_size():
+    rel = ".metadata/a.jpg.json"
+    local = {rel: {"rel": rel, "kind": "meta", "size": 10, "sha1": "a" * 40}}
+    remote = {rel: {"rel": rel, "kind": "meta", "size": 10, "sha1": "b" * 40}}
+
+    plan = peer_sync.plan_sync(local, remote)
+    assert plan["same"] == 0
+    assert [item["rel"] for item in plan["conflicts"]] == [rel]
+    assert plan["conflicts"][0]["reason"] == "meta"
+    assert plan["pull"] == []
+
+    plan = peer_sync.plan_sync(local, remote, overwrite=True)
+    assert [item["rel"] for item in plan["pull"]] == [rel]
+    assert plan["conflicts"][0]["reason"] == "meta"
+
+
+def test_plan_sync_reports_size_conflict_reason():
+    local = {"x.jpg": {"rel": "x.jpg", "kind": "media", "size": 1}}
+    remote = {"x.jpg": {"rel": "x.jpg", "kind": "media", "size": 2}}
+    plan = peer_sync.plan_sync(local, remote)
+    assert plan["conflicts"][0]["reason"] == "size"
+
+
+def test_plan_sync_without_sha1_keeps_same_size_as_same():
+    local = {"a.jpg": {"rel": "a.jpg", "kind": "media", "size": 5, "sha1": ""}}
+    remote = {"a.jpg": {"rel": "a.jpg", "kind": "media", "size": 5}}
+    assert peer_sync.plan_sync(local, remote)["same"] == 1
+
+
+def test_entry_sample_and_count_kind():
+    entries = [
+        {"rel": "b.jpg", "kind": "media", "size": 3},
+        {"rel": ".metadata/b.jpg.json", "kind": "meta", "size": 2},
+    ]
+    assert [item["rel"] for item in peer_sync.entry_sample(entries, 1)] == ["b.jpg"]
+    assert peer_sync.count_kind(entries) == 1
+    assert peer_sync.count_kind(entries, "media") == 1
+    assert peer_sync.entry_sample([]) == []
+
+
+def test_download_preserves_mtime(stub_server, tmp_path):
+    url, _httpd = stub_server
+    dest = tmp_path / "stamped.bin"
+    stamp = 1_600_000_000.0
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=5.0) as client:
+        client.download("twitter", "k1", "a.jpg", str(dest), mtime=stamp)
+    assert dest.read_bytes() == b"payload-data"
+    assert abs(dest.stat().st_mtime - stamp) < 2
+
+
+@pytest.mark.parametrize("stamp", [None, 0, -5, "bad"])
+def test_apply_mtime_ignores_invalid_values(tmp_path, stamp):
+    path = tmp_path / "keep.bin"
+    path.write_bytes(b"x")
+    peer_sync.apply_mtime(str(path), stamp)
+    assert path.read_bytes() == b"x"
+
+
+def test_sync_peer_preview_lists_gap_samples(stub_server, monkeypatch, tmp_path):
+    url, httpd = stub_server
+    root = tmp_path / "local"
+    (root / ".metadata").mkdir(parents=True)
+    (root / "local-only.jpg").write_bytes(b"LOCAL")
+    (root / ".metadata" / "local-only.jpg.json").write_text("{}", encoding="utf-8")
+    stub = {
+        "id": 1,
+        "site": "twitter",
+        "key": "k1",
+        "name": "stub source",
+        "directory": str(root),
+        "exists": True,
+    }
+    monkeypatch.setattr(peer_sync, "local_sources", lambda _session: [stub])
+    httpd.sources = [{"site": "twitter", "key": "k1", "name": "stub source", "exists": True}]
+    httpd.manifest_files = [
+        {"rel": "remote-only.png", "kind": "media", "size": 9, "mtime": 1},
+        {
+            "rel": ".metadata/remote-only.png.json",
+            "kind": "meta",
+            "size": 2,
+            "mtime": 1,
+            "sha1": hashlib.sha1(b"{}").hexdigest(),
+        },
+    ]
+
+    report = peer_sync.sync_peer(
+        {"id": 1, "name": "stub", "url": url, "token": OWNER_TOKEN},
+        {"dry_run": True, "timeout": 5.0},
+    )
+
+    entry = report["sources"][0]
+    assert report["ok"] is True
+    assert entry["pull"] == 2 and entry["pull_meta"] == 1
+    assert [item["rel"] for item in entry["pull_samples"]] == [
+        ".metadata/remote-only.png.json",
+        "remote-only.png",
+    ]
+    assert entry["push"] == 2 and entry["push_meta"] == 1
+    assert {item["rel"] for item in entry["push_samples"]} == {
+        "local-only.jpg",
+        ".metadata/local-only.jpg.json",
+    }
+    assert entry["same"] == 0
+
+
+def test_sync_peer_counts_manifest_failure_as_error(stub_server, monkeypatch, tmp_path):
+    url, httpd = stub_server
+    httpd.sources = [{"site": "twitter", "key": "k1", "name": "stub source"}]
+    httpd.manifest_status = 500
+    stub = {"site": "twitter", "key": "k1", "name": "stub source", "directory": str(tmp_path)}
+    monkeypatch.setattr(peer_sync, "local_sources", lambda _session: [stub])
+
+    report = peer_sync.sync_peer(
+        {"id": 1, "name": "stub", "url": url, "token": OWNER_TOKEN},
+        {"dry_run": True, "timeout": 5.0},
+    )
+
+    assert report["ok"] is False
+    assert report["totals"]["errors"] == 1
+    assert report["sources"][0]["errors"]
+
+
+def _mark_online(friend_id: int) -> None:
+    server._FRIEND_STATE["presence"][friend_id] = {
+        "online": True,
+        "hidden": False,
+        "allows": dict(friends.DEFAULT_PERMISSIONS),
+        "checked_at": time.time(),
+        "error": None,
+        "status": {},
+        "node": {},
+    }
+
+
+def _capture_sync(monkeypatch):
+    captured: dict = {}
+
+    def fake_sync(peer, options=None, progress=None, on_source_done=None):
+        captured.clear()
+        captured.update(options or {})
+        captured["peer"] = peer
+        return {
+            "ok": True,
+            "sources": [],
+            "errors": [],
+            "totals": {"pull": 0, "push": 0, "conflicts": 0, "bytes": 0, "errors": 0},
+            "peer": {"id": peer.get("id")},
+        }
+
+    monkeypatch.setattr(peer_sync, "sync_peer", fake_sync)
+    return captured
+
+
+def test_friend_gaps_preview_uses_sync_settings(local_client, friend_row, monkeypatch):
+    captured = _capture_sync(monkeypatch)
+    _mark_online(friend_row)
+    server.SETTINGS["peerOverwrite"] = True
+    server.SETTINGS["peerVerify"] = False
+
+    body = local_client.get("/api/friends/%d/gaps" % friend_row).json()
+
+    assert body["ok"] is True
+    assert captured["dry_run"] is True
+    assert captured["overwrite"] is True
+    assert captured["verify"] is False
+
+
+def test_friend_gaps_preview_defaults_match_settings(local_client, friend_row, monkeypatch):
+    captured = _capture_sync(monkeypatch)
+    _mark_online(friend_row)
+    server.SETTINGS["peerOverwrite"] = False
+    server.SETTINGS["peerVerify"] = True
+
+    local_client.get("/api/friends/%d/gaps" % friend_row)
+
+    assert captured["overwrite"] is False
+    assert captured["verify"] is True
+
+
+def test_friend_sync_dry_run_uses_sync_settings(local_client, friend_row, monkeypatch):
+    captured = _capture_sync(monkeypatch)
+    _mark_online(friend_row)
+    server.SETTINGS["peerOverwrite"] = True
+    server.SETTINGS["peerVerify"] = False
+
+    response = local_client.post("/api/friends/%d/sync" % friend_row, json={"dry_run": True})
+
+    assert response.status_code == 200, response.text
+    assert captured["dry_run"] is True
+    assert captured["overwrite"] is True
+    assert captured["verify"] is False
