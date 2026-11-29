@@ -242,6 +242,14 @@ How it works / limits:
   initiated by the node you press **동기화** on, so only that node needs to reach the other
   (works over LAN, Tailscale, or a port forward; Windows Firewall may need to allow the port).
 
+### 휴지통 (삭제 백업)
+
+소스·폴더·프로파일·로그를 삭제하기 전에 `data/trash/`에 JSON 백업을 남긴다. 폴더 삭제는 하위 폴더/소스/로그까지 함께 백업하며, 실패하면 삭제를 중단한다.
+
+- 설정 → **휴지통 (삭제 백업)**에서 최근 백업 목록을 보고 **복원** 또는 **영구 삭제**할 수 있다.
+- 보관: 최근 30일 / 최대 100개. 복원은 새 ID로 행을 다시 만들며, 참조 대상(폴더/프로파일)이 없으면 해당 참조는 비운다.
+- 파일 자체는 삭제 API가 건드리지 않으므로 백업 대상은 DB 행이다. `alt-prune`처럼 실제 파일을 지우는 별도 작업은 이 백업에 포함되지 않는다.
+
 ### Legacy HVST migration (separate repo)
 
 The tool that migrates the legacy HVST (`LAFhvst old`) `hvst.db` to the current `lafhvst.db` is

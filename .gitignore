@@ -27,3 +27,7 @@ twitter - gamou131 - */
 Thumbs.db
 .idea/
 .vscode/
+
+# Pre-migration DB backups / stray OpenAPI dump
+lafhvst.db.before-*
+o.json
