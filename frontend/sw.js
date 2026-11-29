@@ -12,7 +12,7 @@
  * (캐시 이름이 같으면 activate 가 이전 셸을 지우지 않아 예전 JS 가 계속 서빙된다)
  */
 
-var SHELL_CACHE = "lafhvst-shell-v5";
+var SHELL_CACHE = "lafhvst-shell-v6";
 var IMAGE_CACHE = "lafhvst-img-v1";
 var IMAGE_LIMIT = 150;
 var CACHE_PREFIX = "lafhvst-";
@@ -22,9 +22,11 @@ var SHELL_ASSETS = [
   "/index.html",
   "/pair.html",
   "/css/style.css",
+  "/css/themes.css",
   "/js/api.js",
   "/js/e2e.js",
   "/js/pairing.js",
+  "/js/theme.js",
   "/js/app.js",
   "/js/remote.js",
   "/js/nav.js",

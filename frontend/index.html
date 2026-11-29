@@ -12,7 +12,9 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="LAFhvst">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=66">
+  <script>/* 테마 FOUC 방지: 첫 페인트 전에 data-theme 적용 (js/theme.js 참조) */try{var __lafTheme=localStorage.getItem("lafhvst-theme");if(__lafTheme){document.documentElement.setAttribute("data-theme",__lafTheme);}}catch(e){}</script>
+  <link rel="stylesheet" href="css/style.css?v=67">
+  <link rel="stylesheet" href="css/themes.css?v=67">
 </head>
 <body>
   <main class="app">
@@ -308,6 +310,17 @@
           <span id="settingsDirty" class="muted"></span>
           <button class="btn primary" type="submit">저장 및 반영</button>
         </div>
+
+        <section class="settings-card" id="themeCard">
+          <header class="settings-card-head">
+            <h2>테마 (화면 스타일)</h2>
+            <p class="field-help">색·타이포·라운딩 스타일 묶음. 선택 즉시 적용되며 이 브라우저에만 저장됩니다(서버 설정과 무관).</p>
+          </header>
+          <label class="setting-row">
+            <span>테마</span>
+            <select id="themeSelect" aria-label="화면 테마 선택"></select>
+          </label>
+        </section>
 
         <section class="settings-card">
           <header class="settings-card-head">
@@ -1297,24 +1310,25 @@
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-  <script src="js/vendor/Sortable.min.js?v=66"></script>
-  <script src="js/e2e.js?v=66"></script>
-  <script src="js/api.js?v=66"></script>
-  <script src="js/sites.js?v=66"></script>
-  <script src="js/help.js?v=66"></script>
-  <script src="js/urlsync.js?v=66"></script>
-  <script src="js/nav.js?v=66"></script>
-  <script src="js/modals.js?v=66"></script>
-  <script src="js/db.js?v=66"></script>
-  <script src="js/profiles.js?v=66"></script>
-  <script src="js/rules.js?v=66"></script>
-  <script src="js/watcher.js?v=66"></script>
-  <script src="js/logs.js?v=66"></script>
-  <script src="js/peer.js?v=66"></script>
-  <script src="js/home.js?v=66"></script>
-  <script src="js/update.js?v=66"></script>
-  <script src="js/remote.js?v=66"></script>
-  <script src="js/app.js?v=66"></script>
+  <script src="js/vendor/Sortable.min.js?v=67"></script>
+  <script src="js/e2e.js?v=67"></script>
+  <script src="js/theme.js?v=67"></script>
+  <script src="js/api.js?v=67"></script>
+  <script src="js/sites.js?v=67"></script>
+  <script src="js/help.js?v=67"></script>
+  <script src="js/urlsync.js?v=67"></script>
+  <script src="js/nav.js?v=67"></script>
+  <script src="js/modals.js?v=67"></script>
+  <script src="js/db.js?v=67"></script>
+  <script src="js/profiles.js?v=67"></script>
+  <script src="js/rules.js?v=67"></script>
+  <script src="js/watcher.js?v=67"></script>
+  <script src="js/logs.js?v=67"></script>
+  <script src="js/peer.js?v=67"></script>
+  <script src="js/home.js?v=67"></script>
+  <script src="js/update.js?v=67"></script>
+  <script src="js/remote.js?v=67"></script>
+  <script src="js/app.js?v=67"></script>
   <script>
     // PWA: 보안 컨텍스트(https/localhost)에서만 등록된다.
     if ("serviceWorker" in navigator) {
