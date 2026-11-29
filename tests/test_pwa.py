@@ -5,6 +5,7 @@
 """
 
 import json
+import re
 
 from conftest import enable_remote
 
@@ -73,3 +74,38 @@ def test_service_worker_shell_is_scope_relative(local_client):
     shell = text.split("var SHELL_ASSETS = [", 1)[1].split("];", 1)[0]
     assert '"/' not in shell, shell
     assert '"index.html"' in shell, shell
+
+
+def test_pair_page_scripts_are_in_shell_cache(local_client):
+    """페어링 페이지가 쓰는 스크립트/스타일은 전부 셸 캐시 목록에 있어야 한다.
+
+    빠지면 설치된 PWA 를 오프라인으로 열 때 페어링 페이지가 빈 화면이 된다
+    (`pair.html` 은 `js/pairing.js`·`js/e2e.js` 에 의존한다).
+    """
+    text = local_client.get(SW).text
+    shell = text.split("var SHELL_ASSETS = [", 1)[1].split("];", 1)[0]
+    cached = {
+        item.strip().strip('"')
+        for item in shell.replace("\n", " ").split(",")
+        if item.strip().strip('"')
+    }
+    pair_html = local_client.get("/pair.html").text
+    referenced = {
+        match.lstrip("/").split("?", 1)[0]
+        for match in re.findall(r'(?:src|href)="([^"#]+\.(?:js|css))', pair_html)
+    }
+    assert referenced, "pair.html 에서 스크립트/스타일 참조를 찾지 못했습니다"
+    missing = sorted(referenced - cached)
+    assert not missing, "셸 캐시에 없는 자산: %s" % missing
+
+
+def test_shell_cache_name_is_versioned(local_client):
+    """셸 캐시 이름에는 버전이 있어야 한다.
+
+    이름이 같으면 activate 가 예전 셸을 지우지 않아 **바뀐 JS 가 설치된 앱에 반영되지
+    않는다**(셸을 고친 릴리스는 버전을 올린다 — sw.js 헤더 주석의 규칙).
+    """
+    text = local_client.get(SW).text
+    match = re.search(r'var SHELL_CACHE = "([^"]+)"', text)
+    assert match, "SHELL_CACHE 정의를 찾지 못했습니다"
+    assert re.fullmatch(r"lafhvst-shell-v\d+", match.group(1)), match.group(1)
