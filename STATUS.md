@@ -1,6 +1,6 @@
 # STATUS — LAFhvst 운영 (24h 상주)
 
-갱신: 2026-11-30 00:55 KST (미커밋 36건 커밋 정리 완료) · 담당: main 오케스트레이터
+갱신: 2026-11-30 08:25 KST (오류 로그 카테고리 분류 보강·백필 완료) · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
 - 현재: 정상(pid 24500). settings/diag 200 — `checkout 113,909 == checkin 113,909`, `in_use 0`, `slow 0`, `NullPool`. 
@@ -65,6 +65,7 @@
 - [x] 2026-11-06 외부 17363 접속 불가 — Windows Firewall의 `python.exe` **Block(Private)** 2건이 포트 Allow보다 우선했다. Block 해제 + `LAFhvst 17363 (TCP)` Allow(Private) 추가. 외부 check-host `200`. `remoteAllowDestructive=true` **유지(2026-11-06 사용자 결정)**. 원격 삭제는 휴지통 백업과 함께 동작.
 
 ## 점검이력 (7h)
+- 2026-11-30 08:25 — **오류 로그 카테고리 분류 보강 + 레거시 백필** (사용자 지시: 완성도 향상, 2~3건). 진단: open 로그 9,055건이 category='' 로 기록됨 — `models.mark_source_failure` 가 원시 행을 category/scope/fingerprint 없이 insert하는 것이 원인. 조치: ① `mark_source_failure` 가 level/scope('source')/category/fingerprint/last_at 을 채우도록 수정(server `_db_mark_failure` 가 `classify_category` 결과 전달), ② `classify_category` 에 실측 미분류 패턴 반영(403 Forbidden→auth, age-restricted→auth, Cloudflare challenge·451→network, 'could not be found'→not_found, 파일명 내 큰 숫자의 상태코드 오판 방지), ③ `tools/backfill_log_categories.py`(멱등) 실행으로 레거시 12,436행 일괄 재분류 — 빈 카테고리 0건, open 분포 run 14,149/network 5,566/auth 2,947/short_rate 404/not_found 276. 신규 `tests/test_error_logger.py` 26건 추가 → `pytest` **218 passed**. 서버 무중단(settings/live 200). 코드 반영은 다음 14:00 통제 재시작 시(그 전 새 실패 행은 백필 스크립트 재실행으로 커버, 멱등).
 - 2026-11-30 00:55 — **미커밋 36건 커밋 정리 완료** (사용자 지시: 완성도 향상). `pytest` 192 passed·`py_compile`·`node --check` 게이트 통과 후 `tools/_commit_split.py`(기존 분할 계획) 실행: `308d122` twitter handle(id)/directory_key/링크 갱신, `9c95d7c` NullPool+세션 밖 I/O+`/api/diagnostics/db`, `42671d3` 휴지통 백업/복원, `a2776a4` 추천 종합 랭킹/컬렉션, `934869e` peer guard 통과, `4d8d5dc` 로그 상세/설정 TOC UI, `20e4802` twitter 숫자 author 게시물 URL, `21d66b4` docs·.gitignore(`lafhvst.db.before-*`·`o.json` 무시). 워킹트리 클린 = 배포 코드와 HEAD 일치. 서버 무중단(파일 미수정, 인덱스만), settings/diag 200(pid 24500, pool `checkout==checkin 113,909`, `slow 0`) 확인. 3주간 이어진 "커밋 전 체크아웃/리셋 금지" 주의 해제.
 - 2026-11-28 14:30 — settings/live/diag 200, pid 18996. 스케줄러 1/8·큐 1, pool `checkout 38,960,794`/`checkin 38,960,793`·`in_use 1`·`slow 0`(max 9), unresolved 21,108. `server.err` 4줄(기동만), `server.out` 500 0. MuMu main close. 조치 없음.
 - 2026-11-28 07:30 — settings/live/diag 200, pid 18996. 스케줄러 1/8·큐 1, watcher running(events 2·downloads 0), pool `checkout=checkin 33,051,455`·`in_use 0`·`slow 0`(max 9), unresolved 20,807. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
