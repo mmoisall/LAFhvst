@@ -286,6 +286,19 @@
     return item.type + ":" + item.id;
   }
 
+  // X/Twitter handles are not numeric. A numeric saved key is an internal user id;
+  // x.com/<id> is a broken profile URL, so open the canonical /i/user/<id> route.
+  function sourceUrl(item) {
+    var site = String((item && item.site) || "").trim().toLowerCase();
+    var key = String((item && item.key) || "").trim().replace(/^@/, "");
+    var pair = key.match(/^([A-Za-z0-9_]{1,15})\s*\(\s*(\d+)\s*\)$/);
+    if (site === "twitter" || site === "x") {
+      if (pair) return "https://x.com/" + pair[1];
+      if (/^\d+$/.test(key)) return "https://x.com/i/user/" + key;
+    }
+    return (item && item.url) || "";
+  }
+
   function selectionSize() {
     return Object.keys(state.selection).length;
   }
@@ -427,8 +440,12 @@
         }
         var label = item.name || item.url || "(이름 없음)";
         return '<td class="col-name"><div class="cell-name">' + siteChipHtml(item.site, item.url) +
-          '<a class="source-link" href="' + escapeHtml(item.url) +
-          '" target="_blank" rel="noreferrer">' + escapeHtml(label) + "</a></div></td>";
+          '<a class="source-link" href="' + escapeHtml(sourceUrl(item)) +
+          '" target="_blank" rel="noreferrer"' +
+          ((item.site || "").toLowerCase() === "twitter" || (item.site || "").toLowerCase() === "x"
+            ? ' data-source-id="' + item.id + '" data-current-key="' +
+              escapeHtml(item.key || "") + '" data-refresh-twitter="1"' : "") +
+          ">" + escapeHtml(label) + "</a></div></td>";
       }
       case "site":
         return "<td class=\"col-site\">" + escapeHtml(item.type === "folder" ? "-" : (item.site || "-")) + "</td>";
@@ -2166,6 +2183,37 @@
     updateViewButtons();
   }
 
+  function bindTwitterLinkRefresh() {
+    document.addEventListener("click", function (event) {
+      var link = event.target.closest ? event.target.closest("a.source-link[data-refresh-twitter='1']") : null;
+      if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      var id = parseInt(link.dataset.sourceId, 10);
+      if (!id || !window.API || !window.API.refreshTwitterSource) {
+        return;
+      }
+      event.preventDefault();
+      var win = window.open("about:blank", "_blank");
+      window.API.refreshTwitterSource(id).then(function (result) {
+        var url = (result && result.url) || link.href;
+        link.href = url;
+        if (win) win.location.href = url;
+        else window.open(url, "_blank", "noopener");
+        if (result && result.key && result.key !== link.dataset.currentKey) {
+          link.dataset.currentKey = result.key;
+          var row = link.closest("tr");
+          var keyCell = row ? row.querySelector(".col-key") : null;
+          if (keyCell) keyCell.textContent = result.key;
+          showToast("Twitter 핸들을 갱신했습니다.", "success");
+        }
+      }).catch(function () {
+        if (win) win.location.href = link.href;
+        else window.open(link.href, "_blank", "noopener");
+      });
+    });
+  }
+
   function init() {
     byId("dbUpBtn").addEventListener("click", function () {
       if (state.parentId !== null) {
@@ -2293,11 +2341,11 @@
     } else if (action === "locate") {
       highlightItem(itemKey(item));
     } else if (action === "open-url") {
-      if (item.url) {
-        window.open(item.url, "_blank");
+      if (sourceUrl(item)) {
+        window.open(sourceUrl(item), "_blank");
       }
     } else if (action === "copy-url") {
-      copyText(item.url || "");
+      copyText(sourceUrl(item));
     } else if (action === "delete") {
       if (!window.confirm("[" + (item.name || item.url) + "] 소스를 삭제할까요?")) {
         return;

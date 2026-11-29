@@ -27,6 +27,7 @@ _MIGRATIONS = {
     "sources": {
         "site": "VARCHAR(200)",
         "key": "VARCHAR(200)",
+        "directory_key": "VARCHAR(200)",
         "config": "TEXT DEFAULT '{}'",
         "cyc_option": "INTEGER DEFAULT 0",
         "cyc": "INTEGER DEFAULT 1",
@@ -45,6 +46,7 @@ _MIGRATIONS = {
         "learned_upload_cycle": "INTEGER DEFAULT 60",
         "last_new_file_at": "DATETIME",
         "upload_time_history": "TEXT DEFAULT '[]'",
+        "twitter_handle_checked_at": "DATETIME",
         "order_index": "INTEGER",
     },
     "gdl_error_logs": {
@@ -136,6 +138,11 @@ def _migrate() -> None:
                     connection.exec_driver_sql(
                         "ALTER TABLE " + table + " ADD COLUMN " + name + " " + ddl
                     )
+        # key 형식이 바뀌어도 기존 수집 폴더를 찾을 수 있게 최초 1회 고정한다.
+        connection.exec_driver_sql(
+            "UPDATE sources SET directory_key = key "
+            "WHERE directory_key IS NULL OR directory_key = ''"
+        )
 
 
 def init_db() -> None:

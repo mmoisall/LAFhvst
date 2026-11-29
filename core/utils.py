@@ -296,7 +296,7 @@ def sanitize_component(value, max_length: int | None = None) -> str:
 
 def download_directory_name(source: dict) -> str:
     site = sanitize_component(source.get("site") or "unknown", 40)
-    key = sanitize_component(source.get("key") or "-", 40)
+    key = sanitize_component(source.get("directory_key") or source.get("key") or "-", 40)
     name = sanitize_component(source.get("name") or source.get("url") or "item", 50)
     return site + " - " + key + " - " + name
 

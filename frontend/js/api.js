@@ -433,6 +433,9 @@
     updateSource: function (id, payload) {
       return request("/api/sources/" + encodeId(id), { method: "PUT", body: payload });
     },
+    refreshTwitterSource: function (id) {
+      return request("/api/sources/" + encodeId(id) + "/refresh-twitter", { method: "POST" });
+    },
     deleteSource: function (id) {
       return request("/api/sources/" + encodeId(id), { method: "DELETE" });
     },

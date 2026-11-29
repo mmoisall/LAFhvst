@@ -195,6 +195,8 @@ class Source(Base):
     url: Mapped[str] = mapped_column(String(1024), default="")
     site: Mapped[str | None] = mapped_column(String(200), nullable=True)
     key: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # 수집 폴더 이름에 쓰는 안정 키. key 형식(handle(id) 등)이 바뀌어도 경로를 유지한다.
+    directory_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
     config: Mapped[str] = mapped_column(Text, default="{}")
     cyc_option: Mapped[int] = mapped_column(Integer, default=0)
     cyc: Mapped[int] = mapped_column(Integer, default=1)
@@ -222,6 +224,7 @@ class Source(Base):
     )
     last_new_file_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     upload_time_history: Mapped[str] = mapped_column(Text, default="[]")
+    twitter_handle_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
@@ -858,7 +861,7 @@ def source_to_dict(session, source: Source) -> dict:
     context = source_context(session, source)
     download_directory = utils.build_download_directory(
         context["save_path"],
-        {"site": source.site, "key": source.key, "name": source.name or source.url, "url": source.url},
+        {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "name": source.name or source.url, "url": source.url},
     )
     return {
         "type": "source",
@@ -868,6 +871,7 @@ def source_to_dict(session, source: Source) -> dict:
         "folder_id": source.folder_id,
         "site": source.site,
         "key": source.key,
+        "directory_key": source.directory_key or source.key,
         "config": _load_json(source.config),
         "cyc_option": source.cyc_option or 0,
         "cyc": source.cyc or 1,
@@ -1197,6 +1201,7 @@ def create_source(session, payload: dict) -> dict:
         folder_id=payload.get("folder_id"),
         site=payload.get("site"),
         key=payload.get("key"),
+        directory_key=payload.get("directory_key") or payload.get("key"),
         config=_dump_json(_merge_config([defaults.get("config")], payload.get("config"))),
         cyc_option=int(payload.get("cyc_option") if payload.get("cyc_option") is not None else defaults.get("cyc_option") or 0),
         cyc=int(payload.get("cyc") or defaults.get("cyc") or 1),
@@ -1233,7 +1238,7 @@ def update_source(session, source_id, payload: dict) -> dict | None:
         ctx = source_context(session, source)
         old_dir = utils.build_download_directory(
             ctx["save_path"],
-            {"site": source.site, "key": source.key, "name": source.name or source.url, "url": source.url},
+            {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "name": source.name or source.url, "url": source.url},
         )
     if payload.get("name") is not None:
         source.name = str(payload["name"]).strip()
@@ -1245,6 +1250,8 @@ def update_source(session, source_id, payload: dict) -> dict | None:
     if payload.get("site") is not None:
         source.site = payload["site"]
     if payload.get("key") is not None:
+        if not source.directory_key:
+            source.directory_key = source.key
         source.key = payload["key"]
     if payload.get("config") is not None:
         source.config = _dump_json(payload["config"])
@@ -2975,3 +2982,84 @@ class FriendRequest(Base):
     memo: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+def normalize_twitter_source(session, source: Source, directory: str | None = None) -> bool:
+    """Rewrite one Twitter source key to `handle(id)` when both parts are known."""
+    if source is None or (source.site or "").lower() not in ("twitter", "x"):
+        return False
+    from . import site_url, twitter_keys
+
+    if not directory:
+        context = source_context(session, source)
+        directory = utils.build_download_directory(
+            context["save_path"],
+            {
+                "site": source.site,
+                "key": source.key,
+                "directory_key": source.directory_key or source.key,
+                "name": source.name or source.url,
+                "url": source.url,
+            },
+        )
+    canonical = twitter_keys.normalize_for_directory(directory, source.key)
+    changed = bool(canonical and canonical != source.key)
+    if not source.directory_key:
+        source.directory_key = source.key
+    if canonical:
+        source.key = canonical
+        url = site_url.make_url("twitter", canonical)
+        if url and source.url != url:
+            source.url = url
+    return changed
+
+
+def normalize_twitter_sources(session) -> int:
+    """Normalize all Twitter sources; safe/idempotent. Returns changed count."""
+    changed = 0
+    rows = session.execute(select(Source)).scalars().all()
+    for source in rows:
+        try:
+            if normalize_twitter_source(session, source):
+                changed += 1
+        except Exception:
+            continue
+    if changed:
+        session.commit()
+    return changed
+
+
+def refresh_twitter_source_identity(
+    source_id: int, directory: str | None = None, force: bool = False
+) -> bool:
+    """Refresh handle/id from gallery-dl metadata.
+
+    Collection-time refresh uses the source's `twitter_handle_refresh` config:
+    - ``24h`` (default): at most once per 24 hours
+    - ``always``: every successful collection
+    - ``never``: disabled
+    A hyperlink click calls with ``force=True`` to bypass the cooldown.
+    """
+    from .database import get_session
+
+    session = get_session()
+    try:
+        source = session.get(Source, source_id)
+        if source is None or (source.site or "").lower() not in ("twitter", "x"):
+            return False
+        config = _load_json(source.config) or {}
+        mode = str(config.get("twitter_handle_refresh") or "24h").lower()
+        now = _utcnow()
+        if not force:
+            if mode == "never":
+                return False
+            if mode == "24h" and source.twitter_handle_checked_at:
+                age = (now - source.twitter_handle_checked_at).total_seconds()
+                if age < 24 * 60 * 60:
+                    return False
+        changed = normalize_twitter_source(session, source, directory)
+        source.twitter_handle_checked_at = now
+        session.commit()
+        return changed
+    finally:
+        session.close()

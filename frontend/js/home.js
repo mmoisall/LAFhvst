@@ -416,6 +416,17 @@
     { label: "Tumblr", url: "https://www.tumblr.com" }
   ];
 
+  function sourceOpenUrl(source) {
+    var site = String((source && source.site) || "").toLowerCase();
+    var key = String((source && source.key) || "").replace(/^@/, "");
+    var pair = key.match(/^([A-Za-z0-9_]{1,15})\s*\(\s*(\d+)\s*\)$/);
+    if (site === "twitter" || site === "x") {
+      if (pair) return "https://x.com/" + pair[1];
+      if (/^\d+$/.test(key)) return "https://x.com/i/user/" + key;
+    }
+    return (source && source.url) || "";
+  }
+
   function renderQuickLinks() {
     var box = byId("quickLinksList");
     if (!box) {
@@ -423,8 +434,9 @@
     }
     var links = DEFAULT_LINKS.slice();
     state.sources.slice(0, 2).forEach(function (source) {
-      if (source.url) {
-        links.unshift({ label: source.name || source.url, url: source.url });
+      var url = sourceOpenUrl(source);
+      if (url) {
+        links.unshift({ label: source.name || url, url: url });
       }
     });
     box.innerHTML = links.slice(0, 5).map(function (link) {

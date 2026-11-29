@@ -1127,6 +1127,10 @@
     byId("entityUrl").value = source && source.url ? source.url : "";
     byId("entitySite").value = source && source.site ? source.site : "";
     byId("entityKey").value = source && source.key ? source.key : "";
+    var twitterRefresh = byId("entityTwitterHandleRefresh");
+    if (twitterRefresh) {
+      twitterRefresh.value = (source && source.config && source.config.twitter_handle_refresh) || "24h";
+    }
     byId("entitySavePath").textContent = source && source.save_path
       ? "저장 경로: " + source.save_path
       : "";
@@ -1365,6 +1369,10 @@
 
   function saveSource() {
     var config = Object.assign({}, current.target ? current.target.config : {});
+    var twitterRefresh = byId("entityTwitterHandleRefresh");
+    if (twitterRefresh) {
+      config.twitter_handle_refresh = twitterRefresh.value;
+    }
     applyDateScopeConfig(config);
     applyAltConfig(config);
     var defaults = itemDefaults();

@@ -132,6 +132,7 @@ DEFAULT_SETTINGS = {
     "itemMetadataYaml": False,
     "itemTitleAsName": True,
     "itemNameUpdateOnCollect": True,
+    "twitterCanonicalKeys": True,
     "recommendRangeDays": 30,
     "recommendIncludeSensitive": False,
     "recommendMinEngagement": 0,
@@ -521,6 +522,11 @@ async def lifespan(_app: FastAPI):
     # 전역 config.args 는 항상 비운다(예시값 제거). 아이템 개별 args 는 유지.
     SETTINGS["itemConfig"] = _normalize_item_config(SETTINGS.get("itemConfig"))
     models.update_app_settings({"itemConfig": SETTINGS["itemConfig"]})
+    if SETTINGS.get("twitterCanonicalKeys", True):
+        try:
+            await asyncio.to_thread(_normalize_twitter_sources_worker)
+        except Exception:
+            pass
     # 재시작으로 중단된 수집 상태 정리(안 하면 그대로 'running' 으로 남아 UI 가 수집 중으로 보인다)
     try:
         models.reset_running_status()
@@ -577,7 +583,36 @@ def write_settings(payload: dict) -> dict:
     SETTINGS.update(payload)
     SETTINGS["itemConfig"] = _normalize_item_config(SETTINGS.get("itemConfig"))
     models.update_app_settings({key: SETTINGS[key] for key in DEFAULT_SETTINGS})
+    if SETTINGS.get("twitterCanonicalKeys", True):
+        try:
+            session = _session()
+            try:
+                models.normalize_twitter_sources(session)
+            finally:
+                session.close()
+        except Exception:
+            pass
     return dict(SETTINGS)
+
+
+def _normalize_twitter_sources_worker() -> int:
+    if not SETTINGS.get("twitterCanonicalKeys", True):
+        return 0
+    session = _session()
+    try:
+        return models.normalize_twitter_sources(session)
+    finally:
+        session.close()
+
+
+def _normalize_twitter_source_id(session, source_id: int) -> None:
+    if not SETTINGS.get("twitterCanonicalKeys", True):
+        return
+    source = session.get(models.Source, source_id)
+    if source is None:
+        return
+    if models.normalize_twitter_source(session, source):
+        session.commit()
 
 
 # --- 원격 접속 (페어링 / 기기 토큰 / 릴레이) -------------------------------
@@ -1638,7 +1673,9 @@ def get_source(source_id: int) -> dict:
 def create_source(payload: SourcePayload) -> dict:
     session = _session()
     try:
-        return models.create_source(session, payload.model_dump(exclude_unset=True))
+        source = models.create_source(session, payload.model_dump(exclude_unset=True))
+        _normalize_twitter_source_id(session, source["id"])
+        return models.source_to_dict(session, session.get(models.Source, source["id"]))
     finally:
         session.close()
 
@@ -1652,7 +1689,26 @@ def update_source(source_id: int, payload: SourcePayload) -> dict:
         )
         if source is None:
             raise HTTPException(status_code=404, detail="source not found")
-        return source
+        _normalize_twitter_source_id(session, source_id)
+        return models.source_to_dict(session, session.get(models.Source, source_id))
+    finally:
+        session.close()
+
+
+@app.post("/api/sources/{source_id}/refresh-twitter")
+def refresh_twitter_source(source_id: int) -> dict:
+    session = _session()
+    try:
+        source = session.get(models.Source, source_id)
+        if source is None:
+            raise HTTPException(status_code=404, detail="source not found")
+        if (source.site or "").lower() not in ("twitter", "x"):
+            raise HTTPException(status_code=400, detail="twitter source only")
+        models.refresh_twitter_source_identity(source_id, None, force=True)
+        session.expire_all()
+        source = session.get(models.Source, source_id)
+        data = models.source_to_dict(session, source)
+        return {"ok": True, "url": data["url"], "key": data["key"]}
     finally:
         session.close()
 
@@ -3409,6 +3465,13 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             mtime = await asyncio.to_thread(utils.newest_file_mtime, directory)
             found = bool(engine.get("usage_delta"))
             await asyncio.to_thread(_db_mark_success, source_id, mtime)
+            if SETTINGS.get("twitterCanonicalKeys", True):
+                try:
+                    await asyncio.to_thread(
+                        models.refresh_twitter_source_identity, source_id, directory
+                    )
+                except Exception:
+                    pass
             learned =             await asyncio.to_thread(_record_learning, source_id, found, mtime)
             await asyncio.to_thread(_maybe_initial_backfill, source_id)
             try:

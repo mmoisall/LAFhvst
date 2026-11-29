@@ -8,6 +8,8 @@ import re
 
 URL_TEMPLATES: dict[str, list[str]] = {
     "twitter": [
+        "https://x.com/i/user/{key}",
+        "https://twitter.com/i/user/{key}",
         "https://x.com/{key}",
         "https://twitter.com/{key}",
     ],
@@ -114,11 +116,38 @@ def site_home_url(site) -> str | None:
     return None
 
 
+TW_HANDLE_ID_RE = re.compile(
+    r"^@?(?P<handle>[A-Za-z0-9_]{1,15})\s*\(\s*(?P<id>\d{1,25})\s*\)$"
+)
+
+
+def split_twitter_key(key) -> tuple[str | None, str | None]:
+    """Return (handle, numeric_id) for Twitter's three accepted key forms.
+
+    numeric:       1234567890
+    handle:        gamou131 / @gamou131
+    handle(id):    gamou131(1234567890) / gamou131 (1234567890)
+    """
+    text = (key or "").strip()
+    if text.startswith("@"):
+        text = text[1:].strip()
+    match = TW_HANDLE_ID_RE.match(text)
+    if match:
+        return match.group("handle"), match.group("id")
+    if text.isdigit():
+        return None, text
+    return (text or None), None
+
+
+def make_twitter_key(handle, user_id) -> str:
+    if handle and user_id:
+        return "%s(%s)" % (handle, user_id)
+    return handle or (str(user_id) if user_id else "")
+
+
 def make_url(site, key) -> str | None:
     site = normalize_site(site)
     key = (key or "").strip()
-    if key.startswith("@"):
-        key = key[1:].strip()
     if not site:
         return None
     if not key:
@@ -126,8 +155,14 @@ def make_url(site, key) -> str | None:
     templates = URL_TEMPLATES.get(site)
     if not templates:
         return site_home_url(site)
-    if site == "twitter" and not key.isdigit():
-        return "https://x.com/{key}".format(key=key)
+    if site == "twitter":
+        handle, user_id = split_twitter_key(key)
+        # Hyperlinks use the handle whenever it is known. The numeric-only key is
+        # an internal id and falls back to X's app route, not x.com/<id>.
+        if handle:
+            return "https://x.com/{handle}".format(handle=handle)
+        if user_id:
+            return "https://x.com/i/user/{key}".format(key=user_id)
     if site == "bluesky":
         if key.startswith("did:") or "." in key:
             return "https://bsky.app/profile/{key}".format(key=key)
@@ -160,7 +195,12 @@ def url_to_site_key(url) -> tuple[str | None, str | None]:
         key = _extract_key(site, text)
         if key:
             return site, key
-    # 2) 도메인 폴백 (사이트만)
+    # 2) X/Twitter의 내부 숫자 user_id URL (intent/user?user_id=...)
+    #    템플릿은 i/user/<id>를 처리하지만 intent 링크는 쿼리라 별도로 읽는다.
+    match = re.search(r"(?:x|twitter)\.com/intent/user\?[^#]*\buser_id=(\d+)", text, re.IGNORECASE)
+    if match:
+        return "twitter", match.group(1)
+    # 3) 도메인 폴백 (사이트만)
     low = text.lower()
     best: tuple[str, str] | None = None
     for site, patterns in SITE_PATTERNS.items():
@@ -179,3 +219,11 @@ def resolve(url) -> dict:
 
 def build(site, key) -> dict:
     return {"url": make_url(site, key)}
+
+
+def normalize_twitter_key(key) -> str:
+    """Preserve numeric/handle forms; combine when both parts are present."""
+    handle, user_id = split_twitter_key(key)
+    if handle and user_id:
+        return make_twitter_key(handle, user_id)
+    return (key or "").strip().lstrip("@")

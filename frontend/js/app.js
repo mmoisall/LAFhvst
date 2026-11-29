@@ -51,6 +51,10 @@
       if (maxConcurrency && settings.maxConcurrency != null) {
         maxConcurrency.value = settings.maxConcurrency;
       }
+      var twitterKeys = document.getElementById("twitterCanonicalKeysToggle");
+      if (twitterKeys) {
+        twitterKeys.checked = settings.twitterCanonicalKeys !== false;
+      }
       var dbThumbnails = document.getElementById("dbThumbnailsToggle");
       if (dbThumbnails) {
         dbThumbnails.checked = settings.dbThumbnails !== false;
@@ -237,6 +241,9 @@
       offset_buffer: offsetBuffer ? parseFloat(offsetBuffer.value) || 0 : 0,
       schedulerEnabled: schedulerEnabled ? schedulerEnabled.checked : true,
       maxConcurrency: maxConcurrency ? (parseInt(maxConcurrency.value, 10) || 3) : 3,
+      twitterCanonicalKeys: document.getElementById("twitterCanonicalKeysToggle")
+        ? document.getElementById("twitterCanonicalKeysToggle").checked
+        : true,
       dbThumbnails: document.getElementById("dbThumbnailsToggle")
         ? document.getElementById("dbThumbnailsToggle").checked
         : true,
