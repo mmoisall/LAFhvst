@@ -3276,7 +3276,9 @@ def _db_mark_success(source_id, mtime):
 def _db_mark_failure(source_id, errors):
     session = get_session()
     try:
-        return models.mark_source_failure(session, source_id, errors)
+        return models.mark_source_failure(
+            session, source_id, errors, error_logger.classify_category(errors)
+        )
     finally:
         session.close()
 

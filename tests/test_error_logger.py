@@ -1,0 +1,187 @@
+import pytest
+
+from sqlalchemy import select
+
+from core import database, error_logger, models
+from core.models import GdlErrorLog
+
+
+def _make_source(local_client, name="err-source"):
+    response = local_client.post(
+        "/api/sources", json={"name": name, "url": "https://example.com/" + name}
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+# --- classify_category: 실측 오류 패턴 ---
+
+
+@pytest.mark.parametrize(
+    "errors,expected",
+    [
+        # rate_limit (Code 88)
+        ([{"code": "88", "message": "rate limit exceeded"}], "rate_limit"),
+        ([{"code": None, "message": "Rate Limit (code 88)"}], "rate_limit"),
+        # short_rate (429)
+        ([{"code": "429", "message": "too many requests"}], "short_rate"),
+        ([{"code": None, "message": "HTTP 429 Too Many Requests"}], "short_rate"),
+        # auth: twitter AuthRequired (소문자 blob 에 'auth')
+        ([{"code": None, "message": "AuthRequired: authenticated cookies needed"}], "auth"),
+        # auth: 403/401 코드
+        ([{"code": "403", "message": "forbidden"}], "auth"),
+        ([{"code": "401", "message": "unauthorized"}], "auth"),
+        # auth: 메시지에 forbidden (wixmp 이미지 403)
+        ([{"code": None, "message": "[downloader.http][warning] '403 Forbidden' for 'https://images-wixmp...'"}], "auth"),
+        # auth: 나이 제한 계정
+        ([{"code": None, "message": "NotFoundError: User is age-restricted"}], "auth"),
+        # network: Cloudflare 봇 차단 (403 포함이지만 network 우선)
+        ([{"code": None, "message": "ChallengeError: Cloudflare challenge (403 Forbidden) for 'https://the-collect...'"}], "network"),
+        # network: 지역 차단 451
+        ([{"code": None, "message": "HttpError: '451 Unavailable For Legal Reasons' for 'https://e621.net/posts.json'"}], "network"),
+        # network: 연결 리셋
+        ([{"code": None, "message": "HttpError: ConnectionError: ('Connection aborted.', ConnectionResetError(10054, '...'))"}], "network"),
+        # not_found: 404 / not found
+        ([{"code": "404", "message": "not found"}], "not_found"),
+        ([{"code": None, "message": "NotFoundError: Requested user could not be found"}], "not_found"),
+        # 분류 불가 → run
+        ([{"code": None, "message": "gallery-dl exited with a non-zero status"}], "run"),
+        ([], "run"),
+    ],
+)
+def test_classify_category_patterns(errors, expected):
+    assert error_logger.classify_category(errors) == expected
+
+
+def test_classify_category_number_in_filename_not_code():
+    # 파일명에 포함된 큰 숫자(예: 게시물 ID 1415115403)는 상태코드로 오판하지 않는다.
+    errors = [{"code": None, "message": "Failed to download 1415115403 (example)"}]
+    assert error_logger.classify_category(errors) == "run"
+
+
+def test_classify_category_accepts_plain_strings():
+    assert error_logger.classify_category(["AuthRequired: cookies"]) == "auth"
+
+
+# --- guide_for ---
+
+
+def test_guide_for_cloudflare_network():
+    guide = error_logger.guide_for("network", None, "Cloudflare challenge (403)")
+    assert guide is not None
+    assert "프록시" in guide
+
+
+def test_guide_for_age_restricted_auth():
+    guide = error_logger.guide_for("auth", None, "User is age-restricted")
+    assert guide == error_logger.RESOLUTION_GUIDES["auth"]
+
+
+# --- fingerprint/normalize 위임 ---
+
+
+def test_fingerprint_matches_models_helper():
+    a = error_logger.fingerprint_of("source", "auth", "403", "some  message ")
+    b = models.log_fingerprint("source", "auth", "403", "some message")
+    assert a == b
+
+
+def test_fingerprint_changes_with_category():
+    a = error_logger.fingerprint_of("source", "auth", None, "msg")
+    b = error_logger.fingerprint_of("source", "network", None, "msg")
+    assert a != b
+
+
+# --- mark_source_failure: 카테고리/scope/fingerprint 채움 ---
+
+
+def test_mark_source_failure_populates_category_scope_fingerprint(local_client):
+    source_id = _make_source(local_client, "mark-failure-cat")
+    session = database.get_session()
+    try:
+        errors = [
+            {"code": None, "message": "[downloader.http][warning] '403 Forbidden' for 'https://images-wixmp...'"},
+            {"code": None, "message": "[download][error] Failed to download 123 (example)"},
+        ]
+        models.mark_source_failure(session, source_id, errors, category="auth")
+        rows = (
+            session.execute(
+                select(GdlErrorLog).where(GdlErrorLog.source_id == source_id)
+            )
+            .scalars()
+            .all()
+        )
+        assert len(rows) == 2
+        for row in rows:
+            assert row.level == "ERROR"
+            assert row.category == "auth"
+            assert row.scope == "source"
+            assert row.fingerprint
+            assert row.last_at is not None
+            assert row.status == "open"
+    finally:
+        session.close()
+
+
+def test_mark_source_failure_without_category_keeps_empty(local_client):
+    source_id = _make_source(local_client, "mark-failure-legacy")
+    session = database.get_session()
+    try:
+        models.mark_source_failure(session, source_id, [{"code": None, "message": "boom"}])
+        row = (
+            session.execute(
+                select(GdlErrorLog).where(GdlErrorLog.source_id == source_id)
+            )
+            .scalars()
+            .first()
+        )
+        assert row is not None
+        assert row.category == ""
+        assert row.fingerprint
+    finally:
+        session.close()
+
+
+# --- log(): INFO 중복 dedupe / ERROR 무조건 insert ---
+
+
+def test_log_info_dedupe_increments_repeat_count(local_client):
+    source_id = _make_source(local_client, "log-dedupe")
+    first = error_logger.log(
+        "INFO", "run", "수집 완료", source_id=source_id, scope="source"
+    )
+    second = error_logger.log(
+        "INFO", "run", "수집 완료", source_id=source_id, scope="source"
+    )
+    assert first == second
+    session = database.get_session()
+    try:
+        row = session.get(GdlErrorLog, first)
+        assert row.repeat_count == 2
+        assert row.status == "resolved"
+    finally:
+        session.close()
+
+
+def test_log_error_level_always_inserts(local_client):
+    source_id = _make_source(local_client, "log-error-insert")
+    a = error_logger.log(
+        "ERROR", "auth", "AuthRequired: cookies", source_id=source_id, scope="source"
+    )
+    b = error_logger.log(
+        "ERROR", "auth", "AuthRequired: cookies", source_id=source_id, scope="source"
+    )
+    assert a != b
+    session = database.get_session()
+    try:
+        rows = (
+            session.execute(
+                select(GdlErrorLog).where(GdlErrorLog.source_id == source_id)
+            )
+            .scalars()
+            .all()
+        )
+        assert len(rows) == 2
+        assert all(row.status == "open" for row in rows)
+    finally:
+        session.close()

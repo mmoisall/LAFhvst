@@ -8,7 +8,6 @@
 - 아이템 log_level 에 따라 저장 여부를 필터한다 (ERROR/WARN 은 항상 저장)
 """
 
-import hashlib
 import json
 import re
 
@@ -18,7 +17,7 @@ from . import models
 from .database import get_session
 from .models import GdlErrorLog
 
-_WS_RE = re.compile(r"\s+")
+_STATUS_CODE_RE = re.compile(r"\b(\d{3})\b")
 
 # 오류 코드/성격 기반 추천 해결 가이드
 RESOLUTION_GUIDES = {
@@ -43,7 +42,10 @@ RESOLUTION_GUIDES = {
         "(본인 앱과 같은 앱의 토큰이어야 합니다)."
     ),
     "browser": "브라우저 실행 실패입니다. Settings에서 브라우저 채널/스텔스를 점검하고 잠금을 정리하세요.",
-    "network": "네트워크/타임아웃 오류입니다. 연결과 프록시 설정을 확인하세요.",
+    "network": (
+        "네트워크/타임아웃 오류입니다. 연결과 프록시 설정을 확인하세요. "
+        "Cloudflare 봇 차단(403 Challenge)이나 지역 차단(451)이면 프록시를 다른 지역으로 전환해 보세요."
+    ),
 }
 
 
@@ -56,13 +58,34 @@ def classify_category(errors) -> str:
     codes = " ".join(
         str(entry.get("code")) for entry in (errors or []) if isinstance(entry, dict)
     )
-    if "code 88" in blob or "rate limit" in blob or "88" in codes:
+    blob_codes = set(_STATUS_CODE_RE.findall(blob))
+    entry_codes = set(codes.split())
+    if "code 88" in blob or "rate limit" in blob or "88" in entry_codes:
         return "rate_limit"
-    if "429" in blob or "too many requests" in blob or "429" in codes:
+    if "429" in blob_codes or "429" in entry_codes or "too many requests" in blob:
         return "short_rate"
-    if "auth" in blob or "login" in blob or "unauthorized" in blob or "403" in codes or "401" in codes:
+    # Cloudflare 봇 차단/지역 차단(451)은 403 문구를 포함하므로 auth 보다 먼저 판정
+    if "cloudflare" in blob or "challenge" in blob or "451" in blob_codes or "451" in entry_codes:
+        return "network"
+    if (
+        "auth" in blob
+        or "login" in blob
+        or "unauthorized" in blob
+        or "forbidden" in blob
+        or "age-restricted" in blob
+        or "age restricted" in blob
+        or "403" in blob_codes
+        or "401" in blob_codes
+        or "403" in entry_codes
+        or "401" in entry_codes
+    ):
         return "auth"
-    if "404" in blob or "not found" in blob:
+    if (
+        "404" in blob_codes
+        or "404" in entry_codes
+        or "not found" in blob
+        or "could not be found" in blob
+    ):
         return "not_found"
     if "timeout" in blob or "connection" in blob or "timed out" in blob:
         return "network"
@@ -99,20 +122,23 @@ def guide_for(category=None, error_code=None, message=None) -> str | None:
         return RESOLUTION_GUIDES["not_found"]
     if category == "browser" or "browser" in text or "playwright" in text:
         return RESOLUTION_GUIDES["browser"]
-    if "timeout" in text or "timed out" in text or "connection" in text:
+    if (
+        "timeout" in text
+        or "timed out" in text
+        or "connection" in text
+        or "cloudflare" in text
+        or "challenge" in text
+    ):
         return RESOLUTION_GUIDES["network"]
     return None
 
 
 def _normalize(message: str) -> str:
-    return _WS_RE.sub(" ", str(message or "").strip())
+    return models.normalize_log_message(message)
 
 
 def fingerprint_of(scope, category, error_code, message) -> str:
-    raw = "|".join(
-        [str(scope or ""), str(category or ""), str(error_code or ""), _normalize(message)]
-    )
-    return hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()
+    return models.log_fingerprint(scope, category, error_code, message)
 
 
 def _is_error_level(level: str) -> bool:

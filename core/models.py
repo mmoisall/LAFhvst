@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import shutil
 from datetime import datetime, timedelta, timezone
 
@@ -26,6 +27,27 @@ from . import kde, site_url, utils
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+_WS_RE = re.compile(r"\s+")
+
+
+def normalize_log_message(message) -> str:
+    """로그 메시지 정규화(공백 축약). fingerprint 계산과 백필이 함께 쓴다."""
+    return _WS_RE.sub(" ", str(message or "").strip())
+
+
+def log_fingerprint(scope, category, error_code, message) -> str:
+    """동일 로그 판별용 fingerprint. error_logger.fingerprint_of 와 동일 규칙."""
+    raw = "|".join(
+        [
+            str(scope or ""),
+            str(category or ""),
+            str(error_code or ""),
+            normalize_log_message(message),
+        ]
+    )
+    return hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()
 
 
 def parse_dt(value):
@@ -1504,7 +1526,7 @@ def mark_source_success(session, source_id, mtime=None, when=None) -> dict | Non
     return source_to_dict(session, source)
 
 
-def mark_source_failure(session, source_id, errors) -> dict | None:
+def mark_source_failure(session, source_id, errors, category=None) -> dict | None:
     source = session.get(Source, source_id)
     if source is None:
         return None
@@ -1513,13 +1535,21 @@ def mark_source_failure(session, source_id, errors) -> dict | None:
     if source.oldest_err_at is None:
         source.oldest_err_at = now
     entries = errors or [{"code": None, "message": "gallery-dl exited with a non-zero status"}]
+    scope = "source" if source_id is not None else "system"
     for entry in entries:
+        code = entry.get("code")
+        message = entry.get("message") or ""
         session.add(
             GdlErrorLog(
                 source_id=source_id,
-                error_code=entry.get("code"),
-                message=entry.get("message") or "",
+                error_code=code,
+                message=message,
                 created_at=now,
+                last_at=now,
+                level="ERROR",
+                scope=scope,
+                category=category or "",
+                fingerprint=log_fingerprint(scope, category or "", code, message),
             )
         )
     session.commit()
