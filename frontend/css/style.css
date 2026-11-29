@@ -3747,3 +3747,31 @@ body.remote-mode #serverModeBtn {
   }
 }
 
+/* --- 비-dark 테마 전용 호버 마이크로 인터랙션 (dark/무속성은 적용 안 됨) --- */
+[data-theme]:not([data-theme="dark"]) .widget {
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+[data-theme]:not([data-theme="dark"]) .widget:hover {
+  transform: translateY(-2px);
+  border-color: var(--border-strong, var(--border));
+  box-shadow: var(--shadow-raised, 0 4px 14px rgba(0, 0, 0, 0.5));
+}
+[data-theme]:not([data-theme="dark"]) .btn {
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+[data-theme]:not([data-theme="dark"]) .btn:hover {
+  background: var(--accent-soft, var(--panel-2));
+}
+[data-theme]:not([data-theme="dark"]) .btn.primary:hover {
+  background: var(--accent-hover, var(--accent));
+  border-color: var(--accent-hover, var(--accent));
+}
+[data-theme]:not([data-theme="dark"]) .db-grid-card {
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+[data-theme]:not([data-theme="dark"]) .db-grid-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent-border, var(--border));
+  box-shadow: var(--shadow-chip, none);
+}
+
