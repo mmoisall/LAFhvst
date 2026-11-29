@@ -2,6 +2,8 @@
  *
  * 검증: ① 정상 상태 렌더(카드 텍스트/QR/기기 목록) ② 요청이 영구 대기하면 타임아웃 메시지로 바뀐다
  *       (증상: "상태 확인 중…" 에서 멈춤) ③ 켜기 버튼이 진행 상황/실패를 표시한다.
+ *       ④ 만료된 페어링 링크는 스스로 재조회해 새 링크로 갱신된다(막다른 길 제거)
+ *       ⑤ "기기 모두 회수" 버튼이 전체 회수 API 를 호출한다.
  *
  * 실행: node tests/ui_remote_panel.test.js
  */
@@ -94,30 +96,40 @@ globalThis.Toast = { show: () => {} };
 
 // 필요한 요소를 미리 만들어 둔다(remote.js 는 byId 로만 접근).
 ["remoteStateText", "remoteToggleBtn", "remoteRotateBtn", "remoteCopyLinkBtn",
- "remoteQrImg", "remoteLinkText", "remoteUrlText", "remoteRelayUrlInput",
- "remoteDeviceList", "remoteLocalActions", "remotePairMeta", "view-settings"].forEach(byId);
+ "remoteRevokeAllBtn", "remoteQrImg", "remoteLinkText", "remoteUrlText",
+ "remoteRelayUrlInput", "remoteDeviceList", "remoteLocalActions", "remotePairMeta",
+ "view-settings"].forEach(byId);
 
 // --- API 스텁 --------------------------------------------------------------
 let mode = "ok";
 let enableCalled = 0;
+let statusCalls = 0;
+let revokeAllCalled = 0;
 const pending = () => new Promise(() => {}); // 영구 대기(차단/프록시 시나리오)
+
+function baseStatus(extra) {
+  return Object.assign({
+    enabled: false,
+    running: false,
+    transport: "none",
+    url: "",
+    error: "",
+    relay_url: "",
+    host_id: "HOSTID1234567890",
+    allow_destructive: false,
+    device: null,
+    devices: [],
+    pair: null
+  }, extra || {});
+}
+
+let statusPayload = () => baseStatus();
+
 globalThis.API = {
-  remoteStatus: () =>
-    mode === "hang"
-      ? pending()
-      : Promise.resolve({
-          enabled: false,
-          running: false,
-          transport: "none",
-          url: "",
-          error: "",
-          relay_url: "",
-          host_id: "HOSTID1234567890",
-          allow_destructive: false,
-          device: null,
-          devices: [],
-          pair: null
-        }),
+  remoteStatus: () => {
+    statusCalls += 1;
+    return mode === "hang" ? pending() : Promise.resolve(statusPayload());
+  },
   remoteEnable: () => {
     enableCalled += 1;
     return mode === "hang" ? pending() : Promise.resolve({ ok: true, pair: null, state: {} });
@@ -125,8 +137,12 @@ globalThis.API = {
   remoteDisable: () => (mode === "hang" ? pending() : Promise.resolve({ ok: true })),
   remoteRotate: () => (mode === "hang" ? pending() : Promise.resolve({ ok: true, pair: null })),
   remoteRevokeDevice: () => Promise.resolve({ ok: true }),
+  remoteRevokeAllDevices: () => {
+    revokeAllCalled += 1;
+    return Promise.resolve({ ok: true, revoked: 1 });
+  },
   saveSettings: () => (mode === "hang" ? pending() : Promise.resolve({})),
-  remoteQrUrl: () => "http://127.0.0.1/qr.png"
+  remoteQrUrl: (expiresAt) => "http://127.0.0.1/qr.png?e=" + (expiresAt || "now")
 };
 
 require(path.join(REPO, "frontend", "js", "remote.js"));
@@ -180,6 +196,46 @@ async function main() {
   ok(enableCalled >= 1, "정상 경로에서 enable 호출됨: " + enableCalled);
   ok(byId("remoteStateText").textContent.indexOf("꺼져") >= 0,
      "재조회로 상태 텍스트 갱신: " + byId("remoteStateText").textContent);
+
+  // ⑤ 만료된 링크 → 스스로 상태를 다시 조회해 새 링크/QR 로 갱신한다.
+  const freshExpiry = Math.floor(Date.now() / 1000) + 300;
+  let pairCalls = 0;
+  const device = { id: 7, name: "폰", role: "control", last_seen_at: null, last_ip: "" };
+  statusPayload = () => {
+    pairCalls += 1;
+    const expired = pairCalls === 1;
+    return baseStatus({
+      enabled: true,
+      running: true,
+      transport: "relay",
+      url: "http://relay.example.com/h/HOSTID1234567890",
+      devices: [device],
+      pair: expired
+        ? { link: "http://relay.example.com/h/H/pair.html#t=old", expires_at: Math.floor(Date.now() / 1000) - 5, expires_in: 0 }
+        : { link: "http://relay.example.com/h/H/pair.html#t=new", expires_at: freshExpiry, expires_in: 300 }
+    });
+  };
+  statusCalls = 0;
+  await globalThis.RemotePanel.refresh();
+  ok(byId("remoteLinkText").value.indexOf("t=new") >= 0,
+     "만료 후 새 링크로 갱신: " + byId("remoteLinkText").value);
+  ok(byId("remotePairMeta").textContent.indexOf("링크 유효 시간") >= 0,
+     "만료 후 카운트다운 복귀: " + byId("remotePairMeta").textContent);
+  ok(byId("remoteQrImg").src.indexOf("e=" + freshExpiry) >= 0,
+     "QR 주소가 새 만료 시각으로 갱신: " + byId("remoteQrImg").src);
+  ok(statusCalls >= 2, "만료 시 상태 재조회 발생: " + statusCalls);
+
+  // ⑥ "기기 모두 회수" 버튼 → 전체 회수 API 1회 호출
+  elements.remoteRevokeAllBtn.addEventListener = function (name, handler) {
+    this._handler = handler;
+  };
+  globalThis.RemotePanel.init();
+  ok(typeof elements.remoteRevokeAllBtn._handler === "function", "전체 회수 핸들러 바인딩");
+  elements.remoteRevokeAllBtn._handler();
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  ok(revokeAllCalled === 1, "전체 회수 API 호출: " + revokeAllCalled);
 
   console.log("FAILURES: " + (failures.length ? failures.join(", ") : "none") + " (" + passed + " passed)");
   process.exitCode = failures.length ? 1 : 0;

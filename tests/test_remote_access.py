@@ -187,6 +187,76 @@ def test_qr_requires_active_pair_link(local_client):
     assert local_client.get("/api/remote/qr.png").status_code == 404
 
 
+def test_status_reissues_expired_pair_link(local_client):
+    """원격이 켜져 있으면 만료된 링크를 상태 조회 때 자동 재발급한다(막다른 길 제거)."""
+    enable_remote(local_client)
+    remote_access.issue_pair_token(ttl=-1)  # 즉시 만료
+    assert remote_access.pair_state()["active"] is False
+
+    payload = local_client.get("/api/remote/status").json()
+    assert payload["pair"] is not None
+    assert payload["pair"]["expires_in"] > 0
+    assert payload["pair"]["link"].startswith("http")
+    assert remote_access.pair_state()["active"] is True
+
+
+def test_status_keeps_active_pair_link(local_client):
+    """활성 링크는 건드리지 않는다(진행 중인 QR 스캔이 깨지지 않게)."""
+    enable_remote(local_client)
+    first = local_client.get("/api/remote/status").json()["pair"]["link"]
+    second = local_client.get("/api/remote/status").json()["pair"]["link"]
+    assert first == second
+
+
+def test_status_does_not_reissue_when_remote_disabled(local_client):
+    enable_remote(local_client)
+    local_client.post("/api/remote/disable")
+    payload = local_client.get("/api/remote/status").json()
+    assert payload["pair"] is None
+    assert remote_access.pair_state()["active"] is False
+
+
+def test_qr_is_available_again_after_expiry(local_client, remote_client):
+    """링크가 만료돼도 데스크톱 화면을 다시 열면 QR 이 살아 있다."""
+    payload = enable_remote(local_client)
+    token = pair_token_from_link(payload["pair"]["link"])
+    remote_access.issue_pair_token(ttl=-1)
+    assert local_client.get("/api/remote/qr.png").status_code == 404
+
+    local_client.get("/api/remote/status")  # 화면 갱신
+    assert local_client.get("/api/remote/qr.png").status_code == 200
+    fresh = pair_token_from_link(local_client.get("/api/remote/status").json()["pair"]["link"])
+    assert fresh != token
+    assert remote_client.post("/api/pair/claim", json={"t": token}).status_code == 401
+    assert remote_client.post("/api/pair/claim", json={"t": fresh, "name": "폰"}).status_code == 200
+
+
+def test_revoke_all_devices_drops_every_token(local_client, remote_client):
+    first = pair_device(local_client, remote_client, name="폰1")
+    rotated = local_client.post("/api/remote/rotate").json()
+    other = TestClient(server.app, client=("198.51.100.9", 51236))
+    claimed = other.post(
+        "/api/pair/claim",
+        json={"t": pair_token_from_link(rotated["pair"]["link"]), "name": "폰2"},
+    )
+    assert claimed.status_code == 200, claimed.text
+    assert len(remote_access.list_devices()) == 2
+
+    response = local_client.delete("/api/remote/devices")
+    assert response.status_code == 200
+    assert response.json()["revoked"] == 2
+    for token in (first["device_token"], claimed.json()["device_token"]):
+        assert remote_client.get("/api/settings", headers=auth(token)).status_code == 401
+
+
+def test_revoke_all_requires_desktop(local_client, remote_client):
+    claimed = pair_device(local_client, remote_client)
+    response = remote_client.delete(
+        "/api/remote/devices", headers=auth(claimed["device_token"])
+    )
+    assert response.status_code == 403
+
+
 # --- 릴레이 전용 리스너(M2) ----------------------------------------------
 def test_remote_listener_forces_remote_classification(local_client):
     """릴레이 리스너는 TCP peer 가 loopback 이어도 원격으로 취급해야 한다."""

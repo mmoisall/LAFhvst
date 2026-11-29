@@ -1,7 +1,20 @@
 (function (window) {
   "use strict";
 
-  var BASE_URL = window.location.origin;
+  // 앱이 서브패스에 마운트될 수 있다(릴레이: `https://relay/h/<host_id>/`).
+  // 이때 `/api/...` 를 origin 루트로 보내면 404 이므로, 자기 스크립트 위치에서 base 를 역산한다.
+  function resolveBaseUrl() {
+    var script = typeof document !== "undefined" ? document.currentScript : null;
+    if (script && script.src) {
+      var index = script.src.indexOf("/js/api.js");
+      if (index > 0) {
+        return script.src.slice(0, index);
+      }
+    }
+    return window.location.origin;
+  }
+
+  var BASE_URL = resolveBaseUrl();
   var TOKEN_KEY = "lafDeviceToken";
   var PAIR_PAGE = "/pair.html";
 
@@ -26,10 +39,11 @@
   }
 
   function redirectToPairing() {
-    if (window.location.pathname === PAIR_PAGE) {
+    // 이미 페어링 화면이면 다시 보내지 않는다(무한 리다이렉트 방지). 서브패스 배포도 고려한다.
+    if (window.location.pathname.slice(-PAIR_PAGE.length) === PAIR_PAGE) {
       return;
     }
-    window.location.replace(PAIR_PAGE);
+    window.location.replace(BASE_URL + PAIR_PAGE);
   }
 
   var E2E_DEVICE_KEY = "lafE2EDeviceId";
@@ -199,6 +213,7 @@
     var controller = null;
     var timer = null;
     var retry = 0;
+    var lastEventId = "";
 
     function schedule() {
       if (stopped) {
@@ -212,16 +227,22 @@
     function dispatchFrame(frame) {
       var event = "message";
       var data = [];
+      var eventId = "";
       frame.split("\n").forEach(function (line) {
         if (line.indexOf(":") === 0) {
           return; // 주석/하트비트
         }
-        if (line.indexOf("event:") === 0) {
+        if (line.indexOf("id:") === 0) {
+          eventId = line.slice(3).trim();
+        } else if (line.indexOf("event:") === 0) {
           event = line.slice(6).trim();
         } else if (line.indexOf("data:") === 0) {
           data.push(line.slice(5).trim());
         }
       });
+      if (eventId) {
+        lastEventId = eventId; // 재연결 시 중복 수신을 막는 커서
+      }
       if (!data.length || !options.onEvent) {
         return;
       }
@@ -266,10 +287,24 @@
       if (token) {
         headers["Authorization"] = "Bearer " + token;
       }
+      if (lastEventId) {
+        headers["Last-Event-ID"] = lastEventId; // 끊긴 지점부터 이어받는다
+      }
       fetch(BASE_URL + "/api/events", {
         headers: headers,
         signal: controller ? controller.signal : undefined
       }).then(function (response) {
+        if (response.status === 401) {
+          // 기기가 회수·만료됐다. 재시도로는 회복되지 않으므로 페어링 화면으로 보낸다.
+          stopped = true;
+          setDeviceToken("");
+          clearE2ESession();
+          redirectToPairing();
+          if (options.onError) {
+            options.onError(new Error("기기 인증이 필요합니다. 페어링을 다시 진행하세요."));
+          }
+          return null;
+        }
         if (!response.ok || !response.body) {
           throw new Error("event stream failed: " + response.status);
         }
@@ -326,8 +361,12 @@
     remoteRevokeDevice: function (id) {
       return request("/api/remote/devices/" + encodeId(id), { method: "DELETE" });
     },
-    remoteQrUrl: function () {
-      return BASE_URL + "/api/remote/qr.png?ts=" + Date.now();
+    remoteRevokeAllDevices: function () {
+      return request("/api/remote/devices", { method: "DELETE" });
+    },
+    remoteQrUrl: function (expiresAt) {
+      // 만료 시각을 키로 쓴다 — 링크가 갱신되면 브라우저가 새 QR 을 받아온다.
+      return BASE_URL + "/api/remote/qr.png?e=" + encodeId(expiresAt || Date.now());
     },
     pairClaim: function (token, name) {
       return request("/api/pair/claim", {

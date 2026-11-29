@@ -174,10 +174,33 @@ _e2e_counters: dict[int, int] = {}
 _e2e_counter_lock = threading.Lock()
 
 
-def _sse_message(event: str, data) -> bytes:
+def _sse_message(event: str, data, event_id: int | None = None) -> bytes:
+    prefix = "" if event_id is None else "id: %d\n" % int(event_id)
     return (
-        "event: " + event + "\ndata: " + json.dumps(data, ensure_ascii=False, default=str) + "\n\n"
+        prefix
+        + "event: "
+        + event
+        + "\ndata: "
+        + json.dumps(data, ensure_ascii=False, default=str)
+        + "\n\n"
     ).encode("utf-8")
+
+
+def _sse_resume_seq(request: Request) -> int:
+    """재연결 시 이어받을 시퀀스. 브라우저/클라이언트가 보낸 `Last-Event-ID` 를 쓴다.
+
+    이 값이 없으면 0 부터(버퍼에 남은 기록 전부) 보낸다 — 새로 접속한 화면이 과거 이벤트를
+    한 번 받아 상태를 맞추게 하기 위해서다. 재연결에서는 중복 전송을 막는다.
+    """
+    raw = ""
+    try:
+        raw = request.headers.get("last-event-id") or ""
+    except Exception:  # 헤더가 없는 대역(테스트 스텁 등)
+        return 0
+    try:
+        return max(0, int(str(raw).strip() or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 _tasks: set = set()
@@ -694,6 +717,21 @@ def _remote_pair_payload() -> dict | None:
     }
 
 
+def _remote_ensure_pair_link() -> None:
+    """원격 접속이 켜져 있는 동안 페어링 링크가 항상 살아 있게 한다.
+
+    활성 토큰은 5분이면 만료된다. 재발급을 사용자 클릭에만 맡기면 데스크톱 화면이
+    만료됨 상태로 남아, 나중에 기기를 추가하려는 사용자가 이유를 알 수 없는 막다른 길에
+    빠진다. 데스크톱(loopback)에서 상태를 조회할 때 만료된 경우에만 새로 발급한다
+    (활성 토큰은 건드리지 않으므로 진행 중인 스캔을 방해하지 않는다).
+    """
+    if not SETTINGS.get("remoteEnabled"):
+        return
+    if remote_access.pair_state().get("active"):
+        return
+    remote_access.issue_pair_token()
+
+
 async def _remote_start_transport() -> dict:
     """릴레이 연결 기동. 릴레이 미설정이면 LAN 전용으로 표시한다."""
     from core import remote_tunnel
@@ -1011,6 +1049,7 @@ def remote_status(request: Request) -> dict:
         "pair": None,
     }
     if device is None:  # 기기 목록/페어링 정보는 데스크톱에서만 본다
+        _remote_ensure_pair_link()
         payload["devices"] = remote_access.list_devices()
         payload["pair"] = _remote_pair_payload()
     else:
@@ -1063,6 +1102,18 @@ def remote_revoke_device(device_id: int, request: Request) -> dict:
             "INFO", "remote", "원격 기기를 회수했습니다. · id=%d" % device_id, scope="remote"
         )
     return {"ok": revoked}
+
+
+@app.delete("/api/remote/devices")
+def remote_revoke_all_devices(request: Request) -> dict:
+    """등록된 원격 기기를 한 번에 회수한다(분실·기기 교체 시)."""
+    _require_local_client(request)
+    revoked = remote_access.revoke_all()
+    if revoked:
+        error_logger.log(
+            "INFO", "remote", "원격 기기를 모두 회수했습니다. · %d대" % revoked, scope="remote"
+        )
+    return {"ok": True, "revoked": revoked}
 
 
 @app.get("/api/remote/qr.png")
@@ -1295,17 +1346,21 @@ async def api_events(request: Request) -> Response:
 
     - 하트비트를 `SSE_HEARTBEAT_SECONDS` 마다 보낸다(릴레이/프록시의 무진행 타임아웃 60초보다 짧게).
     - 동시 연결 수를 `SSE_MAX_CLIENTS` 로 제한한다(로컬 앱 보호).
+    - 감시 이벤트에는 `id:`(시퀀스)를 붙이고, 재연결 시 `Last-Event-ID` 로 이어받는다
+      (끊겼다 붙어도 같은 이벤트가 두 번 오지 않고, 그 사이 이벤트도 유실되지 않는다).
     """
     _require_scope(request, "view")
     global _sse_clients
     if _sse_clients >= SSE_MAX_CLIENTS:
         raise HTTPException(status_code=503, detail="이벤트 스트림 연결이 너무 많습니다.")
 
+    resume_seq = _sse_resume_seq(request)
+
     async def stream():
         global _sse_clients
         _sse_clients += 1
         last_dashboard = ""
-        last_seq = 0
+        last_seq = resume_seq
         last_sent = time.time()
         try:
             yield b": connected\n\n"
@@ -1329,7 +1384,7 @@ async def api_events(request: Request) -> Response:
                         sent = True
                 for event in browser_watcher.events_since(last_seq):
                     last_seq = max(last_seq, int(event.get("seq") or 0))
-                    yield _sse_message("watcher", event)
+                    yield _sse_message("watcher", event, event_id=last_seq)
                     sent = True
                 if sent:
                     last_sent = time.time()

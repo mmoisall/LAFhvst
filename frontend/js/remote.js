@@ -1,7 +1,9 @@
 (function (window, document) {
   "use strict";
 
-  var state = { status: null, refreshTimer: null, countdownTimer: null };
+  var state = { status: null, refreshTimer: null, countdownTimer: null, qrKey: "", expiryRefreshAt: 0 };
+  // 만료된 링크를 다시 받아오는 최소 간격(1초 타이머가 매초 요청하지 않게).
+  var EXPIRY_REFRESH_MS = 10000;
 
   function byId(id) {
     return document.getElementById(id);
@@ -77,7 +79,8 @@
     }
     var left = Math.max(0, Math.round(pair.expires_at - Date.now() / 1000));
     if (left <= 0) {
-      el.textContent = "페어링 링크 만료됨 · QR 재발급 필요";
+      el.textContent = "페어링 링크 만료됨 · 새 링크를 발급하는 중…";
+      refreshExpiredLink();
       return;
     }
     var minutes = Math.floor(left / 60);
@@ -130,9 +133,14 @@
     }
     if (qr) {
       if (status.pair) {
-        qr.src = window.API.remoteQrUrl();
+        var qrKey = window.API.remoteQrUrl(status.pair.expires_at);
+        if (state.qrKey !== qrKey) {
+          state.qrKey = qrKey;
+          qr.src = qrKey;
+        }
         qr.classList.remove("hidden");
       } else {
+        state.qrKey = "";
         qr.removeAttribute("src");
         qr.classList.add("hidden");
       }
@@ -172,6 +180,20 @@
       .catch(function (error) {
         setStateText(error.message || "원격 접속 상태를 불러오지 못했습니다.");
       });
+  }
+
+  function refreshExpiredLink() {
+    // 원격 접속이 켜져 있으면 서버가 상태 조회 때 만료된 링크를 자동 재발급한다.
+    // (설정 화면이 "만료됨" 에서 멈춰 기기를 추가할 수 없는 막다른 길을 없앤다.)
+    if (!state.status || !state.status.enabled) {
+      return;
+    }
+    var now = Date.now();
+    if (now - state.expiryRefreshAt < EXPIRY_REFRESH_MS) {
+      return;
+    }
+    state.expiryRefreshAt = now;
+    refresh();
   }
 
   function applyResult(payload) {
@@ -245,6 +267,23 @@
     });
   }
 
+  function revokeAllDevices() {
+    var count = (state.status && state.status.devices ? state.status.devices.length : 0);
+    if (!count) {
+      toast("회수할 기기가 없습니다.", "info");
+      return;
+    }
+    if (!window.confirm("등록된 기기 " + count + "대의 원격 접속을 모두 회수할까요?\n회수된 기기는 다시 페어링해야 합니다.")) {
+      return;
+    }
+    withTimeout(window.API.remoteRevokeAllDevices(), "전체 회수").then(function (payload) {
+      toast((payload && payload.revoked ? payload.revoked : count) + "대를 회수했습니다.", "success");
+      refresh();
+    }).catch(function (error) {
+      toast(error.message || "전체 회수 실패", "error");
+    });
+  }
+
   function settingsVisible() {
     var panel = byId("view-settings");
     return Boolean(panel && panel.classList.contains("active"));
@@ -262,6 +301,10 @@
     var copyBtn = byId("remoteCopyLinkBtn");
     if (copyBtn) {
       copyBtn.addEventListener("click", copyLink);
+    }
+    var revokeAllBtn = byId("remoteRevokeAllBtn");
+    if (revokeAllBtn) {
+      revokeAllBtn.addEventListener("click", revokeAllDevices);
     }
     refresh();
     state.countdownTimer = window.setInterval(renderCountdown, 1000);
