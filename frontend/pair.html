@@ -295,6 +295,15 @@
 
       var parts = fragment();
       var token = parts.t || "";
+      if (token) {
+        // 일회용 토큰이 주소창·방문 기록·공유/스크린샷에 남지 않도록 읽은 즉시 지운다.
+        // 값은 이미 메모리(token)에 있으므로 등록 흐름에는 영향이 없다.
+        try {
+          window.history.replaceState(null, "", BASE_PATH + "/pair.html");
+        } catch (error) {
+          /* history 를 못 쓰는 환경은 무시 */
+        }
+      }
       var existing = "";
       try {
         existing = window.localStorage.getItem(TOKEN_KEY) || "";

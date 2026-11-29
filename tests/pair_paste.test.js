@@ -354,6 +354,23 @@ async function scenario() {
   ok(claimCalls[0] && claimCalls[0].body.v === undefined,
      "암호화 불가 시 평문(v1) 요청: " + JSON.stringify(claimCalls[0] && claimCalls[0].body));
 
+  // 12) 해시로 받은 일회용 토큰은 읽은 즉시 주소창에서 지운다(기록·공유·스크린샷 노출 방지).
+  claimCalls = [];
+  delete store.lafDeviceToken;
+  claimResult = { status: 401, body: { detail: "페어링 토큰이 유효하지 않거나 만료되었습니다." } };
+  const replaced = [];
+  globalThis.history = { replaceState: (_state, _title, url) => { replaced.push(String(url)); } };
+  globalThis.location.pathname = "/pair.html";
+  globalThis.location.hash = "#t=" + TOKEN + "&n=LAFhvst";
+  new Function(mainScript)();
+  ok(replaced.indexOf("/pair.html") >= 0,
+     "토큰을 읽은 즉시 주소 정리: " + JSON.stringify(replaced));
+  for (let i = 0; i < 6; i += 1) {
+    await flush();
+  }
+  ok(claimCalls.length === 1 && claimCalls[0].body.t === TOKEN,
+     "주소를 지워도 등록 요청은 유효: " + JSON.stringify(claimCalls[0] && claimCalls[0].body));
+
   console.log("FAILURES: " + (failures.length ? failures.join(", ") : "none") + " (" + passed + " passed)");
   process.exitCode = failures.length ? 1 : 0;
 }
