@@ -95,6 +95,8 @@
   --accent-border: rgba(234, 88, 12, 0.40);
   --accent-glow: 0 0 0 3px rgba(234, 88, 12, 0.18);
   --accent-flash: rgba(234, 88, 12, 0.22);
+  --selection-bg: rgba(234, 88, 12, 0.25);
+  --selection-text: var(--text);
   --domain-inherited-tag: #15803d;
   --domain-inherited-prop: #0d9488;
   --domain-inherited-prop-soft: rgba(13, 148, 136, 0.10);
@@ -166,6 +168,8 @@
   --accent-border: rgba(180, 83, 9, 0.42);
   --accent-glow: 0 0 0 3px rgba(180, 83, 9, 0.16);
   --accent-flash: rgba(180, 83, 9, 0.25);
+  --selection-bg: rgba(180, 83, 9, 0.28);
+  --selection-text: var(--text);
   --domain-inherited-tag: #4d7c0f;
   --domain-inherited-prop: #3f6f5f;
   --domain-inherited-prop-soft: rgba(63, 111, 95, 0.10);
@@ -242,6 +246,8 @@
   --accent-border: rgba(249, 115, 22, 0.45);
   --accent-glow: 0 0 0 3px rgba(249, 115, 22, 0.24);
   --accent-flash: rgba(249, 115, 22, 0.35);
+  --selection-bg: rgba(249, 115, 22, 0.40);
+  --selection-text: #ffffff;
   --domain-inherited-tag: #22c55e;
   --domain-inherited-prop: #5eead4;
   --domain-inherited-prop-soft: rgba(94, 234, 212, 0.10);
@@ -313,6 +319,9 @@
   --accent-border: rgba(168, 85, 247, 0.50);
   --accent-glow: 0 0 0 3px rgba(168, 85, 247, 0.30);
   --accent-flash: rgba(168, 85, 247, 0.35);
+  --selection-bg: rgba(168, 85, 247, 0.45);
+  --selection-text: #ffffff;
+  --scrollbar-thumb: rgba(168, 85, 247, 0.35);
   --domain-inherited-tag: #34d399;
   --domain-inherited-prop: #67e8f9;
   --domain-inherited-prop-soft: rgba(103, 232, 249, 0.12);
@@ -384,6 +393,9 @@
   --accent-border: rgba(74, 222, 128, 0.45);
   --accent-glow: 0 0 0 3px rgba(74, 222, 128, 0.22);
   --accent-flash: rgba(74, 222, 128, 0.30);
+  --selection-bg: rgba(74, 222, 128, 0.35);
+  --selection-text: #06120a;
+  --scrollbar-thumb: rgba(74, 222, 128, 0.30);
   --domain-inherited-tag: #4ade80;
   --domain-inherited-prop: #86efac;
   --domain-inherited-prop-soft: rgba(134, 239, 172, 0.10);
