@@ -34,6 +34,8 @@ PEER_DEFAULTS = {
     "peerNodes": [],
     "peerVerify": True,
     "peerOverwrite": False,
+    "peerConflict": "",
+    "peerAdoptRemote": False,
     "peerAutoSync": False,
     "peerAutoSyncHours": 6,
     "peerSyncAlt": True,
@@ -736,7 +738,13 @@ def test_match_sources_pairs_and_unmatched():
 
 def test_plan_sync_empty_indexes():
     plan = peer_sync.plan_sync({}, {})
-    assert plan == {"pull": [], "push": [], "conflicts": [], "same": 0}
+    assert plan == {
+        "pull": [],
+        "push": [],
+        "conflicts": [],
+        "same": 0,
+        "conflict_actions": {"skip": 0, "pull": 0, "push": 0},
+    }
 
 
 # ---------------------------------------------------------------- 접속 상태 진단
@@ -1030,7 +1038,7 @@ def test_friend_gaps_preview_uses_sync_settings(local_client, friend_row, monkey
 
     assert body["ok"] is True
     assert captured["dry_run"] is True
-    assert captured["overwrite"] is True
+    assert captured["conflict"] == "pull"  # 예전 overwrite 설정도 같은 정책으로 해석
     assert captured["verify"] is False
 
 
@@ -1042,7 +1050,7 @@ def test_friend_gaps_preview_defaults_match_settings(local_client, friend_row, m
 
     local_client.get("/api/friends/%d/gaps" % friend_row)
 
-    assert captured["overwrite"] is False
+    assert captured["conflict"] == "skip"
     assert captured["verify"] is True
 
 
@@ -1056,5 +1064,279 @@ def test_friend_sync_dry_run_uses_sync_settings(local_client, friend_row, monkey
 
     assert response.status_code == 200, response.text
     assert captured["dry_run"] is True
-    assert captured["overwrite"] is True
+    assert captured["conflict"] == "pull"
     assert captured["verify"] is False
+
+
+# ---------------------------------------------------------------- 충돌 정책
+def test_normalize_conflict_variants():
+    assert peer_sync.normalize_conflict("PULL") == "pull"
+    assert peer_sync.normalize_conflict(" Push ") == "push"
+    assert peer_sync.normalize_conflict("bogus", True) == "pull"
+    assert peer_sync.normalize_conflict(None, False) == "skip"
+    assert peer_sync.normalize_conflict("") == "skip"
+
+
+def _entry(rel, size, kind="media", sha1=""):
+    return {"rel": rel, "kind": kind, "size": size, "mtime": 1.0, "sha1": sha1}
+
+
+def test_plan_sync_push_policy_sends_my_version():
+    local = {"a.jpg": _entry("a.jpg", 3)}
+    remote = {"a.jpg": _entry("a.jpg", 5)}
+    plan = peer_sync.plan_sync(local, remote, conflict="push")
+
+    assert plan["pull"] == []
+    assert [item["rel"] for item in plan["push"]] == ["a.jpg"]
+    assert plan["conflicts"][0]["action"] == "push"
+    assert plan["conflict_actions"] == {"skip": 0, "pull": 0, "push": 1}
+
+
+def test_plan_sync_skip_policy_keeps_conflict_unresolved():
+    local = {"a.jpg": _entry("a.jpg", 3)}
+    remote = {"a.jpg": _entry("a.jpg", 5)}
+    plan = peer_sync.plan_sync(local, remote)
+
+    assert plan["pull"] == [] and plan["push"] == []
+    assert plan["conflicts"][0]["action"] == "skip"
+    assert plan["conflict_actions"]["skip"] == 1
+    assert plan["same"] == 0
+
+
+def test_plan_sync_pull_policy_moves_conflict_into_pull():
+    local = {"a.jpg": _entry("a.jpg", 3)}
+    remote = {"a.jpg": _entry("a.jpg", 5)}
+    plan = peer_sync.plan_sync(local, remote, conflict="pull")
+
+    assert [item["rel"] for item in plan["pull"]] == ["a.jpg"]
+    assert plan["push"] == []
+    assert plan["conflict_actions"]["pull"] == 1
+
+
+def test_plan_sync_overwrite_flag_still_means_pull():
+    local = {"a.jpg": _entry("a.jpg", 3)}
+    remote = {"a.jpg": _entry("a.jpg", 5)}
+    plan = peer_sync.plan_sync(local, remote, overwrite=True)
+
+    assert [item["rel"] for item in plan["pull"]] == ["a.jpg"]
+    assert plan["conflict_actions"]["pull"] == 1
+
+
+# ---------------------------------------------------------------- 소스 편입
+def test_adopt_remote_sources_creates_only_missing_ones(monkeypatch):
+    created = []
+
+    monkeypatch.setattr(
+        peer_sync,
+        "local_sources",
+        lambda _session: [
+            {"site": "twitter", "key": "k1", "name": "이미 있음", "directory": ""}
+        ],
+    )
+
+    def fake_create(_session, payload):
+        created.append(payload)
+        return {"id": len(created), **payload}
+
+    monkeypatch.setattr(peer_sync.models, "create_source", fake_create)
+    monkeypatch.setattr(
+        peer_sync,
+        "find_local_source",
+        lambda _session, site, key: {
+            "site": site,
+            "key": key,
+            "name": "새 소스",
+            "directory": "/tmp/new",
+        },
+    )
+
+    pairs, errors = peer_sync.adopt_remote_sources(
+        None,
+        [
+            {"site": "twitter", "key": "k1", "name": "이미 있음", "url": "http://x/1"},
+            {"site": "twitter", "key": "k2", "name": "새 소스", "url": "http://x/2"},
+            {"site": "twitter", "key": "k3", "name": "URL 없음", "url": ""},
+        ],
+    )
+
+    assert errors == []
+    assert [item["key"] for item in created] == ["k2"]
+    assert created[0]["url"] == "http://x/2"
+    assert [remote["key"] for _local, remote in pairs] == ["k2"]
+
+
+def test_adopt_remote_sources_reports_creation_failure(monkeypatch):
+    monkeypatch.setattr(peer_sync, "local_sources", lambda _session: [])
+
+    def boom(_session, _payload):
+        raise RuntimeError("db locked")
+
+    monkeypatch.setattr(peer_sync.models, "create_source", boom)
+
+    pairs, errors = peer_sync.adopt_remote_sources(
+        None, [{"site": "twitter", "key": "k9", "name": "x", "url": "http://x/9"}]
+    )
+
+    assert pairs == []
+    assert errors and "k9" in errors[0] and "db locked" in errors[0]
+
+
+def test_adopt_remote_sources_writes_real_source_row():
+    session = server._session()
+    item = {
+        "site": "testsite",
+        "key": "adopt-1",
+        "name": "편입 소스",
+        "url": "https://example.com/u/1",
+    }
+    try:
+        pairs, errors = peer_sync.adopt_remote_sources(session, [item])
+        assert errors == []
+        assert len(pairs) == 1
+        local, remote = pairs[0]
+        assert (local["site"], local["key"]) == ("testsite", "adopt-1")
+        assert local["url"] == "https://example.com/u/1"
+        assert local["name"] == "편입 소스"
+        assert local["directory"]
+
+        again, again_errors = peer_sync.adopt_remote_sources(session, [item])
+        assert again == [] and again_errors == []
+    finally:
+        session.execute(
+            delete(models.Source).where(models.Source.key == "adopt-1")
+        )
+        session.commit()
+        session.close()
+
+
+def test_sync_peer_previews_adoption_for_remote_only_source(stub_server, monkeypatch):
+    url, httpd = stub_server
+    httpd.sources = [
+        {"site": "twitter", "key": "k9", "name": "새 소스", "url": "http://example/9"}
+    ]
+    httpd.manifest_files = [{"rel": "only.png", "kind": "media", "size": 12, "mtime": 1}]
+    monkeypatch.setattr(peer_sync, "local_sources", lambda _session: [])
+
+    report = peer_sync.sync_peer(
+        {"id": 1, "name": "stub", "url": url, "token": OWNER_TOKEN},
+        {"dry_run": True, "timeout": 5.0, "adopt": True},
+    )
+
+    assert report["ok"] is True
+    assert report["adopted"] == [
+        {
+            "site": "twitter",
+            "key": "k9",
+            "name": "새 소스",
+            "url": "http://example/9",
+            "planned": True,
+        }
+    ]
+    assert report["unmatched_remote"] == []
+    entry = report["sources"][0]
+    assert entry["adopted"] is True
+    assert entry["pull"] == 1
+    assert entry["pull_samples"][0]["rel"] == "only.png"
+
+
+def test_sync_peer_adopts_and_pulls_source(stub_server, monkeypatch, tmp_path):
+    url, httpd = stub_server
+    httpd.sources = [
+        {"site": "twitter", "key": "k9", "name": "새 소스", "url": "http://example/9"}
+    ]
+    httpd.manifest_files = [{"rel": "only.png", "kind": "media", "size": 12, "mtime": 1}]
+    root = tmp_path / "adopted"
+    monkeypatch.setattr(peer_sync, "local_sources", lambda _session: [])
+
+    def fake_adopt(_session, items):
+        local = {"site": "twitter", "key": "k9", "name": "새 소스", "directory": str(root)}
+        return [(local, item) for item in items], []
+
+    monkeypatch.setattr(peer_sync, "adopt_remote_sources", fake_adopt)
+
+    report = peer_sync.sync_peer(
+        {"id": 1, "name": "stub", "url": url, "token": OWNER_TOKEN},
+        {"timeout": 5.0, "adopt": True},
+    )
+
+    assert report["ok"] is True
+    assert report["adopted"][0]["planned"] is False
+    assert report["adopted"][0]["directory"] == str(root)
+    assert report["unmatched_remote"] == []
+    entry = report["sources"][0]
+    assert entry["adopted"] is True and entry["pull"] == 1
+    assert (root / "only.png").read_bytes() == b"payload-data"
+
+
+def test_sync_peer_skips_adoption_without_share_permission(stub_server, monkeypatch):
+    url, httpd = stub_server
+    httpd.sources = [
+        {"site": "twitter", "key": "k9", "name": "새 소스", "url": "http://example/9"}
+    ]
+    monkeypatch.setattr(peer_sync, "local_sources", lambda _session: [])
+    monkeypatch.setattr(
+        peer_sync.PeerClient,
+        "ping",
+        lambda _self: {
+            "ok": True,
+            "name": "stub",
+            "allows": {"share_sources": True, "share_files": False},
+        },
+    )
+
+    report = peer_sync.sync_peer(
+        {"id": 1, "name": "stub", "url": url, "token": OWNER_TOKEN},
+        {"dry_run": True, "timeout": 5.0, "adopt": True},
+    )
+
+    assert report["adopted"] == []
+    assert any("소스를 만들지 않았" in text for text in report["errors"])
+    assert report["ok"] is False
+
+
+def test_sync_peer_only_filter_limits_unmatched_lists(stub_server, monkeypatch):
+    url, httpd = stub_server
+    httpd.sources = [
+        {"site": "twitter", "key": "k1", "name": "매칭", "url": "http://x/1"},
+        {"site": "twitter", "key": "k2", "name": "다른 소스", "url": "http://x/2"},
+    ]
+    monkeypatch.setattr(
+        peer_sync,
+        "local_sources",
+        lambda _session: [
+            {"site": "twitter", "key": "k1", "name": "매칭", "directory": ""}
+        ],
+    )
+
+    report = peer_sync.sync_peer(
+        {"id": 1, "name": "stub", "url": url, "token": OWNER_TOKEN},
+        {"dry_run": True, "timeout": 5.0, "sites": ["twitter:k1"]},
+    )
+
+    assert report["unmatched_remote"] == []
+    assert len(report["sources"]) == 1
+
+
+def test_friend_gaps_passes_site_filter(local_client, friend_row, monkeypatch):
+    captured = _capture_sync(monkeypatch)
+    _mark_online(friend_row)
+
+    local_client.get("/api/friends/%d/gaps" % friend_row, params={"sites": ["twitter:k1"]})
+
+    assert captured["sites"] == ["twitter:k1"]
+
+
+def test_friend_settings_save_conflict_and_adopt(local_client):
+    body = local_client.post(
+        "/api/friends/settings", json={"conflict": "push", "adopt": True}
+    ).json()
+
+    assert body["settings"]["conflict"] == "push"
+    assert body["settings"]["adopt"] is True
+    assert body["settings"]["overwrite"] is False
+    assert server.SETTINGS["peerConflict"] == "push"
+    assert server.SETTINGS["peerAdoptRemote"] is True
+
+    legacy = local_client.post("/api/friends/settings", json={"overwrite": True}).json()
+    assert legacy["settings"]["conflict"] == "pull"
+    assert server.SETTINGS["peerAdoptRemote"] is True

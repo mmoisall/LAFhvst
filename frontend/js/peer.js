@@ -176,6 +176,18 @@
     }
   }
 
+  function setSelected(id, value) {
+    var el = byId(id);
+    if (el) {
+      el.value = value || "skip";
+    }
+  }
+
+  function selectedValue(id, fallback) {
+    var el = byId(id);
+    return (el && el.value) || fallback;
+  }
+
   // ---- 데이터 조회 ------------------------------------------------------
 
   function findFriend(id) {
@@ -1160,20 +1172,32 @@
 
   function reportTotalsHtml(report) {
     var totals = report.totals || {};
+    var adopted = (report.adopted || []).length;
     return '<div class="peer-report-totals">' +
       "<span>당김 <b>" + fmtNumber(totals.pull) + "</b></span>" +
       "<span>밀어줌 <b>" + fmtNumber(totals.push) + "</b></span>" +
       "<span>충돌 <b>" + fmtNumber(totals.conflicts) + "</b></span>" +
+      (adopted ? "<span>새 소스 <b>" + fmtNumber(adopted) + "</b></span>" : "") +
       "<span>오류 <b>" + fmtNumber(totals.errors) + "</b></span>" +
       "<span>용량 " + fmtBytes(totals.bytes) + "</span>" +
       "</div>";
   }
 
-  function conflictDetail(sample) {
-    if (sample.reason === "meta") {
-      return "메타데이터 내용 다름";
+  function conflictActionLabel(action) {
+    if (action === "pull") {
+      return "원격 우선";
     }
-    return fmtBytes(sample.local_size) + " ↔ " + fmtBytes(sample.remote_size);
+    if (action === "push") {
+      return "로컬 우선";
+    }
+    return "건너뜀";
+  }
+
+  function conflictDetail(sample) {
+    var reason = sample.reason === "meta"
+      ? "메타데이터 내용 다름"
+      : fmtBytes(sample.local_size) + " ↔ " + fmtBytes(sample.remote_size);
+    return reason + " · " + conflictActionLabel(sample.action);
   }
 
   function sampleListHtml(entry, field, label) {
@@ -1214,12 +1238,19 @@
     var gapHtml = sampleListHtml(entry, "pull_samples", "당길 파일") +
       sampleListHtml(entry, "push_samples", "보낼 파일");
     var label = String(entry.site || "") + (entry.key ? ":" + entry.key : "");
+    var adoptedBadge = entry.adopted
+      ? ' <span class="peer-badge preview">새 소스</span>'
+      : "";
+    var conflictCell = fmtNumber(entry.conflicts);
+    if (entry.conflicts_resolved) {
+      conflictCell += ' <span class="muted">(해결 ' + fmtNumber(entry.conflicts_resolved) + ")</span>";
+    }
     return "<tr>" +
-      '<td class="peer-src-name"><div>' + escapeHtml(entry.name || label) + "</div>" +
+      '<td class="peer-src-name"><div>' + escapeHtml(entry.name || label) + adoptedBadge + "</div>" +
         '<div class="muted">' + escapeHtml(label) + "</div>" + gapHtml + conflictHtml + "</td>" +
       "<td>" + fmtNumber(entry.pull) + "</td>" +
       "<td>" + fmtNumber(entry.push) + "</td>" +
-      "<td>" + fmtNumber(entry.conflicts) + "</td>" +
+      "<td>" + conflictCell + "</td>" +
       "<td>" + fmtNumber(entry.same) + "</td>" +
       "<td>" + fmtBytes(entry.bytes) + "</td>" +
       "<td>" + errHtml + "</td>" +
@@ -1260,6 +1291,17 @@
         }).join("") + "</ul></details>"
       : "";
 
+    var adopted = report.adopted || [];
+    var adoptedHtml = adopted.length
+      ? '<details class="peer-unmatched" open><summary>새로 만든 소스 ' + fmtNumber(adopted.length) +
+        (report.dry_run ? " (미리보기)" : "") + "</summary>" +
+        matchListHtml(adopted, "없음") + "</details>"
+      : "";
+    var policyText = report.conflict
+      ? "충돌 처리: " + conflictActionLabel(report.conflict) +
+        (report.conflict_note ? " · " + report.conflict_note : "")
+      : "";
+
     return '<article class="peer-report-card">' +
       '<header class="peer-report-head"><div><b>' +
         escapeHtml(peer.name || peer.url || "(알 수 없음)") + "</b>" +
@@ -1268,7 +1310,9 @@
       "</div>" + badgeHtml + "</header>" +
       '<p class="muted peer-report-time">' + times + "</p>" +
       reportTotalsHtml(report) +
+      (policyText ? '<p class="muted">' + escapeHtml(policyText) + "</p>" : "") +
       errorsHtml +
+      adoptedHtml +
       tableHtml +
       '<details class="peer-unmatched"><summary>한쪽에만 있는 소스 (로컬 ' +
         fmtNumber((report.unmatched_local || []).length) + " · 원격 " +
@@ -1313,7 +1357,8 @@
     setChecked("friendPresenceToggle", settings.presence_enabled !== false);
     setChecked("friendAutoSyncToggle", settings.auto_sync);
     setChecked("friendVerifyToggle", settings.verify);
-    setChecked("friendOverwriteToggle", settings.overwrite);
+    setSelected("friendConflictSelect", settings.conflict || (settings.overwrite ? "pull" : "skip"));
+    setChecked("friendAdoptToggle", settings.adopt === true);
     setChecked("friendSyncAltToggle", settings.sync_alt !== false);
   }
 
@@ -1322,7 +1367,8 @@
       presence_enabled: byId("friendPresenceToggle").checked,
       auto_sync: byId("friendAutoSyncToggle").checked,
       verify: byId("friendVerifyToggle").checked,
-      overwrite: byId("friendOverwriteToggle").checked,
+      conflict: selectedValue("friendConflictSelect", "skip"),
+      adopt: byId("friendAdoptToggle").checked,
       sync_alt: byId("friendSyncAltToggle").checked
     }).then(function (result) {
       if (state.overview && result && result.settings) {
@@ -1449,7 +1495,8 @@
   function renderManualOptions() {
     var config = state.config || {};
     setChecked("peerVerifyToggle", config.verify);
-    setChecked("peerOverwriteToggle", config.overwrite);
+    setSelected("peerConflictSelect", config.conflict || (config.overwrite ? "pull" : "skip"));
+    setChecked("peerAdoptToggle", config.adopt === true);
     setChecked("peerAutoSyncToggle", config.auto_sync);
     setChecked("peerSyncAltToggle", config.sync_alt);
     var hours = byId("peerAutoSyncHours");
@@ -1528,7 +1575,8 @@
     }
     saveConfig({
       verify: byId("peerVerifyToggle").checked,
-      overwrite: byId("peerOverwriteToggle").checked,
+      conflict: selectedValue("peerConflictSelect", "skip"),
+      adopt: byId("peerAdoptToggle").checked,
       auto_sync: byId("peerAutoSyncToggle").checked,
       auto_sync_hours: hours,
       sync_alt: byId("peerSyncAltToggle").checked
@@ -1536,7 +1584,8 @@
       if (config) {
         if (state.overview && state.overview.settings) {
           state.overview.settings.verify = config.verify;
-          state.overview.settings.overwrite = config.overwrite;
+          state.overview.settings.conflict = config.conflict;
+          state.overview.settings.adopt = config.adopt;
           state.overview.settings.sync_alt = config.sync_alt;
         }
         renderFriendOptions();

@@ -37,6 +37,9 @@ MAX_ERROR_TEXT = 300
 META_HASH_LIMIT = 1024 * 1024
 # 미리보기(공백 비교) 결과에 싣는 파일 샘플 개수 상한.
 SAMPLE_LIMIT = 20
+# 충돌(같은 경로인데 내용이 다름) 처리 정책:
+#   skip=건드리지 않음, pull=원격 것으로 덮어쓰기, push=내 것으로 덮어쓰기.
+CONFLICT_POLICIES = ("skip", "pull", "push")
 
 
 class PeerError(RuntimeError):
@@ -200,6 +203,7 @@ def source_item(session, source) -> dict:
         "site": (source.site or "").strip(),
         "key": str(source.key or "").strip(),
         "name": source.name or source.url or "",
+        "url": str(source.url or "").strip(),
         "directory": directory,
         "exists": os.path.isdir(directory),
     }
@@ -220,6 +224,42 @@ def find_local_source(session, site: str, key: str) -> dict | None:
         if site_key({"site": source.site, "key": source.key}) == identity:
             return source_item(session, source)
     return None
+
+
+def adopt_remote_sources(session, items) -> tuple[list[tuple[dict, dict]], list[str]]:
+    """상대에게만 있는 소스를 내 쪽에 새로 만든다.
+
+    이미 같은 ``(site, key)`` 소스가 있거나 URL 이 없으면 건너뛴다. 만든 소스는
+    디렉터리가 비어 있으므로, 이후 일반 비교 단계에서 상대 파일을 전부 당겨온다.
+
+    반환: ``([(local_item, remote_item), ...], [오류 문구, ...])``.
+    """
+    created: list[tuple[dict, dict]] = []
+    errors: list[str] = []
+    existing = {site_key(item) for item in local_sources(session)}
+    for item in items or []:
+        identity = site_key(item)
+        url = str(item.get("url") or "").strip()
+        if identity is None or not url or identity in existing:
+            continue
+        try:
+            models.create_source(
+                session,
+                {
+                    "site": str(item.get("site") or "").strip(),
+                    "key": str(item.get("key") or "").strip(),
+                    "name": str(item.get("name") or url).strip() or url,
+                    "url": url,
+                },
+            )
+        except Exception as exc:  # DB 오류로 전체 동기화를 멈추지 않는다
+            errors.append("소스 생성 실패(%s): %s" % (key_text(item), _error_text(exc)))
+            continue
+        existing.add(identity)
+        local = find_local_source(session, identity[0], identity[1])
+        if local is not None:
+            created.append((local, item))
+    return created, errors
 
 
 def match_sources(local: list[dict], remote: list[dict]):
@@ -264,18 +304,52 @@ def diff_reason(local_entry: dict, remote_entry: dict) -> str:
     return ""
 
 
-def plan_sync(local_files: dict, remote_files: dict, overwrite: bool = False) -> dict:
+def normalize_conflict(value=None, overwrite: bool = False) -> str:
+    """충돌 처리 정책을 정규화한다(모르는 값은 skip)."""
+    text = str(value or "").strip().lower()
+    if text in CONFLICT_POLICIES:
+        return text
+    return "pull" if overwrite else "skip"
+
+
+def key_text(item) -> str:
+    """``site:key`` 표기(식별 불가면 빈 문자열)."""
+    identity = site_key(item)
+    return "%s:%s" % identity if identity else ""
+
+
+def allows_permission(allows, key: str, default: bool = True) -> bool:
+    """상대가 알려준 권한 목록에서 ``key`` 허용 여부.
+
+    권한 정보를 주지 않는 예전 피어(빈 dict)는 판단하지 않고 시도한다.
+    """
+    if not isinstance(allows, dict) or not allows:
+        return default
+    return bool(allows.get(key, default))
+
+
+def plan_sync(
+    local_files: dict,
+    remote_files: dict,
+    overwrite: bool = False,
+    conflict: str | None = None,
+) -> dict:
     """두 파일 인덱스의 차이를 계산한다.
 
-    - ``pull``: 원격에만 있거나(또는 overwrite 시) 내용이 다른 파일 → 내려받기
+    - ``pull``: 원격에만 있는 파일 → 내려받기
     - ``push``: 로컬에만 있는 파일 → 올려주기
-    - ``conflicts``: 같은 경로인데 내용이 다른 파일 — 기본은 건드리지 않는다
-      (``reason``: ``"size"`` 또는 ``"meta"``)
+    - ``conflicts``: 같은 경로인데 내용이 다른 파일. 처리 정책(``conflict``)에 따라
+      ``action`` 이 ``skip``/``pull``/``push`` 로 정해지고, pull/push 인 경우 해당
+      목록에 함께 들어간다(``reason``: ``"size"`` 또는 ``"meta"``).
     - ``same``: 경로·크기·메타 해시가 같은 파일 수
+
+    ``conflict`` 를 주지 않으면 예전 ``overwrite`` 플래그로 해석한다(True → pull).
     """
+    policy = normalize_conflict(conflict, overwrite)
     pull = []
     push = []
     conflicts = []
+    actions = {name: 0 for name in CONFLICT_POLICIES}
     same = 0
     for rel, rentry in remote_files.items():
         lentry = local_files.get(rel)
@@ -284,17 +358,21 @@ def plan_sync(local_files: dict, remote_files: dict, overwrite: bool = False) ->
             continue
         reason = diff_reason(lentry, rentry)
         if reason:
+            actions[policy] += 1
             conflicts.append(
                 {
                     "rel": rel,
                     "reason": reason,
+                    "action": policy,
                     "local_size": lentry["size"],
                     "remote_size": rentry["size"],
                     "kind": rentry.get("kind") or lentry.get("kind") or "media",
                 }
             )
-            if overwrite:
+            if policy == "pull":
                 pull.append(rentry)
+            elif policy == "push":
+                push.append(lentry)
             continue
         same += 1
     for rel, lentry in local_files.items():
@@ -302,7 +380,13 @@ def plan_sync(local_files: dict, remote_files: dict, overwrite: bool = False) ->
             push.append(lentry)
     pull.sort(key=lambda item: item["rel"])
     push.sort(key=lambda item: item["rel"])
-    return {"pull": pull, "push": push, "conflicts": conflicts, "same": same}
+    return {
+        "pull": pull,
+        "push": push,
+        "conflicts": conflicts,
+        "same": same,
+        "conflict_actions": actions,
+    }
 
 
 def entry_sample(entries, limit: int = SAMPLE_LIMIT) -> list[dict]:
@@ -622,6 +706,8 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
     dry_run = bool(options.get("dry_run", False))
     do_pull = bool(options.get("pull", True))
     do_push = bool(options.get("push", True))
+    adopt = bool(options.get("adopt", False))
+    conflict = normalize_conflict(options.get("conflict"), overwrite)
     only = {str(item).strip().lower() for item in (options.get("sites") or []) if str(item).strip()}
     client = PeerClient(
         peer.get("url"), peer.get("token"), timeout=float(options.get("timeout") or DEFAULT_TIMEOUT)
@@ -637,6 +723,8 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
         },
         "started_at": started,
         "finished_at": None,
+        "conflict": conflict,
+        "adopted": [],
         "sources": [],
         "unmatched_local": [],
         "unmatched_remote": [],
@@ -649,6 +737,7 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
         info = client.ping()
         report["peer"]["name"] = info.get("name") or report["peer"]["name"]
         report["peer"]["version"] = info.get("version")
+        report["peer"]["allows"] = info.get("allows") or {}
         remote_sources = client.sources()
     except PeerError as exc:
         report["ok"] = False
@@ -658,18 +747,80 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
         client.close()
         return report
 
+    allows = report["peer"].get("allows") or {}
+    if conflict == "pull" and not allows_permission(allows, "share_files"):
+        conflict = "skip"
+        report["conflict"] = conflict
+        report["conflict_note"] = "상대가 자료 내려주기를 허용하지 않아 충돌 파일은 건너뜁니다."
+    elif conflict == "push" and not allows_permission(allows, "allow_upload"):
+        conflict = "skip"
+        report["conflict"] = conflict
+        report["conflict_note"] = "상대가 자료 받기를 허용하지 않아 충돌 파일은 건너뜁니다."
+
+    adopt_errors: list[str] = []
     session = get_session()
     try:
         local = local_sources(session)
+        pairs, unmatched_local, unmatched_remote = match_sources(local, remote_sources)
+        if only:
+            pairs = [pair for pair in pairs if key_text(pair[0]).lower() in only]
+            unmatched_local = [item for item in unmatched_local if key_text(item).lower() in only]
+            unmatched_remote = [item for item in unmatched_remote if key_text(item).lower() in only]
+        if adopt and do_pull:
+            candidates = [
+                item
+                for item in unmatched_remote
+                if site_key(item) is not None and str(item.get("url") or "").strip()
+            ]
+            if not allows_permission(allows, "share_files"):
+                adopt_errors.append("상대가 자료 내려주기를 허용하지 않아 소스를 만들지 않았습니다.")
+            elif dry_run:
+                for item in candidates:
+                    report["adopted"].append(
+                        {
+                            "site": str(item.get("site") or ""),
+                            "key": str(item.get("key") or ""),
+                            "name": str(item.get("name") or item.get("url") or ""),
+                            "url": str(item.get("url") or ""),
+                            "planned": True,
+                        }
+                    )
+                    # 아직 로컬 소스가 없으므로 빈 디렉터리로 비교해 "전체 받기" 규모를 보여준다.
+                    pairs.append(
+                        (
+                            {
+                                "site": item.get("site"),
+                                "key": item.get("key"),
+                                "name": item.get("name"),
+                                "directory": "",
+                            },
+                            item,
+                        )
+                    )
+            else:
+                adopted_pairs, adopt_errors = adopt_remote_sources(session, candidates)
+                pairs.extend(adopted_pairs)
+                for local_item, remote_item in adopted_pairs:
+                    report["adopted"].append(
+                        {
+                            "site": str(remote_item.get("site") or ""),
+                            "key": str(remote_item.get("key") or ""),
+                            "name": str(remote_item.get("name") or remote_item.get("url") or ""),
+                            "url": str(remote_item.get("url") or ""),
+                            "directory": str(local_item.get("directory") or ""),
+                            "planned": False,
+                        }
+                    )
+        adopted_keys = {
+            (str(item.get("site") or "").strip().lower(), str(item.get("key") or "").strip())
+            for item in report["adopted"]
+        }
+        if adopted_keys:
+            unmatched_remote = [item for item in unmatched_remote if site_key(item) not in adopted_keys]
     finally:
         session.close()
-    pairs, unmatched_local, unmatched_remote = match_sources(local, remote_sources)
-    if only:
-        pairs = [
-            (item, remote)
-            for item, remote in pairs
-            if ("%s:%s" % (str(item.get("site") or "").lower(), str(item.get("key") or ""))).lower() in only
-        ]
+    report["totals"]["errors"] += len(adopt_errors)
+    report["errors"].extend(adopt_errors)
     report["unmatched_local"] = [
         {"site": item.get("site"), "key": item.get("key"), "name": item.get("name")}
         for item in unmatched_local
@@ -697,9 +848,11 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
             "key": key,
             "name": name,
             "directory": directory,
+            "adopted": site_key({"site": site, "key": key}) in adopted_keys,
             "pull": 0,
             "push": 0,
             "conflicts": 0,
+            "conflicts_resolved": 0,
             "same": 0,
             "bytes": 0,
             "errors": [],
@@ -720,10 +873,14 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
             }
             local_files = manifest_index(local_manifest)
             remote_files = manifest_index(remote_manifest)
-            plan = plan_sync(local_files, remote_files, overwrite=overwrite)
+            plan = plan_sync(local_files, remote_files, conflict=conflict)
             planned_pull = list(plan["pull"]) if do_pull else []
             planned_push = list(plan["push"]) if do_push else []
             entry["conflicts"] = len(plan["conflicts"])
+            entry["conflict_actions"] = plan["conflict_actions"]
+            entry["conflicts_resolved"] = (
+                plan["conflict_actions"]["pull"] if do_pull else 0
+            ) + (plan["conflict_actions"]["push"] if do_push else 0)
             entry["same"] = plan["same"]
             entry["pull_meta"] = count_kind(planned_pull)
             entry["push_meta"] = count_kind(planned_push)

@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="LAFhvst">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=67">
+  <link rel="stylesheet" href="css/style.css?v=68">
 </head>
 <body>
   <main class="app">
@@ -767,8 +767,16 @@
             <input type="checkbox" id="friendVerifyToggle">
           </label>
           <label class="setting-row">
-            <span class="label-help">충돌 시 원격 우선<span class="help-icon" role="button" tabindex="0" data-help="같은 파일이 양쪽에 다를 때 원격 피어의 파일로 덮어씁니다. 끄면 충돌 파일은 건너뜁니다.">?</span></span>
-            <input type="checkbox" id="friendOverwriteToggle">
+            <span class="label-help">충돌 처리<span class="help-icon" role="button" tabindex="0" data-help="같은 파일이 양쪽에 다를 때 무엇을 남길지 정합니다. 건너뛰기=양쪽 모두 그대로, 원격 우선=상대 파일로 덮어쓰기, 로컬 우선=내 파일을 상대에게 덮어쓰기.">?</span></span>
+            <select id="friendConflictSelect">
+              <option value="skip">건너뛰기</option>
+              <option value="pull">원격 우선</option>
+              <option value="push">로컬 우선</option>
+            </select>
+          </label>
+          <label class="setting-row">
+            <span class="label-help">상대에게만 있는 소스도 만들기<span class="help-icon" role="button" tabindex="0" data-help="상대에게만 있는 소스를 내 목록에 새로 만들고 전체 아카이브를 받아옵니다. 상대가 '자료 내려주기'를 허용해야 합니다.">?</span></span>
+            <input type="checkbox" id="friendAdoptToggle">
           </label>
           <label class="setting-row">
             <span>수신 후 대체경로 동기화</span>
@@ -848,8 +856,16 @@
               <input type="checkbox" id="peerVerifyToggle">
             </label>
             <label class="setting-row">
-              <span>충돌 시 원격 우선</span>
-              <input type="checkbox" id="peerOverwriteToggle">
+              <span class="label-help">충돌 처리<span class="help-icon" role="button" tabindex="0" data-help="같은 파일이 양쪽에 다를 때 무엇을 남길지 정합니다. 위 옵션과 같은 값입니다.">?</span></span>
+              <select id="peerConflictSelect">
+                <option value="skip">건너뛰기</option>
+                <option value="pull">원격 우선</option>
+                <option value="push">로컬 우선</option>
+              </select>
+            </label>
+            <label class="setting-row">
+              <span>상대에게만 있는 소스도 만들기</span>
+              <input type="checkbox" id="peerAdoptToggle">
             </label>
             <label class="setting-row">
               <span>수동 피어 자동 동기화</span>
@@ -1297,24 +1313,24 @@
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-  <script src="js/vendor/Sortable.min.js?v=67"></script>
-  <script src="js/e2e.js?v=67"></script>
-  <script src="js/api.js?v=67"></script>
-  <script src="js/sites.js?v=67"></script>
-  <script src="js/help.js?v=67"></script>
-  <script src="js/urlsync.js?v=67"></script>
-  <script src="js/nav.js?v=67"></script>
-  <script src="js/modals.js?v=67"></script>
-  <script src="js/db.js?v=67"></script>
-  <script src="js/profiles.js?v=67"></script>
-  <script src="js/rules.js?v=67"></script>
-  <script src="js/watcher.js?v=67"></script>
-  <script src="js/logs.js?v=67"></script>
-  <script src="js/peer.js?v=67"></script>
-  <script src="js/home.js?v=67"></script>
-  <script src="js/update.js?v=67"></script>
-  <script src="js/remote.js?v=67"></script>
-  <script src="js/app.js?v=67"></script>
+  <script src="js/vendor/Sortable.min.js?v=68"></script>
+  <script src="js/e2e.js?v=68"></script>
+  <script src="js/api.js?v=68"></script>
+  <script src="js/sites.js?v=68"></script>
+  <script src="js/help.js?v=68"></script>
+  <script src="js/urlsync.js?v=68"></script>
+  <script src="js/nav.js?v=68"></script>
+  <script src="js/modals.js?v=68"></script>
+  <script src="js/db.js?v=68"></script>
+  <script src="js/profiles.js?v=68"></script>
+  <script src="js/rules.js?v=68"></script>
+  <script src="js/watcher.js?v=68"></script>
+  <script src="js/logs.js?v=68"></script>
+  <script src="js/peer.js?v=68"></script>
+  <script src="js/home.js?v=68"></script>
+  <script src="js/update.js?v=68"></script>
+  <script src="js/remote.js?v=68"></script>
+  <script src="js/app.js?v=68"></script>
   <script>
     // PWA: 보안 컨텍스트(https/localhost)에서만 등록된다.
     if ("serviceWorker" in navigator) {

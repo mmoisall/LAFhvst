@@ -164,6 +164,8 @@ DEFAULT_SETTINGS = {
     "peerNodes": [],
     "peerVerify": True,
     "peerOverwrite": False,
+    "peerConflict": "",
+    "peerAdoptRemote": False,
     "peerAutoSync": False,
     "peerAutoSyncHours": 6,
     "peerSyncAlt": True,
@@ -368,6 +370,8 @@ class PeerConfigPayload(BaseModel):
     nodes: list[PeerNodePayload] | None = None
     verify: bool | None = None
     overwrite: bool | None = None
+    conflict: str | None = None
+    adopt: bool | None = None
     auto_sync: bool | None = None
     auto_sync_hours: float | None = None
     sync_alt: bool | None = None
@@ -377,6 +381,8 @@ class PeerSyncPayload(BaseModel):
     node_id: str | None = None
     dry_run: bool = False
     overwrite: bool | None = None
+    conflict: str | None = None
+    adopt: bool | None = None
     sites: list[str] | None = None
 
 
@@ -425,6 +431,8 @@ class FriendUpdatePayload(BaseModel):
 class FriendSyncPayload(BaseModel):
     dry_run: bool = False
     overwrite: bool | None = None
+    conflict: str | None = None
+    adopt: bool | None = None
     pull: bool | None = None
     push: bool | None = None
     sites: list[str] | None = None
@@ -447,6 +455,8 @@ class FriendSettingsPayload(BaseModel):
     auto_sync: bool | None = None
     verify: bool | None = None
     overwrite: bool | None = None
+    conflict: str | None = None
+    adopt: bool | None = None
     sync_alt: bool | None = None
     name: str | None = None
     node_url: str | None = None
@@ -3991,6 +4001,8 @@ def _peer_config_payload(request: Request) -> dict:
         "nodes": peers,
         "verify": bool(SETTINGS.get("peerVerify", True)),
         "overwrite": bool(SETTINGS.get("peerOverwrite", False)),
+        "conflict": _sync_conflict(),
+        "adopt": _sync_adopt(),
         "auto_sync": bool(SETTINGS.get("peerAutoSync", False)),
         "auto_sync_hours": float(SETTINGS.get("peerAutoSyncHours") or 6),
         "sync_alt": bool(SETTINGS.get("peerSyncAlt", True)),
@@ -4066,8 +4078,16 @@ def _peer_start_sync(nodes: list[dict], options: dict) -> dict:
         return {"ok": False, "error": "활성화된 피어가 없습니다."}
     options = dict(options or {})
     options.setdefault("verify", bool(SETTINGS.get("peerVerify", True)))
-    if options.get("overwrite") is None:
-        options["overwrite"] = bool(SETTINGS.get("peerOverwrite", False))
+    if not str(options.get("conflict") or "").strip():
+        legacy = options.get("overwrite")
+        options["conflict"] = (
+            _sync_conflict()
+            if legacy is None
+            else peer_sync.normalize_conflict(None, bool(legacy))
+        )
+    options.pop("overwrite", None)
+    if options.get("adopt") is None:
+        options["adopt"] = _sync_adopt()
     _PEER_STATE["running"] = True
     _PEER_STATE["progress"] = {"phase": "starting", "message": "동기화 준비", "done": 0, "total": len(selected)}
 
@@ -4138,6 +4158,7 @@ def peer_sources(request: Request) -> dict:
                 "site": item["site"],
                 "key": item["key"],
                 "name": item["name"],
+                "url": item.get("url") or "",
                 "exists": bool(item.get("exists")),
             }
             for item in items
@@ -4278,7 +4299,11 @@ def peer_config_save(request: Request, payload: PeerConfigPayload) -> dict:
     if payload.verify is not None:
         updates["peerVerify"] = bool(payload.verify)
     if payload.overwrite is not None:
-        updates["peerOverwrite"] = bool(payload.overwrite)
+        updates.update(_conflict_updates("pull" if payload.overwrite else "skip"))
+    if payload.conflict is not None and str(payload.conflict).strip():
+        updates.update(_conflict_updates(payload.conflict))
+    if payload.adopt is not None:
+        updates["peerAdoptRemote"] = bool(payload.adopt)
     if payload.auto_sync is not None:
         updates["peerAutoSync"] = bool(payload.auto_sync)
     if payload.auto_sync_hours is not None:
@@ -4330,12 +4355,19 @@ async def peer_sync_run(request: Request, payload: PeerSyncPayload) -> dict:
         nodes = [node]
     else:
         nodes = list(SETTINGS.get("peerNodes") or [])
-    options = {"overwrite": payload.overwrite, "sites": payload.sites}
+    options = {
+        "conflict": payload.conflict,
+        "adopt": payload.adopt,
+        "sites": payload.sites,
+    }
+    if not str(options.get("conflict") or "").strip() and payload.overwrite is not None:
+        options["conflict"] = peer_sync.normalize_conflict(None, bool(payload.overwrite))
     if payload.dry_run:
         options["dry_run"] = True
-        options["overwrite"] = bool(
-            payload.overwrite if payload.overwrite is not None else SETTINGS.get("peerOverwrite")
-        )
+        if not str(options.get("conflict") or "").strip():
+            options["conflict"] = _sync_conflict()
+        if options.get("adopt") is None:
+            options["adopt"] = _sync_adopt()
         reports = await asyncio.to_thread(_peer_preview, nodes, options)
         return {"ok": True, "dry_run": True, "reports": reports}
     result = _peer_start_sync(nodes, options)
@@ -4559,15 +4591,28 @@ def _sync_verify() -> bool:
     return bool(SETTINGS.get("peerVerify", True))
 
 
-def _sync_overwrite(value=None) -> bool:
-    """명시 값이 없으면 전역 설정(peerOverwrite)을 따른다.
+def _sync_conflict(value=None) -> str:
+    """충돌 처리 정책(``skip``/``pull``/``push``).
 
-    실제 동기화(`_peer_start_sync`)가 같은 기준을 쓰므로, 미리보기만 기본값으로
-    계산해 보여주는 어긋남을 막는다.
+    명시 값이 없으면 전역 설정을 따르고, ``peerConflict`` 가 없는 예전 설정은
+    ``peerOverwrite`` 플래그로 해석한다.
     """
-    if value is None:
-        return bool(SETTINGS.get("peerOverwrite", False))
-    return bool(value)
+    if value is not None and str(value).strip():
+        return peer_sync.normalize_conflict(value)
+    stored = str(SETTINGS.get("peerConflict") or "").strip()
+    if stored:
+        return peer_sync.normalize_conflict(stored)
+    return peer_sync.normalize_conflict(None, bool(SETTINGS.get("peerOverwrite", False)))
+
+
+def _conflict_updates(value) -> dict:
+    """정책 저장 시 예전 ``peerOverwrite`` 플래그도 함께 맞춘다."""
+    policy = peer_sync.normalize_conflict(value, bool(SETTINGS.get("peerOverwrite", False)))
+    return {"peerConflict": policy, "peerOverwrite": policy == "pull"}
+
+
+def _sync_adopt() -> bool:
+    return bool(SETTINGS.get("peerAdoptRemote", False))
 
 
 def _friend_sync_flags(friend_id) -> dict:
@@ -4613,6 +4658,8 @@ async def _friend_start_sync(friend_id: int, payload: dict, auto: bool = False) 
     if not pull and not push:
         return {"ok": False, "error": "상대가 자료 공유를 허용하지 않았습니다."}
     options = {
+        "conflict": payload.get("conflict"),
+        "adopt": payload.get("adopt"),
         "overwrite": payload.get("overwrite"),
         "sites": payload.get("sites"),
         "pull": bool(pull),
@@ -4943,7 +4990,11 @@ def friends_settings(request: Request, payload: FriendSettingsPayload) -> dict:
     if payload.verify is not None:
         updates["peerVerify"] = bool(payload.verify)
     if payload.overwrite is not None:
-        updates["peerOverwrite"] = bool(payload.overwrite)
+        updates.update(_conflict_updates("pull" if payload.overwrite else "skip"))
+    if payload.conflict is not None and str(payload.conflict).strip():
+        updates.update(_conflict_updates(payload.conflict))
+    if payload.adopt is not None:
+        updates["peerAdoptRemote"] = bool(payload.adopt)
     if payload.sync_alt is not None:
         updates["peerSyncAlt"] = bool(payload.sync_alt)
     if payload.name is not None and payload.name.strip():
@@ -4961,6 +5012,8 @@ def friends_settings(request: Request, payload: FriendSettingsPayload) -> dict:
             "auto_sync": bool(SETTINGS.get("friendAutoSync", False)),
             "verify": bool(SETTINGS.get("peerVerify", True)),
             "overwrite": bool(SETTINGS.get("peerOverwrite", False)),
+            "conflict": _sync_conflict(),
+            "adopt": _sync_adopt(),
             "sync_alt": bool(SETTINGS.get("peerSyncAlt", True)),
             "node_url": str(SETTINGS.get("peerNodeUrl") or ""),
             "name": _peer_node_name(),
@@ -5008,6 +5061,8 @@ def friends_overview(request: Request) -> dict:
             "auto_sync": bool(SETTINGS.get("friendAutoSync", False)),
             "verify": bool(SETTINGS.get("peerVerify", True)),
             "overwrite": bool(SETTINGS.get("peerOverwrite", False)),
+            "conflict": _sync_conflict(),
+            "adopt": _sync_adopt(),
             "sync_alt": bool(SETTINGS.get("peerSyncAlt", True)),
             "node_url": str(SETTINGS.get("peerNodeUrl") or ""),
         },
@@ -5303,7 +5358,9 @@ async def friends_sources(request: Request, friend_id: int) -> dict:
 
 
 @app.get("/api/friends/{friend_id}/gaps")
-async def friends_gaps(request: Request, friend_id: int) -> dict:
+async def friends_gaps(
+    request: Request, friend_id: int, sites: list[str] = Query(default=[])
+) -> dict:
     _require_local_client(request)
     friend = await asyncio.to_thread(_friend_row, friend_id)
     if friend is None:
@@ -5325,7 +5382,9 @@ async def friends_gaps(request: Request, friend_id: int) -> dict:
         "pull": flags["pull"],
         "push": flags["push"],
         "verify": _sync_verify(),
-        "overwrite": _sync_overwrite(),
+        "conflict": _sync_conflict(),
+        "adopt": _sync_adopt(),
+        "sites": sites or None,
     }
     try:
         report = await asyncio.to_thread(peer_sync.sync_peer, _friend_node(friend), options)
@@ -5341,15 +5400,22 @@ async def friends_sync(request: Request, friend_id: int, payload: FriendSyncPayl
     if friend is None:
         raise HTTPException(status_code=404, detail="친구를 찾을 수 없습니다.")
     options = {
+        "conflict": payload.conflict,
+        "adopt": payload.adopt,
         "overwrite": payload.overwrite,
         "sites": payload.sites,
         "pull": payload.pull,
         "push": payload.push,
     }
+    if not str(options.get("conflict") or "").strip() and payload.overwrite is not None:
+        options["conflict"] = peer_sync.normalize_conflict(None, bool(payload.overwrite))
+    if options.get("adopt") is None:
+        options["adopt"] = _sync_adopt()
     if payload.dry_run:
         options["dry_run"] = True
         options["verify"] = _sync_verify()
-        options["overwrite"] = _sync_overwrite(options["overwrite"])
+        if not str(options.get("conflict") or "").strip():
+            options["conflict"] = _sync_conflict()
         await _presence_now(friend_id)
         flags = _friend_sync_flags(friend_id)
         if not flags["online"] or flags["hidden"]:
@@ -5363,13 +5429,15 @@ async def friends_sync(request: Request, friend_id: int, payload: FriendSyncPayl
             options["pull"] = flags["pull"]
         if options["push"] is None:
             options["push"] = flags["push"]
+        options.pop("overwrite", None)
         try:
             report = await asyncio.to_thread(peer_sync.sync_peer, _friend_node(friend), options)
         except peer_sync.PeerError as exc:
             return {"ok": False, "error": str(exc), "reports": []}
         return {"ok": True, "dry_run": True, "reports": [report], "flags": flags}
     result = await _friend_start_sync(friend_id, {
-        "overwrite": options["overwrite"],
+        "conflict": options["conflict"],
+        "adopt": options["adopt"],
         "sites": options["sites"],
         "pull": options["pull"],
         "push": options["push"],
