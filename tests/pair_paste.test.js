@@ -4,6 +4,10 @@
  * ⑤ 등록 요청이 응답하지 않으면 15초 상한으로 이유를 보여주고 붙여넣기 UI 로 복귀한다.
  * ⑥ 릴레이 서브패스(`/h/<host_id>/pair.html`)에서 API/이동/서비스 워커 경로가 프리픽스를 따른다.
  * ⑦ 해시에 깨진 `%` 이스케이프가 섞여도 페이지가 멈추지 않고 붙여넣기 UI 로 복귀한다.
+ * ⑧ (아래 6~) 서브패스에서 API/이동/서비스 워커 경로가 프리픽스를 따른다.
+ * ⑨ 붙여넣기만으로 자동 등록된다(버튼 클릭 없이).
+ * ⑩ 링크에 만료 시각이 있으면 남은 유효 시간을 미리 보여준다.
+ * ⑪ v2 링크인데 HTTPS 가 아니면 평문(v1)으로 내려가되 이유를 알린다.
  *
  * 실행: node tests/pair_paste.test.js
  */
@@ -298,6 +302,57 @@ async function scenario() {
   ok(el.pairStatus.className.indexOf("error") >= 0, "깨진 해시 실패 표시");
   ok(el.pairPaste.classList.contains("hidden") === false, "깨진 해시 후 붙여넣기 UI 복귀");
   ok(!store.lafDeviceToken, "깨진 해시로 토큰 미저장");
+
+  // 9) 붙여넣기만으로 자동 등록(버튼을 누르지 않는다).
+  claimResult = { status: 200, body: { ok: true, device_token: DEVICE_TOKEN, device: { name: "폰" } } };
+  claimCalls = [];
+  delete store.lafDeviceToken;
+  globalThis.location.pathname = "/pair.html";
+  globalThis.location.hash = "";
+  el.pairPaste.classList.add("hidden");
+  el.pairStatus.textContent = "";
+  el.pairStatus.className = "";
+  new Function(mainScript)();
+  await flush();
+  ok(typeof el.pairLinkInput.onpaste === "function", "붙여넣기 핸들러 등록");
+  el.pairLinkInput.value = "http://host/pair.html#t=" + TOKEN;
+  el.pairLinkInput.onpaste();
+  flushTimers(); // paste 이벤트 직후 타이머가 값을 파싱한다
+  for (let i = 0; i < 6; i += 1) {
+    await flush();
+  }
+  ok(claimCalls.length === 1, "붙여넣기만으로 등록 요청: " + claimCalls.length);
+  ok(store.lafDeviceToken === DEVICE_TOKEN, "붙여넣기 자동 등록 후 토큰 저장");
+  ok(el.pairStatus.textContent.indexOf("아직 등록되지") < 0, "자동 등록 시 안내 문구 대체");
+
+  // 10) 링크에 만료 시각이 있으면 남은 시간을 미리 알린다.
+  claimCalls = [];
+  delete store.lafDeviceToken;
+  const expiresSoon = Math.floor(Date.now() / 1000) + 120;
+  globalThis.location.hash = "#t=" + TOKEN + "&n=LAFhvst&e=" + expiresSoon;
+  el.pairHint.textContent = "";
+  new Function(mainScript)();
+  ok(el.pairHint.textContent.indexOf("분 남음") >= 0,
+     "유효 시간 안내: " + el.pairHint.textContent);
+  for (let i = 0; i < 6; i += 1) {
+    await flush();
+  }
+
+  // 11) v2 링크(pk 포함)인데 HTTPS 가 아니면 평문(v1)으로 내려가되 이유를 알린다.
+  claimCalls = [];
+  delete store.lafDeviceToken;
+  claimResult = { status: 401, body: { detail: "페어링 토큰이 유효하지 않거나 만료되었습니다." } };
+  globalThis.location.hash = "#t=" + TOKEN + "&v=2&pk=AAAA";
+  el.pairHint.textContent = "";
+  new Function(mainScript)();
+  ok(el.pairHint.textContent.indexOf("암호화") >= 0,
+     "암호화 불가 안내: " + el.pairHint.textContent);
+  for (let i = 0; i < 6; i += 1) {
+    await flush();
+  }
+  ok(claimCalls.length === 1, "암호화 불가 시에도 등록은 시도: " + claimCalls.length);
+  ok(claimCalls[0] && claimCalls[0].body.v === undefined,
+     "암호화 불가 시 평문(v1) 요청: " + JSON.stringify(claimCalls[0] && claimCalls[0].body));
 
   console.log("FAILURES: " + (failures.length ? failures.join(", ") : "none") + " (" + passed + " passed)");
   process.exitCode = failures.length ? 1 : 0;
