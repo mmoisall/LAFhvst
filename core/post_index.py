@@ -266,7 +266,14 @@ def _post_url(site, author, post_id):
     raw_author = _as_text(author)
     clean_author = _clean_uploader_name(raw_author)
     clean_post = _clean_uploader_name(post_id) if _is_url(post_id) else _as_text(post_id)
-    template = _URL_TEMPLATES.get((site or "").lower())
+    site_key = (site or "").lower()
+    # X의 숫자 author는 내부 user_id다. x.com/<id>/status/<post>는 프로필이
+    # 아니므로 게시물 단독 URL(/i/web/status/<post>)로 보낸다.
+    if site_key == "twitter" and (not clean_author or clean_author.isdigit()):
+        if not clean_post:
+            return None
+        return "https://x.com/i/web/status/%s" % clean_post
+    template = _URL_TEMPLATES.get(site_key)
     if not template:
         return raw_author if _is_url(raw_author) else None
     try:
@@ -279,6 +286,13 @@ def _clean_post_url(url, site=None, author=None, post_id=None):
     text = _as_text(url)
     if not text:
         return _post_url(site, author, post_id)
+    bad_twitter = re.search(
+        r"^https?://(?:www\.)?(?:twitter|x)\.com/\d+/status/(\d+)",
+        text,
+        re.IGNORECASE,
+    )
+    if bad_twitter:
+        return "https://x.com/i/web/status/%s" % bad_twitter.group(1)
     nested = re.search(r"^https?://[^/]+/.+?(https?://.+)$", text, re.IGNORECASE)
     if nested:
         inner = nested.group(1)
