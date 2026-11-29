@@ -421,6 +421,19 @@
           <div id="remoteDeviceList"></div>
         </section>
 
+        <section class="settings-card" id="trashCard">
+          <header class="settings-card-head">
+            <h2>휴지통 (삭제 백업)</h2>
+            <p class="field-help">소스·폴더·프로파일·로그를 삭제하기 전에 자동으로 백업합니다. 최근 30일/100개까지 보관합니다.</p>
+          </header>
+          <div class="watcher-actions">
+            <button id="trashRefreshBtn" class="btn" type="button">새로고침</button>
+            <span id="trashStatusText" class="muted"></span>
+          </div>
+          <div id="trashList" class="trash-list"></div>
+          <p id="trashEmpty" class="empty-tip">백업된 항목이 없습니다.</p>
+        </section>
+
         <section class="settings-card" id="notifyCard">
           <header class="settings-card-head">
             <h2>알림 (웹훅)</h2>

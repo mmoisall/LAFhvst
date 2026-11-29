@@ -45,6 +45,7 @@ from core import (
     remote_listener,
     site_url,
     sites,
+    trash,
     updater,
     utils,
 )
@@ -1445,12 +1446,26 @@ def update_folder(folder_id: int, payload: FolderPayload) -> dict:
         session.close()
 
 
+def _backup_delete(kind: str, items: list[dict]) -> dict | None:
+    items = [item for item in items if item]
+    if not items:
+        return None
+    try:
+        return trash.create(kind, items)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="삭제 백업 실패: %s" % exc)
+
+
 @app.delete("/api/folders/{folder_id}")
 def delete_folder(folder_id: int, request: Request) -> dict:
     _require_scope(request, "manage")
     session = _session()
     try:
-        return {"deleted": models.delete_folder(session, folder_id)}
+        backup = _backup_delete("folder", [trash.snapshot_folder(session, folder_id)])
+        result = {"deleted": models.delete_folder(session, folder_id)}
+        if backup:
+            result["trash_id"] = backup["id"]
+        return result
     finally:
         session.close()
 
@@ -1730,7 +1745,11 @@ def delete_source(source_id: int, request: Request) -> dict:
     _require_scope(request, "manage")
     session = _session()
     try:
-        return {"deleted": models.delete_source(session, source_id)}
+        backup = _backup_delete("source", [trash.snapshot_source(session, source_id)])
+        result = {"deleted": models.delete_source(session, source_id)}
+        if backup:
+            result["trash_id"] = backup["id"]
+        return result
     finally:
         session.close()
 
@@ -2814,7 +2833,11 @@ def delete_profile(profile_id: int, request: Request) -> dict:
     _require_scope(request, "manage")
     session = _session()
     try:
-        return {"deleted": models.delete_profile(session, profile_id)}
+        backup = _backup_delete("profile", [trash.snapshot_profile(session, profile_id)])
+        result = {"deleted": models.delete_profile(session, profile_id)}
+        if backup:
+            result["trash_id"] = backup["id"]
+        return result
     finally:
         session.close()
 
@@ -3118,12 +3141,22 @@ def batch_delete(payload: BatchDeletePayload, request: Request) -> dict:
     session = _session()
     deleted = 0
     try:
+        snapshots = []
+        for item in payload.items:
+            if item.type == "source":
+                snapshots.append(trash.snapshot_source(session, item.id))
+            elif item.type == "folder":
+                snapshots.append(trash.snapshot_folder(session, item.id))
+        backup = _backup_delete("batch", snapshots)
         for item in payload.items:
             if item.type == "source":
                 deleted += 1 if models.delete_source(session, item.id) else 0
             elif item.type == "folder":
                 deleted += 1 if models.delete_folder(session, item.id) else 0
-        return {"ok": True, "deleted": deleted}
+        result = {"ok": True, "deleted": deleted}
+        if backup:
+            result["trash_id"] = backup["id"]
+        return result
     finally:
         session.close()
 
@@ -3779,7 +3812,11 @@ def delete_log(log_id: int, request: Request) -> dict:
     _require_scope(request, "manage")
     session = _session()
     try:
-        return {"deleted": models.delete_log(session, log_id)}
+        backup = _backup_delete("log", [trash.snapshot_log(session, log_id)])
+        result = {"deleted": models.delete_log(session, log_id)}
+        if backup:
+            result["trash_id"] = backup["id"]
+        return result
     finally:
         session.close()
 
@@ -3789,12 +3826,45 @@ def clear_logs(payload: LogClearPayload, request: Request) -> dict:
     _require_scope(request, "manage")
     session = _session()
     try:
+        snapshot = trash.snapshot_logs(
+            session, level=payload.level, status=payload.status, source_id=payload.source_id
+        )
+        backup = _backup_delete("logs", [snapshot])
         count = models.clear_logs(
             session, level=payload.level, status=payload.status, source_id=payload.source_id
         )
-        return {"ok": True, "deleted": count}
+        result = {"ok": True, "deleted": count}
+        if backup:
+            result["trash_id"] = backup["id"]
+        return result
     finally:
         session.close()
+
+
+@app.get("/api/trash")
+def list_trash(request: Request, limit: int = Query(default=50, ge=1, le=200)) -> dict:
+    _require_scope(request, "manage")
+    return {"items": trash.list_items(limit=limit)}
+
+
+@app.post("/api/trash/{trash_id}/restore")
+def restore_trash(trash_id: str, request: Request) -> dict:
+    _require_scope(request, "manage")
+    try:
+        return {"ok": True, **trash.restore(trash_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=404 if "not found" in str(exc) else 400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="복원 실패: %s" % exc)
+
+
+@app.delete("/api/trash/{trash_id}")
+def delete_trash(trash_id: str, request: Request) -> dict:
+    _require_scope(request, "manage")
+    try:
+        return {"ok": trash.delete(trash_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 class RecommendRefreshPayload(BaseModel):
