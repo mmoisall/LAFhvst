@@ -1,16 +1,16 @@
 # STATUS — LAFhvst 운영 (24h 상주)
 
-갱신: 2026-11-13 07:30 KST (07:30 점검) · 담당: main 오케스트레이터
+갱신: 2026-11-30 00:55 KST (미커밋 36건 커밋 정리 완료) · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
-- 현재: 정상(pid 29828). settings/diag 200 — `checkout 13,907,058 / checkin 13,907,056`(차이 2 = 진행 요청), `slow 0`, `NullPool`. 스케줄러 0/8, 큐 0.
-- 다음: 14:00 점검. 재시작 불필요.
-- 검증: pool `slow 0`(장기 점유 0)·세션 나이 ≤3.2s. `in_use` 2~3은 브라우저 폴링(`/api/settings`·`/api/watcher/status|events`) 때문이며 누수 아님 — server.out에서 확인.
-- **오류 기준선**: `server.err` 4줄(기동만), 신규 500/QueuePool/크래시 **0**. `server.out` 500 0.
-- 블로커/리스크: **미커밋 36건**(HEAD `c18f64f`) — 배포는 워킹트리 기준, 커밋 전 체크아웃/리셋 금지.
+- 현재: 정상(pid 24500). settings/diag 200 — `checkout 113,909 == checkin 113,909`, `in_use 0`, `slow 0`, `NullPool`. 
+- 다음: 14:00 점검. 재시작 불필요(서버는 계속 워킹트리 기준, 코드 변화 없음).
+- **커밋 정리 완료(2026-11-30 00:55)**: 미커밋 36건을 논리 8커밋으로 확정(HEAD `21d66b4`), 워킹트리 클린. 이제 배포 코드 = HEAD.
+- **오류 기준선**: `server.err` 기동 로그만, 신규 500/QueuePool/크래시 **0**. 커밋 전후 `pytest` 192 passed 동일.
+- 블로커/리스크: 없음. Twitter 보호계정(236) 인증은 외부 조건, `gallery-dl_error.log` 정리 정책은 여전히 승인 대기.
 
 ## 주의: 동시 작업
-- 2026-11-08 14:00 기준 DB pool 수정 코드가 **커밋되지 않은 상태**로 17363에 배포됨: `core/database.py`(NullPool+통계)·`core/gdl_executor.py`·`core/models.py`·`core/utils.py`·`core/post_index.py`·`server.py`(`/api/diagnostics/db`)·`tests/test_database_pool.py` 등, 함께 `trash`·recommend·peer guard 변경도 미커밋. 담당 에이전트가 커밋할 때까지 본 오케스트레이터는 STATUS.md 외 파일을 수정하지 않는다.
+- ~~2026-11-08 14:00 기준 DB pool 수정 코드 미커밋 상태 배포~~ → **2026-11-30 00:55 해소**: `tools/_commit_split.py`(담당 에이전트가 남긴 분할 계획)을 실행해 6개 논리 커밋(twitter keys / NullPool+session-outside I/O / trash / recommend / peer guard / UI) 확정, 누락 hunk 2건(post_index twitter URL, docs)은 별도 커밋. 헬퍼 스크립트는 사용 후 삭제.
 
 ## 즉시 조치 완료
 1. **Friends/Peer 작업 병합**: grand-dog 워크트리(base `427a31d`, +2,810줄, 미커밋) → `friends-wip.patch` 보존 후 main 기준 새 워크트리(`.paseo/worktrees/grand-dog-v2`)에 `git apply --3way` 재적용. 충돌 3파일(server.py 6블록, index.html, style.css) 해소.
@@ -65,6 +65,7 @@
 - [x] 2026-11-06 외부 17363 접속 불가 — Windows Firewall의 `python.exe` **Block(Private)** 2건이 포트 Allow보다 우선했다. Block 해제 + `LAFhvst 17363 (TCP)` Allow(Private) 추가. 외부 check-host `200`. `remoteAllowDestructive=true` **유지(2026-11-06 사용자 결정)**. 원격 삭제는 휴지통 백업과 함께 동작.
 
 ## 점검이력 (7h)
+- 2026-11-30 00:55 — **미커밋 36건 커밋 정리 완료** (사용자 지시: 완성도 향상). `pytest` 192 passed·`py_compile`·`node --check` 게이트 통과 후 `tools/_commit_split.py`(기존 분할 계획) 실행: `308d122` twitter handle(id)/directory_key/링크 갱신, `9c95d7c` NullPool+세션 밖 I/O+`/api/diagnostics/db`, `42671d3` 휴지통 백업/복원, `a2776a4` 추천 종합 랭킹/컬렉션, `934869e` peer guard 통과, `4d8d5dc` 로그 상세/설정 TOC UI, `20e4802` twitter 숫자 author 게시물 URL, `21d66b4` docs·.gitignore(`lafhvst.db.before-*`·`o.json` 무시). 워킹트리 클린 = 배포 코드와 HEAD 일치. 서버 무중단(파일 미수정, 인덱스만), settings/diag 200(pid 24500, pool `checkout==checkin 113,909`, `slow 0`) 확인. 3주간 이어진 "커밋 전 체크아웃/리셋 금지" 주의 해제.
 - 2026-11-28 14:30 — settings/live/diag 200, pid 18996. 스케줄러 1/8·큐 1, pool `checkout 38,960,794`/`checkin 38,960,793`·`in_use 1`·`slow 0`(max 9), unresolved 21,108. `server.err` 4줄(기동만), `server.out` 500 0. MuMu main close. 조치 없음.
 - 2026-11-28 07:30 — settings/live/diag 200, pid 18996. 스케줄러 1/8·큐 1, watcher running(events 2·downloads 0), pool `checkout=checkin 33,051,455`·`in_use 0`·`slow 0`(max 9), unresolved 20,807. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
 - 2026-11-28 00:30 — settings/live/diag 200, pid 18996. 스케줄러 1/8·큐 1, watcher running(events 2·downloads 0), pool `checkout=checkin 27,140,060`·`in_use 0`·`slow 0`(max 9), unresolved 20,514. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
