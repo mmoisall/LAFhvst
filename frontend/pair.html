@@ -10,7 +10,7 @@
   <meta name="theme-color" content="#000000">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=63">
+  <link rel="stylesheet" href="css/style.css?v=64">
   <style>
     .pair-wrap {
       max-width: 420px;
@@ -78,8 +78,8 @@
     </section>
   </main>
 
-  <script src="js/pairing.js?v=63"></script>
-  <script src="js/e2e.js?v=63"></script>
+  <script src="js/pairing.js?v=64"></script>
+  <script src="js/e2e.js?v=64"></script>
   <script>
     (function () {
       "use strict";
@@ -89,6 +89,14 @@
       var E2E_APP_PUBLIC_KEY = "lafE2EAppPublic";
       var AAD_PAIR_REQUEST = "lafhvst-pair-v2|req|";
       var AAD_PAIR_RESPONSE = "lafhvst-pair-v2|res|";
+      // 릴레이 서브패스(`/h/<host_id>/pair.html`)에서도 API/이동 경로가 맞도록 base 를 역산한다.
+      var BASE_PATH = (function () {
+        var path = window.location.pathname || "/";
+        var cut = path.lastIndexOf("/");
+        return cut > 0 ? path.slice(0, cut) : "";
+      })();
+      // 아래 서비스 워커 등록 스크립트는 이 IIFE 밖이므로 base 를 window 로 넘긴다.
+      window.LAF_BASE = BASE_PATH;
       var statusEl = document.getElementById("pairStatus");
       var goBtn = document.getElementById("pairGoBtn");
       var hintEl = document.getElementById("pairHint");
@@ -123,21 +131,30 @@
         }
       }
 
+      function safeDecode(value) {
+        try {
+          return decodeURIComponent(value);
+        } catch (error) {
+          // 잘못된 `%` 이스케이프가 섞인 링크(직접 입력·복사 손상)로 페이지 전체가
+          // 죽어 "확인하는 중…" 에 멈추는 일을 막는다.
+          return value;
+        }
+      }
+
       function fragment() {
         var raw = (window.location.hash || "").replace(/^#/, "");
         var out = {};
         raw.split("&").forEach(function (part) {
           var index = part.indexOf("=");
           if (index > 0) {
-            out[decodeURIComponent(part.slice(0, index))] =
-              decodeURIComponent(part.slice(index + 1));
+            out[safeDecode(part.slice(0, index))] = safeDecode(part.slice(index + 1));
           }
         });
         return out;
       }
 
       function goToApp() {
-        window.location.replace("/");
+        window.location.replace(BASE_PATH + "/");
       }
 
       function storeSession(deviceToken, deviceId, appPublic) {
@@ -156,20 +173,48 @@
         return true;
       }
 
+      var CLAIM_TIMEOUT_MS = 15000;
+
       function postClaim(body) {
-        return fetch("/api/pair/claim", {
+        // 릴레이/네트워크가 멈추면 "등록하는 중…" 에서 영구 대기하지 않도록 상한을 둔다.
+        var controller = typeof window.AbortController !== "undefined"
+          ? new window.AbortController()
+          : null;
+        var timer = null;
+        if (controller) {
+          timer = window.setTimeout(function () {
+            controller.abort();
+          }, CLAIM_TIMEOUT_MS);
+        }
+        function clear() {
+          if (timer) {
+            window.clearTimeout(timer);
+            timer = null;
+          }
+        }
+        return fetch(BASE_PATH + "/api/pair/claim", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body)
+          body: JSON.stringify(body),
+          signal: controller ? controller.signal : undefined
         }).then(function (response) {
           return response.json().then(function (data) {
             return { ok: response.ok, status: response.status, data: data };
           });
+        }).then(function (result) {
+          clear();
+          return result;
+        }, function (error) {
+          clear();
+          if (error && (error.name === "AbortError" || error.name === "TimeoutError")) {
+            throw new Error("등록 요청 응답 없음(15초) · 네트워크를 확인하고 다시 시도하세요.");
+          }
+          throw error;
         });
       }
 
       function finishPairing(name) {
-        window.history.replaceState(null, "", "/pair.html");
+        window.history.replaceState(null, "", BASE_PATH + "/pair.html");
         setStatus("페어링 완료 · " + (name || "기기") + " 로 등록되었습니다.", "ok");
         goBtn.classList.remove("hidden");
         hintEl.textContent = "홈 화면에 추가하면 앱처럼 사용할 수 있습니다.";
@@ -278,17 +323,33 @@
         return;
       }
 
+      var expiresAt = parseInt(parts.e || "0", 10) || 0;
+      if (expiresAt && expiresAt * 1000 < Date.now()) {
+        // 붙여넣은 링크가 이미 만료된 경우: 등록은 시도하되(시계 오차 감안) 이유를 미리 알린다.
+        hintEl.textContent = "링크 유효 시간이 지났습니다. 등록이 실패하면 데스크톱에서 새 링크를 발급하세요.";
+      }
       goBtn.addEventListener("click", goToApp);
       setStatus("기기를 등록하는 중…");
-      claim(token, parts.n || "", parts.pk ? decodeURIComponent(parts.pk) : "");
+      claim(token, parts.n || "", parts.pk || "");
     })();
   </script>
   <script>
-    if ("serviceWorker" in navigator) {
+    (function () {
+      if (!("serviceWorker" in navigator)) {
+        return;
+      }
+      // 이 블록은 페어링 스크립트의 IIFE 밖이다. BASE_PATH 를 직접 참조하면
+      // ReferenceError 로 등록이 조용히 실패하므로 window.LAF_BASE 를 쓴다.
+      var base = window.LAF_BASE;
+      if (typeof base !== "string") {
+        var path = window.location.pathname || "/";
+        var cut = path.lastIndexOf("/");
+        base = cut > 0 ? path.slice(0, cut) : "";
+      }
       window.addEventListener("load", function () {
-        navigator.serviceWorker.register("/sw.js").catch(function () {});
+        navigator.serviceWorker.register(base + "/sw.js").catch(function () {});
       });
-    }
+    })();
   </script>
 </body>
 </html>

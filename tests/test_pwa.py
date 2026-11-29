@@ -30,7 +30,10 @@ def test_pwa_assets_are_served_without_token(local_client, remote_client):
 
 def test_manifest_icons_exist(local_client):
     manifest = json.loads(local_client.get(MANIFEST).content.decode("utf-8"))
-    assert manifest["start_url"] == "/"
+    # 서브패스 배포(릴레이 `/h/<host_id>/`)에서도 설치되도록 매니페스트 기준 상대 URL 을 쓴다.
+    # (`/` 는 릴레이 루트를 가리켜 설치 후 404 화면이 열린다)
+    assert manifest["start_url"] == "./"
+    assert manifest["scope"] == "./"
     assert manifest["display"] == "standalone"
     assert manifest["icons"], "아이콘 정의가 없습니다"
     for icon in manifest["icons"]:
@@ -57,3 +60,16 @@ def test_service_worker_served_for_root_scope(local_client):
     assert response.status_code == 200
     # 루트에서 서빙되어야 전체 경로를 제어할 수 있다(스코프).
     assert "addEventListener" in response.text
+
+
+def test_service_worker_shell_is_scope_relative(local_client):
+    """셸 캐시 목록은 서비스 워커 스코프 기준 상대 경로여야 한다.
+
+    루트 절대 경로(`/js/api.js`)를 캐시하면 릴레이 서브패스(`/h/<host_id>/`) 배포에서
+    스코프 밖 URL 을 캐시(또는 404 를 캐시)해 오프라인 셸이 깨진다.
+    """
+    text = local_client.get(SW).text
+    assert "self.registration.scope" in text, "스코프 기준 URL 계산이 사라졌습니다"
+    shell = text.split("var SHELL_ASSETS = [", 1)[1].split("];", 1)[0]
+    assert '"/' not in shell, shell
+    assert '"index.html"' in shell, shell

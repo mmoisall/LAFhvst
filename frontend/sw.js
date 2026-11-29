@@ -12,24 +12,41 @@
  * (캐시 이름이 같으면 activate 가 이전 셸을 지우지 않아 예전 JS 가 계속 서빙된다)
  */
 
-var SHELL_CACHE = "lafhvst-shell-v4";
+var SHELL_CACHE = "lafhvst-shell-v5";
 var IMAGE_CACHE = "lafhvst-img-v1";
 var IMAGE_LIMIT = 150;
 var CACHE_PREFIX = "lafhvst-";
 
+// 서비스 워커의 스코프가 곧 앱의 base 다. 앱은 서브패스(릴레이 `/h/<host_id>/`)에 마운트될 수
+// 있으므로 셸 자산은 **스코프 상대**로 계산한다(루트 절대 경로는 그 배포에서 404 가 된다).
+var SCOPE_URL = self.registration.scope;
+
+function scopeUrl(relative) {
+  return new URL(relative, SCOPE_URL).href;
+}
+
+/** 스코프를 뺀 앱 내부 경로: "/h/<host_id>/api/x" → "/api/x" (루트 스코프면 그대로). */
+function relativePath(pathname) {
+  var base = new URL(SCOPE_URL).pathname.replace(/\/$/, "");
+  if (base && pathname.indexOf(base) === 0) {
+    return pathname.slice(base.length) || "/";
+  }
+  return pathname;
+}
+
 var SHELL_ASSETS = [
-  "/",
-  "/index.html",
-  "/pair.html",
-  "/css/style.css",
-  "/js/api.js",
-  "/js/e2e.js",
-  "/js/pairing.js",
-  "/js/app.js",
-  "/js/remote.js",
-  "/js/nav.js",
-  "/manifest.webmanifest",
-  "/icons/icon-192.png"
+  "",
+  "index.html",
+  "pair.html",
+  "css/style.css",
+  "js/api.js",
+  "js/e2e.js",
+  "js/pairing.js",
+  "js/app.js",
+  "js/remote.js",
+  "js/nav.js",
+  "manifest.webmanifest",
+  "icons/icon-192.png"
 ];
 
 self.addEventListener("install", function (event) {
@@ -37,7 +54,7 @@ self.addEventListener("install", function (event) {
     caches.open(SHELL_CACHE).then(function (cache) {
       return Promise.all(
         SHELL_ASSETS.map(function (url) {
-          var target = new URL(url, self.location.origin).href;
+          var target = scopeUrl(url);
           return cache.add(new Request(target, { cache: "reload" })).catch(function () {
             return null; // 개별 실패는 무시한다(오프라인 셸은 최선 노력)
           });
@@ -70,16 +87,17 @@ function isImageRequest(request, url) {
   if (request.method !== "GET" || url.origin !== self.location.origin) {
     return false;
   }
-  if (url.pathname.indexOf("/api/") !== 0) {
+  var path = relativePath(url.pathname);
+  if (path.indexOf("/api/") !== 0) {
     return false;
   }
-  if (url.pathname.indexOf("/api/pair/") === 0 || url.pathname.indexOf("/api/remote/") === 0) {
+  if (path.indexOf("/api/pair/") === 0 || path.indexOf("/api/remote/") === 0) {
     return false;
   }
   if (request.destination === "image") {
     return true;
   }
-  return /(thumbnail|images\/\d+|favicon)/.test(url.pathname);
+  return /(thumbnail|images\/\d+|favicon)/.test(path);
 }
 
 function trimCache(cache, limit) {
@@ -116,8 +134,8 @@ function cacheFirstImage(request) {
 
 function networkFirstShell(request) {
   return fetch(request).catch(function () {
-    return caches.match("/index.html").then(function (cached) {
-      return cached || caches.match("/");
+    return caches.match(scopeUrl("index.html")).then(function (cached) {
+      return cached || caches.match(SCOPE_URL);
     });
   });
 }
@@ -145,10 +163,11 @@ self.addEventListener("fetch", function (event) {
     event.respondWith(cacheFirstImage(request));
     return;
   }
-  if (url.pathname.indexOf("/api/") === 0) {
+  var path = relativePath(url.pathname);
+  if (path.indexOf("/api/") === 0) {
     return; // API JSON 은 캐시하지 않는다(기본 네트워크 경로)
   }
-  if (/^\/(css|js|icons|assets)\//.test(url.pathname)) {
+  if (/^\/(css|js|icons|assets)\//.test(path)) {
     event.respondWith(
       caches.match(request).then(function (cached) {
         if (cached) {

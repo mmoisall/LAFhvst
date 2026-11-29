@@ -237,7 +237,8 @@
     // 브라우저 탭 아이콘(파비콘)을 받아 덮어쓴다. 실패하면 글자 배지가 그대로 보인다.
     var image = "";
     if (url && /^https?:\/\//i.test(url)) {
-      image = '<img class="site-chip-img" alt="" loading="lazy" src="/api/favicon?url=' +
+      var apiBase = (window.API && window.API.baseUrl) || window.location.origin;
+      image = '<img class="site-chip-img" alt="" loading="lazy" src="' + apiBase + '/api/favicon?url=' +
         encodeURIComponent(url) + '" onerror="this.remove()">';
     }
     return '<span class="site-chip" style="--site-color:' + meta.color +

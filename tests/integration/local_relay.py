@@ -277,6 +277,14 @@ def run_checks(server_module, relay_base: str, host: str) -> dict:
     check("pair.html via relay", _s, 200)
     if _s != 200:
         print("    body: %r" % _b[:200])
+    # 서브패스 기준 URL: 앱 셸은 상대 경로만 써야 한다(절대 경로는 릴레이 루트로 나가 404).
+    check_true("pair.html uses relative assets", b'src="js/pairing.js' in _b)
+    check_true("pair.html uses relative manifest", b'href="manifest.webmanifest"' in _b)
+    # 슬래시 없는 `/h/<host_id>` 는 기준 URL(`/h/<host_id>/`)로 리다이렉트된다.
+    check("bare subpath redirect", call(relay, "GET", prefix)[0], 308)
+    _s, _b = call(relay, "GET", prefix + "/js/api.js")
+    check("api.js via relay subpath", _s, 200)
+    check_true("api.js is the app script", b"window.API" in _b)
     _s, _b = call(relay, "GET", prefix + "/api/version")
     check("api/version via relay", _s, 200)
     if _s != 200:

@@ -69,8 +69,10 @@ Behaviour:
   **원격 파괴적 작업 허용** is enabled.
 - `reveal` (open Explorer) and profile login launch are desktop-only.
 - Remote clients receive the 400px thumbnail path only (`THUMBNAIL_MAX_PX`).
-- Pairing tokens are single-use, expire after 5 minutes, and rotate after each successful pairing;
-  the device list and revoke buttons live in the same settings card.
+- Pairing tokens are single-use, expire after 5 minutes, and rotate after each successful pairing.
+  While remote access stays on, an expired link is reissued the next time the panel refreshes, so the
+  settings card never gets stuck on "expired". The device list, per-device revoke and
+  **기기 모두 회수** (revoke every device at once) live in the same settings card.
 - `원격 접속 끄기` stops the relay connection immediately (the public URL becomes unavailable).
 - **Stop a running collection** from the phone: the home *Live queue* widget and the DB source row show
   a `■` button while a source is running (`POST /api/sources/{id}/stop`). Cancelling does not count as
@@ -80,7 +82,9 @@ Behaviour:
   shell and 400px thumbnails only; API JSON is never cached. It does not register over plain-http LAN.
 - **Live updates (SSE)**: `GET /api/events` pushes dashboard changes and watcher events over one
   connection; the home screen skips its 4s polling while the stream is connected and falls back to
-  polling when it drops.
+  polling when it drops. Watcher events carry an SSE `id`, so a reconnect continues from
+  `Last-Event-ID` (no duplicated or lost events). A revoked device token stops the stream and
+  returns to the pairing screen.
 - **Notifications (webhook)**: Settings → **알림 (웹훅)** — set a URL (ntfy / Discord / Slack /
   Telegram or a plain JSON/text endpoint), choose the body format, and toggle success/failure
   alerts. **테스트 전송** sends one immediately. Duplicate alerts are throttled per
@@ -269,8 +273,9 @@ python main.py --serve    # 창 없이 서버만 실행 (또는 LAF_NO_GUI=1)
   기기에서 거부된다.
 - `reveal`(탐색기 열기), 프로파일 로그인 실행은 데스크톱 전용이다.
 - 원격 클라이언트에는 400px 축소본 경로만 제공된다 (`THUMBNAIL_MAX_PX`).
-- 페어링 토큰은 1회용·5분 만료이며 기기 등록 성공 시 자동 회전한다. 기기 목록과 회수 버튼은
-  같은 설정 카드에 있다.
+- 페어링 토큰은 1회용·5분 만료이며 기기 등록 성공 시 자동 회전한다. 원격 접속이 켜져 있는 동안
+  링크가 만료되면 설정 화면을 다시 조회할 때 자동으로 재발급되어, 카드가 "만료됨" 에서 멈추지
+  않는다. 기기 목록·기기별 회수·**기기 모두 회수** 버튼은 같은 설정 카드에 있다.
 - **원격 접속 끄기**는 릴레이 연결을 즉시 종료한다(공개 주소 사용 불가).
 - **실행 중 수집 정지**: 폰에서 홈 *작업 큐* 위젯과 DB 소스 행에 `■` 버튼이 표시된다
   (`POST /api/sources/{id}/stop`). 취소는 실패로 기록되지 않고 INFO 로그만 남는다.
@@ -278,7 +283,9 @@ python main.py --serve    # 창 없이 서버만 실행 (또는 LAF_NO_GUI=1)
   매니페스트·아이콘·서비스 워커를 앱이 직접 서빙한다. 서비스 워커는 셸과 400px 썸네일만
   캐시하고 API JSON 은 캐시하지 않는다. 평문 http(LAN) 접속에서는 등록되지 않는다.
 - **실시간 갱신(SSE)**: `GET /api/events` 가 대시보드 변화와 감시 이벤트를 한 연결로 밀어준다.
-  연결 중에는 홈 화면의 4초 폴링을 건너뛰고, 끊기면 폴링으로 자동 복귀한다.
+  연결 중에는 홈 화면의 4초 폴링을 건너뛰고, 끊기면 폴링으로 자동 복귀한다. 감시 이벤트에는
+  `id` 가 붙어 재연결 시 `Last-Event-ID` 로 이어받으므로 같은 이벤트가 두 번 오거나 유실되지
+  않는다. 기기가 회수되면 스트림을 멈추고 페어링 화면으로 돌아간다.
 - **알림(웹훅)**: 설정 → **알림 (웹훅)** 에서 URL(ntfy / Discord / Slack / Telegram 또는 일반
   JSON·텍스트 엔드포인트)과 본문 형식, 완료/실패 알림 여부를 지정한다. **테스트 전송**으로 즉시
   확인할 수 있다. 같은 소스·같은 종류의 알림은 `notifyMinIntervalSec` 로 억제하고, 취소된

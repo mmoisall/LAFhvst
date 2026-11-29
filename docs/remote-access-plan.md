@@ -25,10 +25,11 @@
 | M8 릴리스/런북 | 완료 | README 원격·정지·PWA·SSE·알림 섹션, `relay/README.md` 런북, PyInstaller 스펙 반영, `docs/release-notes.md` + 릴리스 워크플로 노트 구성, 버전 0.2.0 |
 | M9 E2E 암호화 | 완료 | `core/remote_crypto.py`(ECDH P-256+HKDF+AES-256-GCM), `frontend/js/e2e.js`(WebCrypto), `/api/e2e`, `tests/vectors/e2e_v2.json` |
 | M9 네이티브 래퍼(Capacitor) | 미착수(차단) | 이 환경에 Android SDK/gradle 이 없어 APK 빌드·검증이 불가 → 검증 불가능한 스캐폴드만 남기지 않기 위해 보류 |
+| M10 완성도 보강 | 완료 | 페어링 링크 자동 재발급(`/api/remote/status`), 기기 일괄 회수(`DELETE /api/remote/devices` + UI), SSE 재개(`id:`/`Last-Event-ID`), 릴레이 호스트당 레이트리밋(`429`+`Retry-After`), SSE 401 시 페어링 복귀, **릴레이 서브패스 배포**(상대 경로·매니페스트 `./`·슬래시 308 리다이렉트), 페어링 화면 회귀 2건(서비스 워커 등록·깨진 링크 복구) |
 
 **검증 결과(실측)**
-- 앱: `pytest tests` 110 passed (`test_remote_access`, `test_remote_tunnel`, `test_remote_stop`, `test_events`, `test_notifier`, `test_notify_api`, `test_pwa`, `test_remote_crypto`, `test_e2e`).
-- 릴레이: `cd relay && pytest tests` 37 passed.
+- 앱: `pytest tests` 125 passed (`test_remote_access`, `test_remote_tunnel`, `test_remote_stop`, `test_events`, `test_notifier`, `test_notify_api`, `test_pwa`, `test_remote_crypto`, `test_e2e`).
+- 릴레이: `cd relay && pytest tests` 41 passed.
 - 폰(WebCrypto) 모듈: `node tests/e2e_vectors.test.js` 54 checks — 파이썬이 만든 벡터를 JS 가 복호화(언어 간 레이아웃 일치), 카운터 지속성/리셋, 음성 케이스.
 - E2E(릴레이 경유, 실제 `frontend/js/e2e.js` + Node 폰): 24 checks — v2 페어링, 세션 봉투 왕복,
   **HTTP 레벨에 Authorization 헤더 없음**, 봉투에 토큰/경로 평문 없음, 스코프(403), 재전송 거부(401),
@@ -38,7 +39,14 @@
   `reveal`/프로파일 실행 403, 파괴적 작업 옵트인 전/후, 기기 회수 401, host_id 형식 404 / 오프라인 503, `disable` 후 503.
 - E2E(SSE·알림): 13 checks — SSE 첫 프레임 0.02초 도착(버퍼링 없음), `dashboard` 페이로드, 웹훅 전달, 상태 조회.
 - 데스크톱(loopback) 경로: 30 checks 통과(설정 저장/지속, QR, enable/disable, 잘못된 릴레이 오류 표시).
+- 설정 패널(JS 하네스): `node tests/ui_remote_panel.test.js` 15 checks — 상태 렌더/타임아웃,
+  **만료된 링크 자동 재조회**, QR 주소 갱신, 전체 회수 버튼.
+- SSE 클라이언트(JS 하네스): `node tests/sse_client.test.js` 13 checks — Bearer 첨부,
+  `id:` 기억 → 재연결 `Last-Event-ID`, **401(기기 회수) 시 재시도 중단 + 페어링 이동**.
 - 서비스 워커 로직: Node 스텁 하네스 14 checks 통과(오프라인 셸 폴백, 썸네일 캐시, **API JSON 미캐시**, 정적 캐시, 교차 origin 무개입).
+- 페어링 페이지(JS 하네스): `node tests/pair_paste.test.js` 31 checks — 붙여넣기 등록/실패 복구, 15초 상한,
+  서브패스 API 경로/이동, **서비스 워커 등록 경로**, 깨진 해시에서 복구.
+- 앱 base 역산(JS 하네스): `node tests/base_path.test.js` 9 checks — 릴레이 서브패스/루트/스크립트 정보 없음.
 - **미실시**: 브라우저 자동화 호스트가 없어 UI 시각 검증(QR 렌더링/레이아웃/설치 배너)은 수동 확인 필요.
   또한 서비스 워커는 보안 컨텍스트에서만 등록되므로 **https(릴레이) 접속에서만** 동작한다.
   Capacitor 네이티브 래퍼는 Android SDK 부재로 미착수(빌드·검증 불가).
@@ -61,7 +69,14 @@
 15. **연결 재사용 버그 발견·수정**: 에이전트가 keep-alive 연결을 재사용하면서 서버(uvicorn)의 유휴 타임아웃(기본 5초)에 먼저 닫힌 연결을 잡으면 간헐적으로 502 가 났다. → 원격 리스너의 `timeout_keep_alive` 를 75초로 올리고, 풀에 유휴 TTL(60초)을 두고, 요청이 **전달되기 전** 실패한 경우(또는 멱등 메서드)에만 새 연결로 1회 재시도한다. 회귀 테스트 3개(`test_local_pool_*`)로 고정했다.
 16. **chunked 트레일러 미소비 버그**: `_iter_body` 가 chunked 종료 청크 뒤 `\r\n` 을 소비하지 않아 풀에 반납된 연결이 오염됐고, 다음 요청이 **본문은 정상인데 상태 502** 로 반환됐다(릴레이 로그의 `status=502 bytes=<정상 크기>` 가 증거). 트레일러까지 소비하도록 고치고, 상태줄 파싱 실패는 조용한 502 대신 오류로 처리한다. 회귀 테스트 3개(`test_iter_body_consumes_chunked_*`, `test_pool_reuse_after_chunked_response`)로 고정.
 17. **lifespan 중복 실행 버그**: 원격 리스너가 같은 ASGI 앱을 다시 띄우면서 앱 lifespan 이 두 번 돌아 **에이전트가 2개** 붙었고, 나중 세션이 이전 세션을 대체하며 그 순간의 요청이 502/503 이 됐다. 원격 리스너는 `lifespan="off"` 로 띄우고, `_remote_start_transport` 는 이미 연결돼 있으면 아무것도 하지 않도록 멱등하게 만들었다(스케줄러 중복 기동도 함께 해소).
-18. **연동 테스트 러너 제공**: `tests/integration/local_relay.py`(릴레이+앱+원격 리스너를 한 프로세스에서 띄우고 34개 항목 검증, `--keep` 으로 수동 테스트용 유지) + `tests/integration/phone_webcrypto.js`(브라우저 대신 Node 로 실제 `frontend/js/e2e.js` 실행). 런북은 `tests/integration/README.md`.
+18. **연동 테스트 러너 제공**: `tests/integration/local_relay.py`(릴레이+앱+원격 리스너를 한 프로세스에서 띄우고 39개 항목 검증, `--keep` 으로 수동 테스트용 유지) + `tests/integration/phone_webcrypto.js`(브라우저 대신 Node 로 실제 `frontend/js/e2e.js` 실행). 런북은 `tests/integration/README.md`.
+19. **페어링 링크 만료의 막다른 길 제거**: §4.1 의 "켜져 있는 동안 항상 활성"을 실제로 지키도록, 데스크톱이 `GET /api/remote/status` 를 조회할 때 활성 토큰이 없으면(만료) 자동 재발급한다(`_remote_ensure_pair_link`). 활성 토큰은 건드리지 않으므로 진행 중인 스캔은 깨지지 않고, 패널은 만료 카운트다운이 0이 되는 순간 스스로 재조회한다(10초 스로틀). QR URL 에 만료 시각을 키로 붙여(`?e=`) 링크가 갱신되면 이미지도 새로 받는다. 회귀 테스트: `test_status_reissues_expired_pair_link`, `test_status_keeps_active_pair_link`, `test_qr_is_available_again_after_expiry`, JS 하네스 ⑤.
+20. **기기 일괄 회수**: 분실·기기 교체 시 한 번에 정리할 수 있도록 `DELETE /api/remote/devices`(loopback 전용, 감사 로그)와 설정 카드의 **기기 모두 회수** 버튼을 추가했다. 코어의 `revoke_all` 이 그동안 미사용이었던 것도 함께 해소. 회귀 테스트: `test_revoke_all_devices_drops_every_token`, `test_revoke_all_requires_desktop`, JS 하네스 ⑥.
+21. **SSE 재개**: 감시 이벤트에 `id: <seq>` 를 붙이고, 재연결 시 `Last-Event-ID` 로 그 뒤만 보낸다(중복·유실 제거). 클라이언트는 받은 `id` 를 기억해 재연결 헤더로 보내고, 스트림이 **401(기기 회수·만료)** 이면 재시도를 멈추고 토큰을 지운 뒤 `/pair.html` 로 보낸다(무한 재시도 방지). 회귀 테스트: `test_watcher_events_carry_sequence_id`, `test_stream_resumes_after_last_event_id`, `test_last_event_id_garbage_falls_back_to_history`, `tests/sse_client.test.js` 13 checks.
+22. **릴레이 호스트당 레이트리밋**: §5.6 (c) 의 미구현 항목을 토큰 버킷으로 채웠다(기본 600/분, 버스트 60, `LAF_RELAY_RATE_*`). 초과 시 `429` + `Retry-After` 이고 다른 호스트는 영향이 없다. 버킷은 온라인 세션이 있는 호스트에만 만들고(오프라인/형식 오류 요청은 버킷 미생성) 상한(4096)을 넘으면 오래된 키를 버린다. `/healthz` 에 `rate_limited` 카운터를 노출. **일일 전송량 상한은 여전히 미구현**(트래픽 요금 대응은 썸네일 축소·PWA 캐시로만 완화). 회귀 테스트: `test_per_host_rate_limit_429`, `test_rate_limit_ignores_offline_host`.
+23. **페어링 페이지 등록 상한**: `/api/pair/claim` 요청이 응답하지 않으면(릴레이 정지·망 단절) 페이지가 "기기를 등록하는 중…" 에서 영구 대기했다. `AbortController` 로 15초 상한을 두고, 초과 시 이유를 표시한 뒤 새 링크를 붙여넣을 수 있는 상태로 복귀한다. 회귀 테스트: `tests/pair_paste.test.js` ⑤.
+24. **릴레이 서브패스 배포(상대 경로)**: 앱은 릴레이의 `/h/<host_id>/` 에 마운트되므로 셸 자산·매니페스트·API·이동 경로를 모두 **상대 경로**로 바꿨다(`api.js` 는 자기 스크립트 위치에서 base 를 역산, `pair.html` 은 `window.LAF_BASE`, `sw.js` 는 `self.registration.scope` 기준). 매니페스트는 `start_url`/`scope` 를 `./` 로 두어 설치 후에도 404 가 나지 않는다. 슬래시 없는 `/h/<host_id>` 는 릴레이가 `308` 로 기준 URL(`/h/<host_id>/`)로 보낸다 — 슬래시가 없으면 `js/api.js` 가 `/h/js/api.js` 로 풀려 흰 화면이 된다. 회귀 테스트: `tests/base_path.test.js` 9 checks, `test_service_worker_shell_is_scope_relative`, `test_manifest_icons_exist`(상대 URL), `relay/tests/test_http.py::test_bare_subpath_redirect_*`, 연동 러너 [2] 의 서브패스 5개 항목.
+25. **페어링 화면 회귀 2건**: ① 서비스 워커 등록 블록이 IIFE 밖에서 `BASE_PATH` 를 참조해 `ReferenceError` 로 등록이 조용히 실패했다(페어링 화면에서만 오프라인 셸이 안 잡힘) → `window.LAF_BASE` 로 넘기고, 없으면 경로에서 역산한다. ② 해시에 깨진 `%` 이스케이프가 섞이면 `decodeURIComponent` 예외로 페이지 전체가 "확인하는 중…" 에 멈췄다 → 디코딩을 방어적으로 처리하고 실패 시 붙여넣기 UI 로 복귀한다. 회귀 테스트: `tests/pair_paste.test.js` ⑦⑧.
 
 ---
 
@@ -172,6 +187,7 @@ https://relay.<도메인>/h/<host_id>/pair.html#t=<1회용 토큰>&n=<서버 이
 | POST | `/api/remote/disable` | loopback | 연결 종료 → 공개 엔드포인트 즉시 소멸 |
 | POST | `/api/remote/rotate` | loopback | 페어링 토큰 재발급(QR 갱신) |
 | DELETE | `/api/remote/devices/{id}` | loopback | 기기 즉시 회수 |
+| DELETE | `/api/remote/devices` | loopback | 등록된 기기 일괄 회수 |
 | GET | `/api/remote/qr.png` | loopback | QR 이미지 |
 | POST | `/api/pair/claim` | 공개(레이트리밋) | `{t, name}` → `{device_id, device_token, host_id, server}` |
 | POST | `/api/sources/{id}/stop` | 기기(control) | 실행 중 수집 취소 (§5.4) |
@@ -256,7 +272,7 @@ https://relay.<도메인>/h/<host_id>/pair.html#t=<1회용 토큰>&n=<서버 이
 | `relay/deploy/Caddyfile`, `relay/deploy/lafhvst-relay.service` | TLS(Let's Encrypt 자동), WS 업그레이드, systemd |
 | `relay/tests/` | 프로토콜 단위 + 실제 앱 대신 echo 백엔드로 E2E |
 
-- **인증 분리 원칙**: 릴레이는 `Authorization` 헤더를 해석·검증하지 않고 그대로 전달한다. 앱만이 권한 주체다. 릴레이 차원의 방어는 (a) `host_id` 110bit 랜덤(추측 불가), (b) WS `hello`의 `agent_token` 검증, (c) 호스트당 레이트리밋, (d) 요청 바디 8 MiB 상한뿐.
+- **인증 분리 원칙**: 릴레이는 `Authorization` 헤더를 해석·검증하지 않고 그대로 전달한다. 앱만이 권한 주체다. 릴레이 차원의 방어는 (a) `host_id` 110bit 랜덤(추측 불가), (b) WS `hello`의 `agent_token` 검증, (c) 호스트당 레이트리밋(토큰 버킷, 429+Retry-After), (d) 요청 바디 8 MiB 상한뿐.
 - **주소 형태**: `https://relay.<도메인>/h/<host_id>/` → 내부적으로 경로 프리픽스를 벗겨 앱에 전달. `api.js`가 origin 기준이므로(`frontend/js/api.js:4`) 프리픽스만 맞으면 수정 불필요.
 - **프라이버시**: 릴레이는 요청 본문/파일을 저장하지 않고, 로그는 메타데이터(시각/host_id/상태/바이트)만 남기고 30일 보존.
 - **비용/대역폭**: 원격은 400px 썸네일(≈30KB)만 흐른다. 페이지 20장 기준 ≈0.6MB. PWA 서비스워커가 썸네일을 캐시해 반복 egress를 줄인다(VPS 트래픽 요금 대응).
@@ -330,6 +346,8 @@ WS 바이너리 프레임 = 1바이트 타입 + 4바이트 스트림 ID + 페이
 - [ ] 파괴적 엔드포인트 원격 차단/옵트인, 모든 원격 변경 작업 감사 로그(`error_logger.log`, `scope="remote"`).
 - [ ] 원격 사용 불가 확인: `remote/disable` 후 공개 URL 접속 실패, 기존 기기 토큰도 401.
 - [ ] 기존 무인증 LAN 노출(0.0.0.0)도 M1에서 함께 해소 — 릴리스 노트에 명시(LAN 브라우저도 페어링 필요).
+- [ ] 릴레이 호스트당 요청 비율 제한 — 기본 600/분·버스트 60, 초과 시 `429` + `Retry-After` (편차 22).
+- [ ] (미구현) 릴레이 일일 전송량 상한 — 트래픽 요금 폭증 대비. 현재는 400px 축소본·PWA 캐시·비율 제한으로만 완화.
 
 ---
 
@@ -339,7 +357,7 @@ WS 바이너리 프레임 = 1바이트 타입 + 4바이트 스트림 ID + 페이
 | --- | --- | --- |
 | 터널/릴레이 → loopback 프록시로 원격이 "로컬"로 오인 | 썸네일 원본 노출, `reveal` 우회 | §3.1·§5.2의 전용 리스너 + `remote_listener` 플래그, 테스트로 고정 |
 | 릴레이 SPOF/장애 | 원격 접속 불가 | 에이전트 자동 재연결(백오프), `/healthz` + 외부 모니터, T2(Tailscale Funnel) 폴백 구현체 유지 |
-| VPS egress 비용 폭증 | 운영비 | 축소본만 전송(400px), PWA 썸네일 캐시, 호스트당 레이트리밋·일일 전송량 상한, 메트릭 경보 |
+| VPS egress 비용 폭증 | 운영비 | 축소본만 전송(400px), PWA 썸네일 캐시, 호스트당 레이트리밋(구현: 600/분)·일일 전송량 상한(미구현), 메트릭 경보 |
 | 릴레이가 트래픽을 평문 열람 | 프라이버시 | 자가 호스팅(사용자 통제), 본문 미저장·메타데이터만 30일, v2에서 E2E(릴레이 TCP-over-WS + 앱 TLS) 검토 |
 | `host_id` 선점/하이재킹 | 계정 탈취 유사 | 110bit 랜덤, 최초 바인딩 후 다른 토큰 거부, 선점 시도 로그 |
 | WS 멀티플렉싱 버그(교착·누수·유실) | 요청 멈춤/메모리 증가 | 스트림별 링버퍼 상한 + `CANCEL`, 프레임 크기 상한, 프로토콜 단위 테스트 + 부하 테스트(동시 16 스트림) |
