@@ -5,7 +5,9 @@
     data: null,
     timer: null,
     loading: false,
-    workbenchOpen: false
+    workbenchOpen: false,
+    heroCount: 5,
+    scrollSpyBound: false
   };
 
   var SITE_COLORS = {
@@ -156,8 +158,8 @@
       });
     });
     data.popular.sort(function (a, b) {
-      var sa = a.score != null ? a.score : 0;
-      var sb = b.score != null ? b.score : 0;
+      var sa = a.rank_score != null ? a.rank_score : (a.score != null ? a.score : 0);
+      var sb = b.rank_score != null ? b.rank_score : (b.score != null ? b.score : 0);
       if (sb !== sa) {
         return sb - sa;
       }
@@ -213,6 +215,15 @@
     });
     var rareOnly = allUploaders.filter(function (u) { return Boolean(u.is_rare); });
     data.rare_uploaders = rareOnly.length ? rareOnly : allUploaders;
+
+    data.collections = raw.collections || { folders: [], themes: [] };
+    ["folders", "themes"].forEach(function (kind) {
+      data.collections[kind] = (data.collections[kind] || []).map(function (group) {
+        var copy = Object.assign({}, group);
+        copy.posts = (group.posts || []).map(normalizePost);
+        return copy;
+      });
+    });
 
     return data;
   }
@@ -308,8 +319,9 @@
 
   function metricsChips(post, kind) {
     var chips = [];
-    if (kind === "popular" && post.score != null) {
-      chips.push('<span class="rec-chip hot">백분위 ' + Math.round(post.score * 100) + "%</span>");
+    if (kind === "popular" && (post.rank_score != null || post.score != null)) {
+      var rankPct = Math.round((post.rank_score != null ? post.rank_score : post.score) * 100);
+      chips.push('<span class="rec-chip hot">종합 랭킹 ' + rankPct + "%</span>");
     }
     if (post.has_engagement) {
       if (post.likes) {
@@ -349,9 +361,10 @@
       ? '<span class="rec-media-badge">1/' + post.media_count + "장</span>"
       : "";
     var gauge = "";
-    if (kind === "popular" && post.score != null) {
-      var pct = Math.max(6, Math.round(Math.max(0, Math.min(1, post.score)) * 100));
-      gauge = '<div class="rec-gauge" title="사이트 내 백분위 ' + pct + '%"><span style="width:' + pct + '%"></span></div>';
+    if (kind === "popular" && (post.rank_score != null || post.score != null)) {
+      var rankValue = post.rank_score != null ? post.rank_score : post.score;
+      var pct = Math.max(6, Math.round(Math.max(0, Math.min(1, rankValue)) * 100));
+      gauge = '<div class="rec-gauge" title="종합 랭킹 ' + pct + '%"><span style="width:' + pct + '%"></span></div>';
     }
     // Magazine visual rhythm: mix 4:5 portrait and 16:9 landscape frames
     var ratioClass = (index % 5 === 1 || index % 5 === 3) ? "ratio-16-9" : "ratio-4-5";
@@ -404,19 +417,30 @@
     var titleText = heroPost.title
       ? String(heroPost.title).trim()
       : (heroPost.uploader_name || heroPost.uploader) + " 대표 아카이브 작품 (#" + heroPost.post_id + ")";
-    var scorePct = heroPost.score != null ? Math.round(heroPost.score * 100) : 100;
+    var heroRank = heroPost.rank_score != null ? heroPost.rank_score : heroPost.score;
+    var scorePct = heroRank != null ? Math.round(heroRank * 100) : 100;
     var folderInfo = heroPost.folder_name
       ? "소속 폴더 <strong>" + esc(heroPost.folder_name) + "</strong> · "
       : "";
     var descHtml = folderInfo +
       "작가 <strong>" + esc(heroPost.uploader_name || heroPost.uploader) + "</strong>님의 게시물입니다. " +
       (heroPost.has_engagement
-        ? ("가중 반응 점수 <strong>" + compact(heroPost.engagement) + "pt</strong> (사이트 내 백분위 상위권)을 기록했습니다.")
+        ? ("가중 반응 점수 <strong>" + compact(heroPost.engagement) + "pt</strong> · 종합 랭킹 상위권을 기록했습니다.")
         : "아카이브에 보존된 최신 미디어 게시물입니다.");
 
     var statsPills = [];
-    if (heroPost.score != null && heroPost.has_engagement) {
-      statsPills.push('<span class="rec-chip hot">백분위 ' + scorePct + "%</span>");
+    if (heroRank != null && heroPost.has_engagement) {
+      statsPills.push('<span class="rec-chip hot">종합 랭킹 ' + scorePct + "%</span>");
+    }
+    if (heroPost.ranking) {
+      var rankParts = heroPost.ranking;
+      statsPills.push('<span class="rec-chip subtle">반응 ' + Math.round((rankParts.reaction || 0) * 100) + "</span>");
+      statsPills.push('<span class="rec-chip subtle">상승 ' + Math.round((rankParts.rising || 0) * 100) + "</span>");
+      statsPills.push('<span class="rec-chip subtle">소스 ' + Math.round((rankParts.source_rank || 0) * 100) + "</span>");
+      statsPills.push('<span class="rec-chip subtle">희소 ' + Math.round((rankParts.rarity || 0) * 100) + "</span>");
+      if (rankParts.return_bonus) {
+        statsPills.push('<span class="rec-chip subtle">복귀 ' + Math.round(rankParts.return_bonus * 100) + "</span>");
+      }
     }
     if (heroPost.likes) {
       statsPills.push('<span class="rec-chip">♥ ' + compact(heroPost.likes) + "</span>");
@@ -440,7 +464,7 @@
       ' data-fallback-sub="' + esc(heroPost.uploader_name || heroPost.uploader) + '"' +
       ' data-fallback-site="' + esc(heroPost.site) + '">' +
       '<div class="hero-float-badges">' +
-      '<span class="hero-pill-badge">🔥 TODAY\'S SPOTLIGHT</span>' +
+      '<span class="hero-pill-badge">#1 · TODAY\'S SPOTLIGHT</span>' +
       siteChip(heroPost.site) +
       "</div>" +
       "</div>" +
@@ -465,6 +489,88 @@
       "</div>" +
       "</div>" +
       "</article>";
+  }
+
+  function heroRankCard(post, rank) {
+    var titleText = post.title ? String(post.title).trim() : ("게시물 #" + post.post_id);
+    var rankValue = post.rank_score != null ? post.rank_score : post.score;
+    return '<article class="hero-rank-card" tabindex="0" role="button" data-post="' + post.id + '">' +
+      '<span class="hero-rank-num">#' + rank + '</span>' +
+      '<img loading="lazy" src="' + esc(post.thumbnail) + '" alt=""' +
+      ' data-fallback-title="' + esc(post.uploader_name || post.uploader) + '"' +
+      ' data-fallback-sub="' + esc(post.site || "") + '"' +
+      ' data-fallback-site="' + esc(post.site || "") + '">' +
+      '<div class="hero-rank-body">' +
+      '<b>' + esc(post.uploader_name || post.uploader || "-") + '</b>' +
+      '<span>' + esc(titleText) + '</span>' +
+      '<small>' + (rankValue != null ? "랭킹 " + Math.round(rankValue * 100) : "아카이브") + '</small>' +
+      '</div></article>';
+  }
+
+  function renderHeroRanks(data) {
+    var strip = byId("heroRankStrip");
+    if (!strip) {
+      return;
+    }
+    var count = Math.max(1, Math.min(12, Number(state.heroCount) || 5));
+    var source = (data.popular && data.popular.length) ? data.popular : (data.recent || []);
+    var list = source.slice(1, count);
+    if (!list.length || count <= 1) {
+      strip.innerHTML = "";
+      strip.classList.add("hidden");
+      return;
+    }
+    strip.classList.remove("hidden");
+    strip.innerHTML = list.map(function (post, index) {
+      return heroRankCard(post, index + 2);
+    }).join("");
+  }
+
+  function collectionMini(post) {
+    var titleText = post.title ? String(post.title).trim() : ("게시물 #" + post.post_id);
+    return '<article class="collection-card" tabindex="0" role="button" data-post="' + post.id + '">' +
+      '<img loading="lazy" src="' + esc(post.thumbnail) + '" alt="' + esc(titleText) + '"' +
+      ' data-fallback-title="' + esc(post.uploader_name || post.uploader) + '"' +
+      ' data-fallback-sub="' + esc(post.site || "") + '"' +
+      ' data-fallback-site="' + esc(post.site || "") + '">' +
+      '<b>' + esc(post.uploader_name || post.uploader || "-") + '</b>' +
+      '<span>' + esc(titleText) + '</span></article>';
+  }
+
+  function renderCollections(data) {
+    var wrap = byId("collectionGroups");
+    var meta = byId("collectionsMeta");
+    if (!wrap) {
+      return;
+    }
+    var collections = data.collections || {};
+    var folders = collections.folders || [];
+    var themes = collections.themes || [];
+    if (!folders.length && !themes.length) {
+      wrap.innerHTML = '<div class="rec-empty">이 기간에 폴더/테마 묶음을 만들 게시물이 없습니다.</div>';
+      if (meta) {
+        meta.textContent = "0개 묶음";
+      }
+      return;
+    }
+    function block(label, groups, theme) {
+      if (!groups.length) {
+        return "";
+      }
+      return '<div class="collection-block">' +
+        '<div class="collection-block-head"><h3>' + label + '</h3><span>' + groups.length + '개 묶음</span></div>' +
+        groups.map(function (group) {
+          var title = theme ? ("#" + group.title) : group.title;
+          return '<div class="collection-group">' +
+            '<div class="collection-group-head"><h4>' + esc(title) + '</h4><span>' + group.count + '건</span></div>' +
+            '<div class="collection-strip">' + (group.posts || []).map(collectionMini).join("") + '</div>' +
+            '</div>';
+        }).join("") + '</div>';
+    }
+    wrap.innerHTML = block("폴더별 묶음", folders, false) + block("테마별 묶음", themes, true);
+    if (meta) {
+      meta.textContent = "폴더 " + folders.length + " · 테마 " + themes.length;
+    }
   }
 
   function renderFreshDrops(data) {
@@ -507,8 +613,8 @@
 
   function uploaderCard(item) {
     var badge = item.is_rare
-      ? '<span class="rec-chip rare">💎 희소 ' + Math.round((item.rarity || 0) * 100) + "%</span>"
-      : '<span class="rec-chip">희소도 ' + Math.round((item.rarity || 0) * 100) + "%</span>";
+      ? '<span class="rec-chip rare">희소 업로더</span>'
+      : '<span class="rec-chip">업로더</span>';
 
     var thumbs = Array.isArray(item.recent_thumbs) && item.recent_thumbs.length
       ? item.recent_thumbs.slice(0, 3)
@@ -702,10 +808,12 @@
     renderPills(data);
     renderCoverageAndKpi(data);
     renderHeroSpotlight(data);
+    renderHeroRanks(data);
     renderFreshDrops(data);
+    renderCollections(data);
 
     byId("recentMeta").textContent = (data.recent || []).length + "건 표시 · 최신 업로드 순";
-    byId("popularMeta").textContent = (data.popular || []).length + "건 표시 · 사이트 내 백분위 정규화";
+    byId("popularMeta").textContent = (data.popular || []).length + "건 표시 · 반응·상승·소스·희소·복귀 종합";
     byId("rareMeta").textContent = (data.rare_uploaders || []).length + "명 선정 · 희소 주기 & 최근작 3장 스트립";
 
     byId("recentGrid").innerHTML = (data.recent || []).length
@@ -725,7 +833,7 @@
       : emptyBox(
           "반응 지표(좋아요·RT·북마크)가 있는 게시물이 없습니다",
           "이 기간(" + (stats.window_posts || 0) + "건 중 지표 보유 " +
-          (stats.window_with_engagement || 0) + "건)에는 반응 메타데이터가 포함된 게시물이 없습니다. 아래 최신 타임라인이나 숨은 보석 섹션을 확인해 보세요.",
+          (stats.window_with_engagement || 0) + "건)에는 반응 메타데이터가 포함된 게시물이 없습니다. 아래 최신 타임라인이나 희소 업로더 섹션을 확인해 보세요.",
           hasFilter
         );
 
@@ -751,6 +859,10 @@
   function findPostById(postId) {
     var data = state.data || {};
     var pool = (data.popular || []).concat(data.recent || []).concat(data.fresh_drops || []);
+    var collectionGroups = ((data.collections || {}).folders || []).concat((data.collections || {}).themes || []);
+    collectionGroups.forEach(function (group) {
+      pool = pool.concat(group.posts || []);
+    });
     for (var i = 0; i < pool.length; i += 1) {
       if (String(pool[i].id) === String(postId)) {
         return pool[i];
@@ -954,7 +1066,106 @@
     });
   }
 
+  function setupHeroCount() {
+    var input = byId("heroCount");
+    var saved = 0;
+    try {
+      saved = parseInt(window.localStorage.getItem("recHeroCount") || "0", 10) || 0;
+    } catch (error) {
+      saved = 0;
+    }
+    state.heroCount = Math.max(1, Math.min(12, saved || 5));
+    if (!input) {
+      return;
+    }
+    input.value = String(state.heroCount);
+    function update() {
+      var value = parseInt(input.value, 10) || 5;
+      state.heroCount = Math.max(1, Math.min(12, value));
+      input.value = String(state.heroCount);
+      try {
+        window.localStorage.setItem("recHeroCount", String(state.heroCount));
+      } catch (error) {
+        /* storage unavailable */
+      }
+      if (state.data) {
+        renderHeroRanks(state.data);
+      }
+    }
+    input.addEventListener("change", update);
+    input.addEventListener("input", function () {
+      var value = parseInt(input.value, 10);
+      if (value >= 1 && value <= 12) {
+        update();
+      }
+    });
+  }
+
+  function setupSectionSpy() {
+    if (state.scrollSpyBound) {
+      return;
+    }
+    var title = byId("recSpyTitle");
+    var meta = byId("recSpyMeta");
+    var pageTitle = byId("recPageTitle");
+    if (!title || !meta) {
+      return;
+    }
+    var sections = [
+      ["heroSection", "freshMeta"],
+      ["secPopular", "popularMeta"],
+      ["secRare", "rareMeta"],
+      ["secCollections", "collectionsMeta"],
+      ["secRecent", "recentMeta"]
+    ].map(function (entry) {
+      var section = byId(entry[0]);
+      var metaEl = byId(entry[1]);
+      var heading = section ? section.querySelector("h2") : null;
+      return section && heading ? {
+        section: section,
+        title: heading.textContent.trim(),
+        meta: metaEl
+      } : null;
+    }).filter(Boolean);
+    if (!sections.length) {
+      return;
+    }
+    var frame = null;
+    function update() {
+      frame = null;
+      var offset = (window.scrollY || window.pageYOffset || 0) + 210;
+      var active = null;
+      for (var i = 0; i < sections.length; i += 1) {
+        if (sections[i].section.offsetTop <= offset) {
+          active = sections[i];
+        }
+      }
+      if (!active) {
+        title.textContent = "오늘의 아카이브 큐레이션";
+        if (pageTitle) {
+          pageTitle.textContent = "오늘의 아카이브 큐레이션";
+        }
+        meta.textContent = "아카이브 큐레이션 · 추천";
+        return;
+      }
+      title.textContent = active.title;
+      if (pageTitle) {
+        pageTitle.textContent = active.title;
+      }
+      meta.textContent = active.meta ? (active.meta.textContent || "") : "";
+    }
+    window.addEventListener("scroll", function () {
+      if (!frame) {
+        frame = window.requestAnimationFrame(update);
+      }
+    }, { passive: true });
+    state.scrollSpyBound = true;
+    update();
+  }
+
   function bind() {
+    setupHeroCount();
+    setupSectionSpy();
     byId("recDays").addEventListener("change", load);
     byId("recSite").addEventListener("change", load);
     byId("recSensitive").addEventListener("change", load);

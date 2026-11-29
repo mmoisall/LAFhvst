@@ -433,6 +433,9 @@
     updateSource: function (id, payload) {
       return request("/api/sources/" + encodeId(id), { method: "PUT", body: payload });
     },
+    refreshTwitterSource: function (id) {
+      return request("/api/sources/" + encodeId(id) + "/refresh-twitter", { method: "POST" });
+    },
     deleteSource: function (id) {
       return request("/api/sources/" + encodeId(id), { method: "DELETE" });
     },
@@ -655,6 +658,15 @@
     },
     clearLogs: function (payload) {
       return request("/api/logs/clear", { method: "POST", body: payload || {} });
+    },
+    getTrash: function () {
+      return request("/api/trash");
+    },
+    restoreTrash: function (id) {
+      return request("/api/trash/" + encodeId(id) + "/restore", { method: "POST", body: {} });
+    },
+    deleteTrash: function (id) {
+      return request("/api/trash/" + encodeId(id), { method: "DELETE" });
     },
     toggleWatcher: function (payload) {
       return request("/api/watcher/toggle", { method: "POST", body: payload || {} });

@@ -1,0 +1,148 @@
+(function (window, document) {
+  "use strict";
+
+  var KIND_LABEL = {
+    source: "소스",
+    folder: "폴더",
+    profile: "프로파일",
+    log: "로그",
+    logs: "로그",
+    batch: "일괄 삭제"
+  };
+
+  function byId(id) {
+    return document.getElementById(id);
+  }
+
+  function esc(value) {
+    return String(value === null || value === undefined ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function fmtCounts(counts) {
+    var labels = [];
+    Object.keys(counts || {}).forEach(function (key) {
+      labels.push((KIND_LABEL[key] || key) + " " + counts[key]);
+    });
+    return labels.length ? labels.join(" · ") : "-";
+  }
+
+  function fmtSize(value) {
+    var size = Number(value || 0);
+    if (size >= 1024 * 1024) {
+      return (size / (1024 * 1024)).toFixed(1) + " MB";
+    }
+    if (size >= 1024) {
+      return Math.round(size / 1024) + " KB";
+    }
+    return size + " B";
+  }
+
+  function toast(message, type) {
+    if (window.Toast && window.Toast.show) {
+      window.Toast.show(message, type);
+    }
+  }
+
+  function render(items) {
+    var list = byId("trashList");
+    var empty = byId("trashEmpty");
+    var status = byId("trashStatusText");
+    if (!list) {
+      return;
+    }
+    list.innerHTML = (items || []).map(function (item) {
+      return '<div class="trash-row">' +
+        '<div class="trash-main">' +
+        '<b>' + esc(KIND_LABEL[item.kind] || item.kind) + '</b>' +
+        '<span class="trash-meta">' + esc(item.created_at || "-") + ' · ' + esc(fmtCounts(item.counts)) + ' · ' + esc(fmtSize(item.size)) + '</span>' +
+        '</div>' +
+        '<div class="trash-actions">' +
+        '<button class="btn btn-sm primary" type="button" data-trash-action="restore" data-trash-id="' + esc(item.id) + '">복원</button>' +
+        '<button class="btn btn-sm danger" type="button" data-trash-action="delete" data-trash-id="' + esc(item.id) + '">영구 삭제</button>' +
+        '</div></div>';
+    }).join("");
+    if (status) {
+      status.textContent = items && items.length ? items.length + "개" : "";
+    }
+    if (empty) {
+      empty.classList.toggle("hidden", Boolean(items && items.length));
+    }
+  }
+
+  function load() {
+    var status = byId("trashStatusText");
+    if (status) {
+      status.textContent = "불러오는 중…";
+    }
+    window.API.getTrash().then(function (result) {
+      render(result.items || []);
+    }).catch(function (error) {
+      if (status) {
+        status.textContent = "";
+      }
+      toast(error.message || "휴지통을 불러오지 못했습니다.", "error");
+    });
+  }
+
+  function handleClick(event) {
+    var button = event.target.closest("button[data-trash-action]");
+    if (!button) {
+      return;
+    }
+    var id = button.getAttribute("data-trash-id");
+    var action = button.getAttribute("data-trash-action");
+    if (!id) {
+      return;
+    }
+    button.disabled = true;
+    if (action === "restore") {
+      window.API.restoreTrash(id).then(function () {
+        toast("복원했습니다.", "success");
+        load();
+      }).catch(function (error) {
+        button.disabled = false;
+        toast(error.message || "복원 실패", "error");
+      });
+      return;
+    }
+    if (!window.confirm("이 백업을 영구 삭제할까요? 복원할 수 없습니다.")) {
+      button.disabled = false;
+      return;
+    }
+    window.API.deleteTrash(id).then(function () {
+      toast("백업을 삭제했습니다.", "success");
+      load();
+    }).catch(function (error) {
+      button.disabled = false;
+      toast(error.message || "삭제 실패", "error");
+    });
+  }
+
+  function init() {
+    var refresh = byId("trashRefreshBtn");
+    var list = byId("trashList");
+    if (refresh) {
+      refresh.addEventListener("click", load);
+    }
+    if (list) {
+      list.addEventListener("click", handleClick);
+    }
+    var settingsNav = document.querySelector('[data-tab="settings"]');
+    if (settingsNav) {
+      settingsNav.addEventListener("click", function () {
+        window.setTimeout(load, 50);
+      });
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})(window, document);

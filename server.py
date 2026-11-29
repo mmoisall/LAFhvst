@@ -28,6 +28,7 @@ from core import (
     alt_paths,
     browser_manager,
     browser_watcher,
+    database,
     error_logger,
     favicons,
     friends,
@@ -44,6 +45,7 @@ from core import (
     remote_listener,
     site_url,
     sites,
+    trash,
     updater,
     utils,
 )
@@ -132,6 +134,7 @@ DEFAULT_SETTINGS = {
     "itemMetadataYaml": False,
     "itemTitleAsName": True,
     "itemNameUpdateOnCollect": True,
+    "twitterCanonicalKeys": True,
     "recommendRangeDays": 30,
     "recommendIncludeSensitive": False,
     "recommendMinEngagement": 0,
@@ -531,6 +534,11 @@ async def lifespan(_app: FastAPI):
     # 전역 config.args 는 항상 비운다(예시값 제거). 아이템 개별 args 는 유지.
     SETTINGS["itemConfig"] = _normalize_item_config(SETTINGS.get("itemConfig"))
     models.update_app_settings({"itemConfig": SETTINGS["itemConfig"]})
+    if SETTINGS.get("twitterCanonicalKeys", True):
+        try:
+            await asyncio.to_thread(_normalize_twitter_sources_worker)
+        except Exception:
+            pass
     # 재시작으로 중단된 수집 상태 정리(안 하면 그대로 'running' 으로 남아 UI 가 수집 중으로 보인다)
     try:
         models.reset_running_status()
@@ -587,7 +595,36 @@ def write_settings(payload: dict) -> dict:
     SETTINGS.update(payload)
     SETTINGS["itemConfig"] = _normalize_item_config(SETTINGS.get("itemConfig"))
     models.update_app_settings({key: SETTINGS[key] for key in DEFAULT_SETTINGS})
+    if SETTINGS.get("twitterCanonicalKeys", True):
+        try:
+            session = _session()
+            try:
+                models.normalize_twitter_sources(session)
+            finally:
+                session.close()
+        except Exception:
+            pass
     return dict(SETTINGS)
+
+
+def _normalize_twitter_sources_worker() -> int:
+    if not SETTINGS.get("twitterCanonicalKeys", True):
+        return 0
+    session = _session()
+    try:
+        return models.normalize_twitter_sources(session)
+    finally:
+        session.close()
+
+
+def _normalize_twitter_source_id(session, source_id: int) -> None:
+    if not SETTINGS.get("twitterCanonicalKeys", True):
+        return
+    source = session.get(models.Source, source_id)
+    if source is None:
+        return
+    if models.normalize_twitter_source(session, source):
+        session.commit()
 
 
 # --- 원격 접속 (페어링 / 기기 토큰 / 릴레이) -------------------------------
@@ -618,6 +655,23 @@ _REMOTE_PUBLIC_PATHS = {
     "/api/e2e",
 }
 _REMOTE_PUBLIC_PREFIXES = ("/css/", "/js/", "/assets/", "/vendor/", "/icons/")
+
+# Peer/Friend 프로토콜 엔드포인트는 자체 토큰(피어 토큰/친구 토큰/요청 시크릿)으로
+# 인증한다. 기기 Bearer 토큰(remote_guard)을 요구하면 두 LAFhvst 인스턴스가
+# 서로 직접 통신할 수 없으므로, 이 경로만 guard를 통과시킨다.
+# 주의: /api/peer/config·sync·test·status와 /api/friends/* 관리 API는 제외한다.
+_REMOTE_TOKEN_AUTH_PATHS = {
+    ("GET", "/api/peer/ping"),
+    ("GET", "/api/peer/sources"),
+    ("GET", "/api/peer/manifest"),
+    ("GET", "/api/peer/file"),
+    ("POST", "/api/peer/file"),
+    ("POST", "/api/friend/request"),
+    ("POST", "/api/friend/accept"),
+    ("POST", "/api/friend/remove"),
+    ("GET", "/api/friend/status"),
+    ("POST", "/api/friend/collect"),
+}
 # 앱 셸(정적 자산) — 캐시 재검증 대상
 _SHELL_CACHE_PREFIXES = ("/js/", "/css/", "/vendor/", "/icons/", "/assets/")
 
@@ -705,7 +759,11 @@ async def static_cache_control(request: Request, call_next):
 @app.middleware("http")
 async def remote_guard(request: Request, call_next):
     request.state.remote_device = None
-    if not _remote_request_is_remote(request) or _remote_path_is_public(request.url.path):
+    if (
+        not _remote_request_is_remote(request)
+        or _remote_path_is_public(request.url.path)
+        or (request.method, request.url.path) in _REMOTE_TOKEN_AUTH_PATHS
+    ):
         return await call_next(request)
     if not SETTINGS.get("remoteEnabled"):
         return JSONResponse({"detail": "원격 접속이 꺼져 있습니다."}, status_code=403)
@@ -1264,6 +1322,17 @@ def api_version() -> dict:
     }
 
 
+@app.get("/api/diagnostics/db")
+def api_diagnostics_db(request: Request) -> dict:
+    """DB 커넥션 사용 현황(로컬 전용).
+
+    `open_connections` 에 오래 열린 커넥션이 남아 있으면 세션이 파일 I/O 를 감싸고
+    있거나 close 가 누락된 것이다. `checkout - checkin == in_use` 가 정상이다.
+    """
+    _require_local_only(request)
+    return database.pool_snapshot()
+
+
 @app.post("/api/update/check")
 def api_update_check() -> dict:
     info = updater.check_for_update()
@@ -1408,12 +1477,26 @@ def update_folder(folder_id: int, payload: FolderPayload) -> dict:
         session.close()
 
 
+def _backup_delete(kind: str, items: list[dict]) -> dict | None:
+    items = [item for item in items if item]
+    if not items:
+        return None
+    try:
+        return trash.create(kind, items)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="삭제 백업 실패: %s" % exc)
+
+
 @app.delete("/api/folders/{folder_id}")
 def delete_folder(folder_id: int, request: Request) -> dict:
     _require_scope(request, "manage")
     session = _session()
     try:
-        return {"deleted": models.delete_folder(session, folder_id)}
+        backup = _backup_delete("folder", [trash.snapshot_folder(session, folder_id)])
+        result = {"deleted": models.delete_folder(session, folder_id)}
+        if backup:
+            result["trash_id"] = backup["id"]
+        return result
     finally:
         session.close()
 
@@ -1648,7 +1731,9 @@ def get_source(source_id: int) -> dict:
 def create_source(payload: SourcePayload) -> dict:
     session = _session()
     try:
-        return models.create_source(session, payload.model_dump(exclude_unset=True))
+        source = models.create_source(session, payload.model_dump(exclude_unset=True))
+        _normalize_twitter_source_id(session, source["id"])
+        return models.source_to_dict(session, session.get(models.Source, source["id"]))
     finally:
         session.close()
 
@@ -1662,7 +1747,26 @@ def update_source(source_id: int, payload: SourcePayload) -> dict:
         )
         if source is None:
             raise HTTPException(status_code=404, detail="source not found")
-        return source
+        _normalize_twitter_source_id(session, source_id)
+        return models.source_to_dict(session, session.get(models.Source, source_id))
+    finally:
+        session.close()
+
+
+@app.post("/api/sources/{source_id}/refresh-twitter")
+def refresh_twitter_source(source_id: int) -> dict:
+    session = _session()
+    try:
+        source = session.get(models.Source, source_id)
+        if source is None:
+            raise HTTPException(status_code=404, detail="source not found")
+        if (source.site or "").lower() not in ("twitter", "x"):
+            raise HTTPException(status_code=400, detail="twitter source only")
+        models.refresh_twitter_source_identity(source_id, None, force=True)
+        session.expire_all()
+        source = session.get(models.Source, source_id)
+        data = models.source_to_dict(session, source)
+        return {"ok": True, "url": data["url"], "key": data["key"]}
     finally:
         session.close()
 
@@ -1672,7 +1776,11 @@ def delete_source(source_id: int, request: Request) -> dict:
     _require_scope(request, "manage")
     session = _session()
     try:
-        return {"deleted": models.delete_source(session, source_id)}
+        backup = _backup_delete("source", [trash.snapshot_source(session, source_id)])
+        result = {"deleted": models.delete_source(session, source_id)}
+        if backup:
+            result["trash_id"] = backup["id"]
+        return result
     finally:
         session.close()
 
@@ -1731,6 +1839,8 @@ def alt_status_folder(folder_id: int) -> dict:
 
 
 def _run_alt_sync(item_type, item_id, kind, force) -> dict:
+    # 대체경로 동기화는 파일 전체를 훑는 I/O 작업이다. 세션(=커넥션)을 쥔 채 돌리면
+    # 수 분간 풀을 점유하므로, 필요한 값만 읽고 닫은 뒤 동기화한다.
     session = get_session()
     try:
         item = models.get_source(session, item_id) if item_type == "source" else models.get_folder(session, item_id)
@@ -1738,26 +1848,31 @@ def _run_alt_sync(item_type, item_id, kind, force) -> dict:
             return {"ok": False, "error": "item not found"}
         config = item.get("config") or {}
         base = _alt_base_dir(item_type, item)
-        kinds = ["alt", "cmb"] if kind == "both" else [kind]
-        results = []
-        for k in kinds:
-            report = alt_paths.sync(base, config, k, force=force)
-            results.append(report)
-            for err in report.get("errors", [])[:5]:
-                error_logger.log(
-                    "ERROR", "alt",
-                    "대체경로 동기화 오류(%s): %s" % (k, err),
-                    source_id=item_id if item_type == "source" else None,
-                    scope=item_type,
-                )
-        # last sync timestamp 갱신
-        new_config = dict(config)
-        new_config["alt_last_sync_at"] = models._now().isoformat()
-        updater = models.update_source if item_type == "source" else models.update_folder
-        updater(session, item_id, {"config": new_config})
-        return {"ok": True, "item_type": item_type, "reports": results}
     finally:
         session.close()
+
+    kinds = ["alt", "cmb"] if kind == "both" else [kind]
+    results = []
+    for k in kinds:
+        report = alt_paths.sync(base, config, k, force=force)
+        results.append(report)
+        for err in report.get("errors", [])[:5]:
+            error_logger.log(
+                "ERROR", "alt",
+                "대체경로 동기화 오류(%s): %s" % (k, err),
+                source_id=item_id if item_type == "source" else None,
+                scope=item_type,
+            )
+    # last sync timestamp 갱신
+    new_config = dict(config)
+    new_config["alt_last_sync_at"] = models._now().isoformat()
+    updater = models.update_source if item_type == "source" else models.update_folder
+    session = get_session()
+    try:
+        updater(session, item_id, {"config": new_config})
+    finally:
+        session.close()
+    return {"ok": True, "item_type": item_type, "reports": results}
 
 
 @app.post("/api/sources/{source_id}/alt-sync")
@@ -2035,14 +2150,14 @@ def relearn_source(source_id: int, replace: bool = Query(default=False)) -> dict
         source = models.get_source(session, source_id)
         if source is None:
             raise HTTPException(status_code=404, detail="source not found")
-        result = models.backfill_source_learning(
-            session, source_id, float(SETTINGS.get("kdeClusterMinutes") or 5), replace=replace
-        )
-        if result is None:
-            raise HTTPException(status_code=404, detail="source not found")
-        return {"ok": True, **result}
     finally:
         session.close()
+    result = models.backfill_source_learning(
+        source_id, float(SETTINGS.get("kdeClusterMinutes") or 5), replace=replace
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="source not found")
+    return {"ok": True, **result}
 
 
 @app.post("/api/folders/{folder_id}/relearn")
@@ -2067,21 +2182,21 @@ def relearn_folder(folder_id: int, replace: bool = Query(default=False)) -> dict
             for src in models.list_all_sources(session)
             if src.get("folder_id") in subtree
         ]
-        summaries = []
-        for sid in source_ids:
-            result = models.backfill_source_learning(
-                session, sid, float(SETTINGS.get("kdeClusterMinutes") or 5), replace=replace
-            )
-            if result:
-                summaries.append(result)
-        return {
-            "ok": True,
-            "sources": len(source_ids),
-            "scanned": sum(item["scanned"] for item in summaries),
-            "added": sum(item["added"] for item in summaries),
-        }
     finally:
         session.close()
+    summaries = []
+    for sid in source_ids:
+        result = models.backfill_source_learning(
+            sid, float(SETTINGS.get("kdeClusterMinutes") or 5), replace=replace
+        )
+        if result:
+            summaries.append(result)
+    return {
+        "ok": True,
+        "sources": len(source_ids),
+        "scanned": sum(item["scanned"] for item in summaries),
+        "added": sum(item["added"] for item in summaries),
+    }
 
 
 @app.post("/api/sources/download")
@@ -2264,13 +2379,21 @@ def _source_directory(source_id: int) -> str | None:
 
 
 def _index_source_posts(source_id: int) -> dict | None:
-    """소스 하나의 게시물 인덱스를 (재)구축한다."""
+    """소스 하나의 게시물 인덱스를 (재)구축한다.
+
+    디렉터리 스캔은 세션 밖에서 하고, 쓰기만 짧은 세션에서 한다.
+    """
     session = _session()
     try:
-        source = session.get(models.Source, source_id)
-        if source is None:
-            return None
-        return post_index.refresh_source(session, models.source_to_dict(session, source))
+        source = models.get_source(session, source_id)
+    finally:
+        session.close()
+    if source is None:
+        return None
+    posts = post_index.scan_source(source)
+    session = _session()
+    try:
+        return post_index.refresh_source(session, source, posts=posts)
     finally:
         session.close()
 
@@ -2336,6 +2459,9 @@ def _apply_collected_title(source_id: int) -> dict | None:
     - `title_as_name`: 이름이 아직 title 로 설정된 적 없으면(최초 수집) 적용
     - `name_update_on_collect`: 이후 수집에서도 title 이 바뀌면 이름 갱신
     - 이름이 바뀌면 실제 폴더도 함께 이동하고, 변경 이력을 `config.__name_history` 에 남긴다.
+
+    폴더 이동/병합은 파일 전체를 다루는 I/O 이므로 세션(커넥션)을 쥐지 않은 채 수행하고,
+    DB 갱신만 짧은 세션에서 한다.
     """
     session = _session()
     try:
@@ -2343,121 +2469,130 @@ def _apply_collected_title(source_id: int) -> dict | None:
         if source is None:
             return None
         info = models.source_to_dict(session, source)
-        effective = info.get("effective_config") or {}
-        if effective.get("title_as_name") is False:
-            return None
-        directory = info.get("download_directory")
-        title = utils.item_title_from_directory(directory)
-        if not title:
-            return None
+        save_path = models.source_context(session, source)["save_path"]
+    finally:
+        session.close()
 
-        config = dict(info.get("config") or {})
-        current = (info.get("name") or "").strip()
-        first_time = not config.get("__title")
+    effective = info.get("effective_config") or {}
+    if effective.get("title_as_name") is False:
+        return None
+    directory = info.get("download_directory")
+    title = utils.item_title_from_directory(directory)
+    if not title:
+        return None
 
-        def _remember(value):
-            if config.get("__title") != value:
-                config["__title"] = value
+    config = dict(info.get("config") or {})
+    current = (info.get("name") or "").strip()
+    first_time = not config.get("__title")
+
+    def _remember(value):
+        if config.get("__title") != value:
+            config["__title"] = value
+            session = _session()
+            try:
                 models.update_source(session, source_id, {"config": config})
+            finally:
+                session.close()
 
-        if not (first_time or effective.get("name_update_on_collect") is not False):
-            _remember(title)
-            return None
-        if title == current:
-            _remember(title)
-            return None
+    if not (first_time or effective.get("name_update_on_collect") is not False):
+        _remember(title)
+        return None
+    if title == current:
+        _remember(title)
+        return None
 
-        new_name = title[:80]
-        context = models.source_context(session, source)
-        new_dir = utils.build_download_directory(
-            context["save_path"],
-            {"site": source.site, "key": source.key, "name": new_name, "url": source.url},
-        )
-        move = {"ok": True, "moved": False}
-        target_existed = bool(new_dir) and os.path.exists(new_dir)
-        if target_existed:
-            # 같은 이름의 폴더가 이미 있음(예: 레거시 데이터가 작가명으로 저장된 경우)
-            # → 파일은 옮기지 않고 이름만 갱신해, 이후 수집이 기존 폴더로 들어가게 한다.
-            move = {"ok": True, "moved": False, "target_existed": True}
-        elif directory and new_dir and os.path.normpath(directory) != os.path.normpath(new_dir):
-            move = models.move_real_directory(directory, new_dir)
-        if not move.get("ok"):
-            error_logger.log(
-                "WARN",
-                "title",
-                "이름 갱신 취소(폴더 이동 실패): %s → %s · %s"
-                % (current or "(없음)", new_name, move.get("error")),
-                source_id=source_id,
-                scope="source",
-            )
-            return None
-        if target_existed and directory and os.path.normpath(directory) != os.path.normpath(new_dir):
-            merge = models.merge_directory(directory, new_dir)
-            detail = "이동 %s · 중복정리 %s · 충돌보존 %s" % (
-                merge.get("moved"),
-                merge.get("skipped"),
-                merge.get("renamed"),
-            )
-            if merge.get("removed"):
-                detail += " · 남은 폴더 정리됨"
-            else:
-                detail += " · 남은 폴더: %s" % directory
-            error_logger.log(
-                "INFO",
-                "title",
-                "같은 이름의 폴더가 이미 있어 이름만 갱신했습니다(%s).\n기존 폴더: %s"
-                % (detail, new_dir),
-                source_id=source_id,
-                scope="source",
-            )
-            move["merge"] = merge
-
-        history = list(config.get("__name_history") or [])
-        alt_moves = _relocate_alt_paths(config, directory, new_dir)
-        history.append(
-            {
-                "at": datetime.now().isoformat(timespec="seconds"),
-                "from": current,
-                "to": new_name,
-                "moved": bool(move.get("moved")),
-                "alt": alt_moves or None,
-            }
-        )
-        config["__name_history"] = history[-20:]
-        config["__title"] = title
-        models.update_source(session, source_id, {"name": new_name, "config": config})
-        failed_alt = [entry for entry in alt_moves if not entry.get("ok")]
+    new_name = title[:80]
+    new_dir = utils.build_download_directory(
+        save_path,
+        {"site": info.get("site"), "key": info.get("key"), "directory_key": info.get("directory_key") or info.get("key"), "name": new_name, "url": info.get("url")},
+    )
+    move = {"ok": True, "moved": False}
+    target_existed = bool(new_dir) and os.path.exists(new_dir)
+    if target_existed:
+        # 같은 이름의 폴더가 이미 있음(예: 레거시 데이터가 작가명으로 저장된 경우)
+        # → 파일은 옮기지 않고 이름만 갱신해, 이후 수집이 기존 폴더로 들어가게 한다.
+        move = {"ok": True, "moved": False, "target_existed": True}
+    elif directory and new_dir and os.path.normpath(directory) != os.path.normpath(new_dir):
+        move = models.move_real_directory(directory, new_dir)
+    if not move.get("ok"):
         error_logger.log(
-            "INFO",
+            "WARN",
             "title",
-            "이름 갱신: %s → %s%s%s"
-            % (
-                current or "(없음)",
-                new_name,
-                " (폴더 이동)" if move.get("moved") else (" (이름만 · 폴더 유지)" if target_existed else ""),
-                (" (대체경로 %d개 이동)" % len(alt_moves)) if alt_moves else "",
-            ),
+            "이름 갱신 취소(폴더 이동 실패): %s → %s · %s"
+            % (current or "(없음)", new_name, move.get("error")),
             source_id=source_id,
             scope="source",
         )
-        for entry in failed_alt:
-            error_logger.log(
-                "WARN",
-                "title",
-                "대체경로 이동 실패(%s): %s → %s · %s"
-                % (entry.get("kind"), entry.get("from"), entry.get("to"), entry.get("error")),
-                source_id=source_id,
-                scope="source",
-            )
-        return {
-            "source_id": source_id,
+        return None
+    if target_existed and directory and os.path.normpath(directory) != os.path.normpath(new_dir):
+        merge = models.merge_directory(directory, new_dir)
+        detail = "이동 %s · 중복정리 %s · 충돌보존 %s" % (
+            merge.get("moved"),
+            merge.get("skipped"),
+            merge.get("renamed"),
+        )
+        if merge.get("removed"):
+            detail += " · 남은 폴더 정리됨"
+        else:
+            detail += " · 남은 폴더: %s" % directory
+        error_logger.log(
+            "INFO",
+            "title",
+            "같은 이름의 폴더가 이미 있어 이름만 갱신했습니다(%s).\n기존 폴더: %s"
+            % (detail, new_dir),
+            source_id=source_id,
+            scope="source",
+        )
+        move["merge"] = merge
+
+    history = list(config.get("__name_history") or [])
+    alt_moves = _relocate_alt_paths(config, directory, new_dir)
+    history.append(
+        {
+            "at": datetime.now().isoformat(timespec="seconds"),
             "from": current,
             "to": new_name,
             "moved": bool(move.get("moved")),
-            "alt_moves": alt_moves,
+            "alt": alt_moves or None,
         }
+    )
+    config["__name_history"] = history[-20:]
+    config["__title"] = title
+    session = _session()
+    try:
+        models.update_source(session, source_id, {"name": new_name, "config": config})
     finally:
         session.close()
+    failed_alt = [entry for entry in alt_moves if not entry.get("ok")]
+    error_logger.log(
+        "INFO",
+        "title",
+        "이름 갱신: %s → %s%s%s"
+        % (
+            current or "(없음)",
+            new_name,
+            " (폴더 이동)" if move.get("moved") else (" (이름만 · 폴더 유지)" if target_existed else ""),
+            (" (대체경로 %d개 이동)" % len(alt_moves)) if alt_moves else "",
+        ),
+        source_id=source_id,
+        scope="source",
+    )
+    for entry in failed_alt:
+        error_logger.log(
+            "WARN",
+            "title",
+            "대체경로 이동 실패(%s): %s → %s · %s"
+            % (entry.get("kind"), entry.get("from"), entry.get("to"), entry.get("error")),
+            source_id=source_id,
+            scope="source",
+        )
+    return {
+        "source_id": source_id,
+        "from": current,
+        "to": new_name,
+        "moved": bool(move.get("moved")),
+        "alt_moves": alt_moves,
+    }
 
 
 @app.get("/api/sources/{source_id}/images")
@@ -2729,7 +2864,11 @@ def delete_profile(profile_id: int, request: Request) -> dict:
     _require_scope(request, "manage")
     session = _session()
     try:
-        return {"deleted": models.delete_profile(session, profile_id)}
+        backup = _backup_delete("profile", [trash.snapshot_profile(session, profile_id)])
+        result = {"deleted": models.delete_profile(session, profile_id)}
+        if backup:
+            result["trash_id"] = backup["id"]
+        return result
     finally:
         session.close()
 
@@ -3033,12 +3172,22 @@ def batch_delete(payload: BatchDeletePayload, request: Request) -> dict:
     session = _session()
     deleted = 0
     try:
+        snapshots = []
+        for item in payload.items:
+            if item.type == "source":
+                snapshots.append(trash.snapshot_source(session, item.id))
+            elif item.type == "folder":
+                snapshots.append(trash.snapshot_folder(session, item.id))
+        backup = _backup_delete("batch", snapshots)
         for item in payload.items:
             if item.type == "source":
                 deleted += 1 if models.delete_source(session, item.id) else 0
             elif item.type == "folder":
                 deleted += 1 if models.delete_folder(session, item.id) else 0
-        return {"ok": True, "deleted": deleted}
+        result = {"ok": True, "deleted": deleted}
+        if backup:
+            result["trash_id"] = backup["id"]
+        return result
     finally:
         session.close()
 
@@ -3137,7 +3286,9 @@ def _db_mark_success(source_id, mtime):
 def _db_mark_failure(source_id, errors):
     session = get_session()
     try:
-        return models.mark_source_failure(session, source_id, errors)
+        return models.mark_source_failure(
+            session, source_id, errors, error_logger.classify_category(errors)
+        )
     finally:
         session.close()
 
@@ -3152,13 +3303,13 @@ def _maybe_initial_backfill(source_id):
         if source is None:
             return None
         already = len(models.kde.parse_history(source.upload_time_history))
-        if already > 0:
-            return None
-        return models.backfill_source_learning(
-            session, source_id, float(SETTINGS.get("kdeClusterMinutes") or 5), replace=False
-        )
     finally:
         session.close()
+    if already > 0:
+        return None
+    return models.backfill_source_learning(
+        source_id, float(SETTINGS.get("kdeClusterMinutes") or 5), replace=False
+    )
 
 
 def _record_learning(source_id, found, mtime):
@@ -3419,6 +3570,13 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             mtime = await asyncio.to_thread(utils.newest_file_mtime, directory)
             found = bool(engine.get("usage_delta"))
             await asyncio.to_thread(_db_mark_success, source_id, mtime)
+            if SETTINGS.get("twitterCanonicalKeys", True):
+                try:
+                    await asyncio.to_thread(
+                        models.refresh_twitter_source_identity, source_id, directory
+                    )
+                except Exception:
+                    pass
             learned =             await asyncio.to_thread(_record_learning, source_id, found, mtime)
             await asyncio.to_thread(_maybe_initial_backfill, source_id)
             try:
@@ -3687,7 +3845,11 @@ def delete_log(log_id: int, request: Request) -> dict:
     _require_scope(request, "manage")
     session = _session()
     try:
-        return {"deleted": models.delete_log(session, log_id)}
+        backup = _backup_delete("log", [trash.snapshot_log(session, log_id)])
+        result = {"deleted": models.delete_log(session, log_id)}
+        if backup:
+            result["trash_id"] = backup["id"]
+        return result
     finally:
         session.close()
 
@@ -3697,12 +3859,45 @@ def clear_logs(payload: LogClearPayload, request: Request) -> dict:
     _require_scope(request, "manage")
     session = _session()
     try:
+        snapshot = trash.snapshot_logs(
+            session, level=payload.level, status=payload.status, source_id=payload.source_id
+        )
+        backup = _backup_delete("logs", [snapshot])
         count = models.clear_logs(
             session, level=payload.level, status=payload.status, source_id=payload.source_id
         )
-        return {"ok": True, "deleted": count}
+        result = {"ok": True, "deleted": count}
+        if backup:
+            result["trash_id"] = backup["id"]
+        return result
     finally:
         session.close()
+
+
+@app.get("/api/trash")
+def list_trash(request: Request, limit: int = Query(default=50, ge=1, le=200)) -> dict:
+    _require_scope(request, "manage")
+    return {"items": trash.list_items(limit=limit)}
+
+
+@app.post("/api/trash/{trash_id}/restore")
+def restore_trash(trash_id: str, request: Request) -> dict:
+    _require_scope(request, "manage")
+    try:
+        return {"ok": True, **trash.restore(trash_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=404 if "not found" in str(exc) else 400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="복원 실패: %s" % exc)
+
+
+@app.delete("/api/trash/{trash_id}")
+def delete_trash(trash_id: str, request: Request) -> dict:
+    _require_scope(request, "manage")
+    try:
+        return {"ok": trash.delete(trash_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 class RecommendRefreshPayload(BaseModel):
@@ -3762,6 +3957,16 @@ def recommendations(
                 query_value,
                 weights,
             ),
+            "collections": post_index.section_collections(
+                session,
+                days_value,
+                8,
+                10,
+                site_value,
+                include,
+                query_value,
+                weights,
+            ),
             "sites": post_index.site_options(session),
             "stats": post_index.stats(session, days_value),
             "generated_at": datetime.now().isoformat(),
@@ -3781,20 +3986,24 @@ def recommendations_status() -> dict:
 
 @app.post("/api/recommendations/refresh")
 def recommendations_refresh(payload: RecommendRefreshPayload | None = None) -> dict:
-    """게시물 인덱스를 (재)구축한다. source_id 지정 시 해당 소스만."""
+    """게시물 인덱스를 (재)구축한다. source_id 지정 시 해당 소스만.
+
+    디렉터리 스캔은 세션 밖에서, 쓰기만 소스별 짧은 세션에서 한다(전체 재색인이
+    커넥션 하나를 수 분간 쥐어 풀을 고갈시키던 경로).
+    """
     payload = payload or RecommendRefreshPayload()
     session = _session()
     try:
         if payload.source_id:
             source = models.get_source(session, int(payload.source_id))
-            if source is None:
-                raise HTTPException(status_code=404, detail="source not found")
-            # get_source 는 이미 source_to_dict 결과(dict)를 준다
-            result = post_index.refresh_source(session, source)
+            sources = [source] if source is not None else []
         else:
-            result = post_index.refresh_all(session)
+            sources = models.list_all_sources(session)
     finally:
         session.close()
+    if payload.source_id and not sources:
+        raise HTTPException(status_code=404, detail="source not found")
+    result = post_index.refresh_sources(sources)
     error_logger.log(
         "INFO",
         "recommend",
@@ -4034,11 +4243,11 @@ def _peer_after_source(site: str, key: str, directory: str, entry: dict) -> None
             if source is not None:
                 source_id = source.id
                 config = models._load_json(source.config)
-                post_index.refresh_source(session, models.source_to_dict(session, source))
     finally:
         session.close()
     if source_id is None:
         return
+    _index_source_posts(source_id)
     if not SETTINGS.get("peerSyncAlt", True) or not _peer_alt_configured(config):
         return
     try:

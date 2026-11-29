@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="LAFhvst">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=68">
+  <link rel="stylesheet" href="css/style.css?v=72">
 </head>
 <body>
   <main class="app">
@@ -296,12 +296,15 @@
       </div>
       <div id="logList" class="log-list"></div>
       <p id="logEmpty" class="empty-tip hidden">표시할 로그가 없습니다.</p>
+      <aside id="logDetail" class="log-detail hidden" aria-live="polite" aria-label="로그 상세"></aside>
     </section>
 
     <section id="view-settings" class="tab-panel">
       <header class="panel-header">
         <h1>Settings</h1>
       </header>
+
+      <nav id="settingsToc" class="settings-toc" aria-label="설정 바로가기"></nav>
 
       <form id="settingsForm" class="settings-form">
         <div class="settings-savebar">
@@ -346,6 +349,10 @@
             <label class="setting-row">
               <span class="label-help">최대 동시 수집 개수 (Concurrency)<span class="help-icon" role="button" tabindex="0" data-help="동시에 실행되는 수집 작업의 최대 개수입니다. 너무 높으면 사이트 한도 초과 위험이 커집니다.">?</span></span>
               <input type="number" id="maxConcurrencyInput" value="3" min="1" max="20">
+            </label>
+            <label class="setting-row">
+              <span class="label-help">Twitter 키를 handle(id)로 자동 정규화<span class="help-icon" role="button" tabindex="0" data-help="숫자 ID·핸들·handle(id)를 모두 읽고, 핸들과 ID를 알면 handle(id)로 저장합니다. 하이퍼링크는 핸들을 사용하며, 수집 메타데이터에서 핸들 변경을 감지하면 자동 갱신합니다.">?</span></span>
+              <input type="checkbox" id="twitterCanonicalKeysToggle" checked>
             </label>
             <label class="setting-row">
               <span class="label-help">DB 그리드/컴팩트 썸네일 표시<span class="help-icon" role="button" tabindex="0" data-help="DB 탭의 그리드/컴팩트 보기에서 다운로드 이미지 썸네일을 표시합니다.">?</span></span>
@@ -415,6 +422,19 @@
           </div>
           <h3 class="remote-subhead">등록된 기기</h3>
           <div id="remoteDeviceList"></div>
+        </section>
+
+        <section class="settings-card" id="trashCard">
+          <header class="settings-card-head">
+            <h2>휴지통 (삭제 백업)</h2>
+            <p class="field-help">소스·폴더·프로파일·로그를 삭제하기 전에 자동으로 백업합니다. 최근 30일/100개까지 보관합니다.</p>
+          </header>
+          <div class="watcher-actions">
+            <button id="trashRefreshBtn" class="btn" type="button">새로고침</button>
+            <span id="trashStatusText" class="muted"></span>
+          </div>
+          <div id="trashList" class="trash-list"></div>
+          <p id="trashEmpty" class="empty-tip">백업된 항목이 없습니다.</p>
         </section>
 
         <section class="settings-card" id="notifyCard">
@@ -1039,6 +1059,14 @@
             <option value="0">사용 안 함</option>
           </select>
         </div>
+        <div class="form-group">
+          <label class="label-help" for="entityTwitterHandleRefresh">Twitter 핸들 갱신<span class="help-icon" role="button" tabindex="0" data-help="수집할 때 gallery-dl 메타데이터에서 핸들을 확인합니다. 기본은 24시간에 한 번, '수집할 때마다'는 매번, '사용 안 함'은 갱신하지 않습니다. 소스 링크를 클릭하면 이 설정과 무관하게 즉시 갱신합니다.">?</span></label>
+          <select id="entityTwitterHandleRefresh">
+            <option value="24h">24시간마다</option>
+            <option value="always">수집할 때마다</option>
+            <option value="never">사용 안 함</option>
+          </select>
+        </div>
         <div class="form-row">
           <div class="form-group">
             <label class="label-help" for="entityTitleAsName">URL title 을 이름으로<span class="help-icon" role="button" tabindex="0" data-help="수집된 메타데이터의 title(작성자 표시명 등)을 이 아이템의 이름으로 씁니다. 이름이 바뀌면 실제 폴더도 함께 이동합니다.">?</span></label>
@@ -1313,24 +1341,25 @@
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-  <script src="js/vendor/Sortable.min.js?v=68"></script>
-  <script src="js/e2e.js?v=68"></script>
-  <script src="js/api.js?v=68"></script>
-  <script src="js/sites.js?v=68"></script>
-  <script src="js/help.js?v=68"></script>
-  <script src="js/urlsync.js?v=68"></script>
-  <script src="js/nav.js?v=68"></script>
-  <script src="js/modals.js?v=68"></script>
-  <script src="js/db.js?v=68"></script>
-  <script src="js/profiles.js?v=68"></script>
-  <script src="js/rules.js?v=68"></script>
-  <script src="js/watcher.js?v=68"></script>
+  <script src="js/vendor/Sortable.min.js?v=66"></script>
+  <script src="js/e2e.js?v=66"></script>
+  <script src="js/api.js?v=67"></script>
+  <script src="js/sites.js?v=66"></script>
+  <script src="js/help.js?v=66"></script>
+  <script src="js/urlsync.js?v=66"></script>
+  <script src="js/nav.js?v=66"></script>
+  <script src="js/modals.js?v=67"></script>
+  <script src="js/db.js?v=69"></script>
+  <script src="js/profiles.js?v=66"></script>
+  <script src="js/rules.js?v=66"></script>
+  <script src="js/watcher.js?v=66"></script>
   <script src="js/logs.js?v=68"></script>
+  <script src="js/trash.js?v=67"></script>
   <script src="js/peer.js?v=68"></script>
-  <script src="js/home.js?v=68"></script>
-  <script src="js/update.js?v=68"></script>
-  <script src="js/remote.js?v=68"></script>
-  <script src="js/app.js?v=68"></script>
+  <script src="js/home.js?v=69"></script>
+  <script src="js/update.js?v=66"></script>
+  <script src="js/remote.js?v=66"></script>
+  <script src="js/app.js?v=69"></script>
   <script>
     // PWA: 보안 컨텍스트(https/localhost)에서만 등록된다.
     if ("serviceWorker" in navigator) {

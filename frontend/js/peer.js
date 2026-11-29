@@ -1924,6 +1924,24 @@
         }
       });
     }
+    bindNodeCopy(byId("friendNodeIdText"), "노드 ID");
+    bindNodeCopy(byId("friendNodeAutoUrl"), "자동 주소");
+    bindNodeCopy(byId("friendNodeUrlsText"), "주소 후보");
+  }
+
+  function bindNodeCopy(el, label) {
+    if (!el) {
+      return;
+    }
+    el.classList.add("copyable");
+    el.title = "클릭하여 " + label + " 복사";
+    el.addEventListener("click", function () {
+      var text = (el.textContent || "").trim();
+      if (!text || text === "-") {
+        return;
+      }
+      copyText(text, label + "를 복사했습니다.");
+    });
   }
 
   function bindInvites() {

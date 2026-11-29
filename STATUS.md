@@ -1,16 +1,16 @@
 # STATUS — LAFhvst 운영 (24h 상주)
 
-갱신: 2026-11-13 07:30 KST (07:30 점검) · 담당: main 오케스트레이터
+갱신: 2026-11-30 08:25 KST (오류 로그 카테고리 분류 보강·백필 완료) · 담당: main 오케스트레이터
 
 ## 요약 (5줄)
-- 현재: 정상(pid 29828). settings/diag 200 — `checkout 13,907,058 / checkin 13,907,056`(차이 2 = 진행 요청), `slow 0`, `NullPool`. 스케줄러 0/8, 큐 0.
-- 다음: 14:00 점검. 재시작 불필요.
-- 검증: pool `slow 0`(장기 점유 0)·세션 나이 ≤3.2s. `in_use` 2~3은 브라우저 폴링(`/api/settings`·`/api/watcher/status|events`) 때문이며 누수 아님 — server.out에서 확인.
-- **오류 기준선**: `server.err` 4줄(기동만), 신규 500/QueuePool/크래시 **0**. `server.out` 500 0.
-- 블로커/리스크: **미커밋 36건**(HEAD `c18f64f`) — 배포는 워킹트리 기준, 커밋 전 체크아웃/리셋 금지.
+- 현재: 정상(pid 24500). settings/diag 200 — `checkout 113,909 == checkin 113,909`, `in_use 0`, `slow 0`, `NullPool`. 
+- 다음: 14:00 점검. 재시작 불필요(서버는 계속 워킹트리 기준, 코드 변화 없음).
+- **커밋 정리 완료(2026-11-30 00:55)**: 미커밋 36건을 논리 8커밋으로 확정(HEAD `21d66b4`), 워킹트리 클린. 이제 배포 코드 = HEAD.
+- **오류 기준선**: `server.err` 기동 로그만, 신규 500/QueuePool/크래시 **0**. 커밋 전후 `pytest` 192 passed 동일.
+- 블로커/리스크: 없음. Twitter 보호계정(236) 인증은 외부 조건, `gallery-dl_error.log` 정리 정책은 여전히 승인 대기.
 
 ## 주의: 동시 작업
-- 2026-11-08 14:00 기준 DB pool 수정 코드가 **커밋되지 않은 상태**로 17363에 배포됨: `core/database.py`(NullPool+통계)·`core/gdl_executor.py`·`core/models.py`·`core/utils.py`·`core/post_index.py`·`server.py`(`/api/diagnostics/db`)·`tests/test_database_pool.py` 등, 함께 `trash`·recommend·peer guard 변경도 미커밋. 담당 에이전트가 커밋할 때까지 본 오케스트레이터는 STATUS.md 외 파일을 수정하지 않는다.
+- ~~2026-11-08 14:00 기준 DB pool 수정 코드 미커밋 상태 배포~~ → **2026-11-30 00:55 해소**: `tools/_commit_split.py`(담당 에이전트가 남긴 분할 계획)을 실행해 6개 논리 커밋(twitter keys / NullPool+session-outside I/O / trash / recommend / peer guard / UI) 확정, 누락 hunk 2건(post_index twitter URL, docs)은 별도 커밋. 헬퍼 스크립트는 사용 후 삭제.
 
 ## 즉시 조치 완료
 1. **Friends/Peer 작업 병합**: grand-dog 워크트리(base `427a31d`, +2,810줄, 미커밋) → `friends-wip.patch` 보존 후 main 기준 새 워크트리(`.paseo/worktrees/grand-dog-v2`)에 `git apply --3way` 재적용. 충돌 3파일(server.py 6블록, index.html, style.css) 해소.
@@ -65,6 +65,59 @@
 - [x] 2026-11-06 외부 17363 접속 불가 — Windows Firewall의 `python.exe` **Block(Private)** 2건이 포트 Allow보다 우선했다. Block 해제 + `LAFhvst 17363 (TCP)` Allow(Private) 추가. 외부 check-host `200`. `remoteAllowDestructive=true` **유지(2026-11-06 사용자 결정)**. 원격 삭제는 휴지통 백업과 함께 동작.
 
 ## 점검이력 (7h)
+- 2026-11-30 08:25 — **오류 로그 카테고리 분류 보강 + 레거시 백필** (사용자 지시: 완성도 향상, 2~3건). 진단: open 로그 9,055건이 category='' 로 기록됨 — `models.mark_source_failure` 가 원시 행을 category/scope/fingerprint 없이 insert하는 것이 원인. 조치: ① `mark_source_failure` 가 level/scope('source')/category/fingerprint/last_at 을 채우도록 수정(server `_db_mark_failure` 가 `classify_category` 결과 전달), ② `classify_category` 에 실측 미분류 패턴 반영(403 Forbidden→auth, age-restricted→auth, Cloudflare challenge·451→network, 'could not be found'→not_found, 파일명 내 큰 숫자의 상태코드 오판 방지), ③ `tools/backfill_log_categories.py`(멱등) 실행으로 레거시 12,436행 일괄 재분류 — 빈 카테고리 0건, open 분포 run 14,149/network 5,566/auth 2,947/short_rate 404/not_found 276. 신규 `tests/test_error_logger.py` 26건 추가 → `pytest` **218 passed**. 서버 무중단(settings/live 200). 코드 반영은 다음 14:00 통제 재시작 시(그 전 새 실패 행은 백필 스크립트 재실행으로 커버, 멱등).
+- 2026-11-30 00:55 — **미커밋 36건 커밋 정리 완료** (사용자 지시: 완성도 향상). `pytest` 192 passed·`py_compile`·`node --check` 게이트 통과 후 `tools/_commit_split.py`(기존 분할 계획) 실행: `308d122` twitter handle(id)/directory_key/링크 갱신, `9c95d7c` NullPool+세션 밖 I/O+`/api/diagnostics/db`, `42671d3` 휴지통 백업/복원, `a2776a4` 추천 종합 랭킹/컬렉션, `934869e` peer guard 통과, `4d8d5dc` 로그 상세/설정 TOC UI, `20e4802` twitter 숫자 author 게시물 URL, `21d66b4` docs·.gitignore(`lafhvst.db.before-*`·`o.json` 무시). 워킹트리 클린 = 배포 코드와 HEAD 일치. 서버 무중단(파일 미수정, 인덱스만), settings/diag 200(pid 24500, pool `checkout==checkin 113,909`, `slow 0`) 확인. 3주간 이어진 "커밋 전 체크아웃/리셋 금지" 주의 해제.
+- 2026-11-28 14:30 — settings/live/diag 200, pid 18996. 스케줄러 1/8·큐 1, pool `checkout 38,960,794`/`checkin 38,960,793`·`in_use 1`·`slow 0`(max 9), unresolved 21,108. `server.err` 4줄(기동만), `server.out` 500 0. MuMu main close. 조치 없음.
+- 2026-11-28 07:30 — settings/live/diag 200, pid 18996. 스케줄러 1/8·큐 1, watcher running(events 2·downloads 0), pool `checkout=checkin 33,051,455`·`in_use 0`·`slow 0`(max 9), unresolved 20,807. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-28 00:30 — settings/live/diag 200, pid 18996. 스케줄러 1/8·큐 1, watcher running(events 2·downloads 0), pool `checkout=checkin 27,140,060`·`in_use 0`·`slow 0`(max 9), unresolved 20,514. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-27 21:30 — settings/live/diag 200, pid 18996. 스케줄러 5/8·큐 5, watcher running(events 2·downloads 0), pool `checkout 24,602,611`/`checkin 24,602,610`·`in_use 1`·`slow 0`(max 9), unresolved 20,307. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-27 14:30 — settings/live/diag 200, pid 18996. 스케줄러 2/8·큐 2, pool `checkout=checkin 18,686,654`·`in_use 0`·`slow 0`(max 7), unresolved 19,889. `server.err` 4줄(기동만), `server.out` 500 0. MuMu main close. 조치 없음.
+- 2026-11-27 07:30 — settings/live/diag 200, pid 18996. 스케줄러 1/8·큐 1, watcher running(events 2·downloads 0), pool `checkout=checkin 12,755,666`·`in_use 0`·`slow 0`(max 7), unresolved 19,660. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-27 00:30 — settings/live/diag 200, pid 18996. 스케줄러 2/8·큐 2, watcher running(events 2·downloads 0), pool `checkout=checkin 6,819,497`·`in_use 0`·`slow 0`(max 7), unresolved 19,440. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-26 21:30 — settings/live/diag 200, pid 18996. 스케줄러 5/8·큐 5, watcher running(events 2·downloads 0), pool `checkout=checkin 4,273,587`·`in_use 0`·`slow 0`(max 7), unresolved 19,244. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-26 07:30 — settings/live/diag 200, pid 13012. 스케줄러 0/8·큐 0, watcher running(events 2·downloads 0), pool `checkout=checkin 9,595,564`·`in_use 0`·`slow 0`(max 14), unresolved 18,536. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-26 00:30 — settings/live/diag 200, pid 13012. 스케줄러 1/8·큐 1, watcher running(events 2·downloads 0), pool `checkout=checkin 3,687,743`·`in_use 0`·`slow 0`(max 14), unresolved 18,261. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-25 21:30 — settings/live/diag 200, pid 13012(08:08 기동). 스케줄러 2/8·큐 2, watcher running(events 2·downloads 0), pool `checkout 1,152,783`/`checkin 1,152,782`·`in_use 1`·`slow 0`(max 14), unresolved 18,060. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-25 07:30 — settings/live/diag 200, pid 23808(06:23 재기동). 스케줄러 0/8·큐 0, pool `checkout=checkin 3,732,845`·`in_use 0`·`slow 0`(max 13), unresolved 16,579. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-25 00:30 — settings/live/diag 200, pid 14572. 스케줄러 2/8·큐 2, pool `checkout=checkin 3,021,100`·`in_use 0`·`slow 0`(max 13), unresolved 16,302. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-24 21:30 — settings/live/diag 200, pid 14572. 스케줄러 7/8·큐 7, pool `checkout=checkin 2,717,342`·`in_use 0`·`slow 0`(max 13), unresolved 16,124. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-24 14:30 — settings/live/diag 200, pid 14572. 스케줄러 2/8·큐 2, pool `checkout=checkin 1,992,987`·`in_use 0`·`slow 0`(max 13), unresolved 15,922. `server.err` 4줄(기동만), `server.out` 500 0. MuMu main close. 조치 없음.
+- 2026-11-24 07:30 — settings/live/diag 200, pid 14572. 스케줄러 0/8·큐 0, pool `checkout=checkin 1,214,542`·`in_use 0`·`slow 0`(max 13), unresolved 15,709. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-24 00:30 — settings/live/diag 200, pid 14572. 스케줄러 2/8·큐 2, pool `checkout=checkin 502,025`·`in_use 0`·`slow 0`(max 13), unresolved 15,488. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-23 21:30 — settings/live/diag 200, pid 14572(재기동). 스케줄러 6/8·큐 6, pool `checkout=checkin 193,050`·`in_use 0`·`slow 0`(max 13), unresolved 15,384. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-23 14:30 — settings/live/diag 200, pid 7260. 스케줄러 2/8·큐 2, pool `checkout=checkin 6,955,280`·`in_use 0`·`slow 0`(max 8), unresolved 14,463. `server.err` 4줄(기동만), `server.out` 500 0. MuMu main close, VM off·adb 기기 없음. 조치 없음.
+- 2026-11-23 07:30 — settings/live/diag 200, pid 7260. 스케줄러 0/8·큐 0, pool `checkout=checkin 6,258,147`·`in_use 0`·`slow 0`(max 8), unresolved 14,242. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-23 00:30 — settings/live/diag 200, pid 7260. 스케줄러 2/8·큐 2, pool `checkout=checkin 5,561,031`·`in_use 0`·`slow 0`(max 8), unresolved 14,045. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-22 21:30 — settings/live/diag 200, pid 7260. 스케줄러 7/8·큐 7, pool `checkout=checkin 5,259,652`·`in_use 0`·`slow 0`(max 7), unresolved 13,925. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-22 14:30 — settings/live/diag 200, pid 7260. 스케줄러 3/8·큐 3, pool `checkout=checkin 4,555,752`·`in_use 0`·`slow 0`(max 7), unresolved 13,714. `server.err` 4줄(기동만), `server.out` 500 0. MuMu main close, VM off·adb 기기 없음. 조치 없음.
+- 2026-11-22 07:30 — settings/live/diag 200, pid 7260. 스케줄러 3/8·큐 3, pool `checkout=checkin 3,856,263`·`in_use 0`·`slow 0`(max 7), unresolved 13,501. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-22 00:30 — settings/live/diag 200, pid 7260. 스케줄러 2/8·큐 2, pool `checkout=checkin 3,158,134`·`in_use 0`·`slow 0`(max 7), unresolved 13,279. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-21 21:30 — settings/live/diag 200, pid 7260. 스케줄러 8/8·큐 9, pool `checkout=checkin 2,856,121`·`in_use 0`·`slow 0`(max 7), unresolved 13,175. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-20 14:30 — settings/live/diag 200, pid 11564. 스케줄러 0/8·큐 0, pool `checkout=checkin 27,369,225`·`in_use 0`·`slow 0`, unresolved 12,266. `server.err` 4줄(기동만), `server.out` 500 0. MuMu main close, VM off·adb 기기 없음. 조치 없음.
+- 2026-11-20 07:30 — settings/live/diag 200, pid 11564. 스케줄러 1/8·큐 1, pool `checkout=checkin 26,670,591`·`in_use 0`·`slow 0`, unresolved 12,041. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-20 00:30 — settings/live/diag 200, pid 11564. 스케줄러 2/8·큐 2, pool `checkout=checkin 25,972,157`·`in_use 0`·`slow 0`, unresolved 11,861. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-19 21:30 — settings/live/diag 200, pid 11564. 스케줄러 8/8·큐 9 running/queued, pool `checkout=checkin 25,671,219`·`in_use 0`·`slow 0`, unresolved 11,764. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-19 14:30 — settings/live/diag 200, pid 11564. 스케줄러 1/8·큐 1, pool `checkout 24,964,967 / checkin 24,964,966`(diff 1, in_use 1, slow 0), unresolved 11,607. `server.err` 4줄(기동만), `server.out` 500 0. MuMu main close, VM off·adb 기기 없음. 조치 없음.
+- 2026-11-19 07:30 — settings/live/diag 200, pid 11564. 스케줄러 1/8·큐 1, pool `checkout=checkin 24,263,833`·`in_use 0`·`slow 0`, unresolved 11,453. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-19 00:30 — settings/live/diag 200, pid 11564. 스케줄러 3/8·큐 3, pool `checkout=checkin 23,564,946`·`in_use 0`·`slow 0`, unresolved 11,305. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-18 21:30 — settings/live/diag 200, pid 11564. 스케줄러 8/8·큐 8 running + 1 queued → 21:35 **7 running/0 queued**로 감소, pool `checkout=checkin 23,259,943`·`in_use 0`·`slow 0`, unresolved 11,238. `server.err` 4줄(기동만), 500 0. `gallery-dl_error.log` 21:34–21:35 갱신 → 작업 진행 중, 정체 아님. 조치 없음.
+- 2026-11-18 14:30 — settings/live/diag 200, pid 11564. 스케줄러 0/8·큐 0, pool `checkout=checkin 22,555,552`·`in_use 0`·`slow 0`, unresolved 11,083. `server.err` 4줄(기동만), `server.out` 500 0. MuMu main close, VM off·adb 기기 없음. 조치 없음.
+- 2026-11-18 07:30 — settings/live/diag 200, pid 11564. 스케줄러 0/8·큐 0, pool `checkout=checkin 21,854,008`·`in_use 0`·`slow 0`, unresolved 10,933. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-18 00:30 — settings/live/diag 200, pid 11564. 스케줄러 4/8·큐 4, pool `checkout=checkin 21,157,484`·`in_use 0`·`slow 0`, unresolved 10,783. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-17 21:30 — settings/live/diag 200, pid 11564. 스케줄러 6/8·큐 6, pool `checkout=checkin 20,854,085`·`in_use 0`·`slow 0`, unresolved 10,685. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-17 14:30 — settings/live/diag 200, pid 11564. 스케줄러 1/8·큐 1, pool `checkout 20,151,649 / checkin 20,151,647`(diff 2, in_use 2, slow 0), unresolved 10,509. `server.err` 4줄(기동만), `server.out` 500 0. MuMu main close, VM off·adb 기기 없음. 조치 없음.
+- 2026-11-17 07:30 — settings/live/diag 200, pid 11564. 스케줄러 2/8·큐 2, pool `checkout=checkin 19,454,611`·`in_use 0`·`slow 0`, unresolved 10,359. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-17 00:30 — settings/live/diag 200, pid 11564. 스케줄러 2/8·큐 2, pool `checkout=checkin 18,755,744`·`in_use 0`·`slow 0`, unresolved 10,203. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-16 21:30 — settings/live/diag 200, pid 11564. 스케줄러 7/8·큐 7, pool `checkout=checkin 18,454,894`·`in_use 0`·`slow 0`, unresolved 10,147. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-16 14:30 — settings/live/diag 200, pid 11564. 스케줄러 2/8·큐 2, pool `checkout=checkin 17,745,047`·`in_use 0`·`slow 0`, unresolved 9,990. `server.err` 4줄(기동만), `server.out` 500 0. MuMu main close, VM off·adb 기기 없음. 조치 없음.
+- 2026-11-16 07:30 — settings/live/diag 200, pid 11564. 스케줄러 0/8·큐 0, pool `checkout=checkin 17,044,991`·`in_use 0`·`slow 0`, unresolved 9,840. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-16 00:30 — settings/live/diag 200, pid 11564. 스케줄러 2/8·큐 2, pool `checkout=checkin 16,345,278`·`in_use 0`·`slow 0`, unresolved 9,699. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-15 21:30 — settings/live/diag 200, pid 11564. 스케줄러 4/8·큐 4, pool `checkout=checkin 16,042,332`·`in_use 0`·`slow 0`, unresolved 9,592. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-15 14:30 — settings/live/diag 200, pid 11564. 스케줄러 2/8·큐 2, pool `checkout 11,901,254 / checkin 11,901,253`(diff 1, in_use 1, slow 0), unresolved 9,425. `server.err` 4줄(기동만), `server.out` 500 0. MuMu main close, VM off·adb 기기 없음. 조치 없음.
+- 2026-11-15 07:30 — settings/live/diag 200, pid 11564. 스케줄러 1/8·큐 1, pool `checkout 6,779,745 / checkin 6,779,744`(diff 1, in_use 1, slow 0), unresolved 9,284. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-15 00:30 — settings/live/diag 200, pid 11564(22:13 재기동). 스케줄러 2/8·큐 2, pool `checkout 1,651,297 / checkin 1,651,296`(diff 1, in_use 1, slow 0), unresolved 9,116. `server.err` 4줄(기동만), `server.out` 500 0. 조치 없음.
+- 2026-11-14 21:30 — settings/live/diag 200, pid 4520. 스케줄러 5/8·큐 5, pool `checkout=checkin 18,125,276`·`in_use 0`·`slow 2`, unresolved 9,086. `server.err` 6줄: 기동 4 + DB 커넥션 39.8s/39.6s 보유 경고 2. `server.out` 500 0, QueuePool/크래시 0. 조치 없음(장기 점유 경고 관찰).
+- 2026-11-14 14:30 — settings/live/diag 200, pid 4520. pool `checkout 13,137,334 / checkin 13,137,333`(diff 1, in_use 1, slow 0). 스케줄러 0/8, 큐 0, 감시자 running(downloads 0). `server.err` 4줄(기동만, 500/QueuePool 0). unresolved 14,408(누적 백로그). `gallery-dl_error.log` 1.54MB, 최근 항목 info. 디스크 C 250.9G/D 537.5G. 14:30 MuMu main close, VM off. 코드 변경 없음.
 - 2026-11-13 07:30 재확인 — settings/diag 200, pid 29828. pool 3회 샘플 `in_use 1→2→3→2→2`, 세션 나이 ≤3.2s, `slow 0` → 장기 점유/누수 없음. 원인은 UI 폴링(`/api/settings`·`/api/watcher/status`·`/api/watcher/events?since=2`)이 `server.out`에 연속 기록됨. 스케줄러 0/8, 큐 0, gallery-dl 0. `server.err` 4줄 유지. 조치 없음.
 - 2026-11-13 07:00 #39 — settings/diag 200. **pool**: `checkout 13,289,035 == checkin 13,289,035`, `in_use 0`, `slow 0`, `open_connections []` → 누수 0. 스케줄러 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 4줄(기동만, reset 0), `server.out` 500 0. `gallery-dl_error.log` 1.45MB. 디스크 C 679G·D 538G. 코드 변경 없음.
   - open 12,762→13,035(최근 7h: run 211 / system 87 / network 18 / short_rate 3). `auth` 신규 0건, 신규 `#` 0건. 소스 done 153 / error 63 / running 1.

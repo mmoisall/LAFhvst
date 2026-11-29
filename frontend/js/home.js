@@ -416,6 +416,17 @@
     { label: "Tumblr", url: "https://www.tumblr.com" }
   ];
 
+  function sourceOpenUrl(source) {
+    var site = String((source && source.site) || "").toLowerCase();
+    var key = String((source && source.key) || "").replace(/^@/, "");
+    var pair = key.match(/^([A-Za-z0-9_]{1,15})\s*\(\s*(\d+)\s*\)$/);
+    if (site === "twitter" || site === "x") {
+      if (pair) return "https://x.com/" + pair[1];
+      if (/^\d+$/.test(key)) return "https://x.com/i/user/" + key;
+    }
+    return (source && source.url) || "";
+  }
+
   function renderQuickLinks() {
     var box = byId("quickLinksList");
     if (!box) {
@@ -423,8 +434,9 @@
     }
     var links = DEFAULT_LINKS.slice();
     state.sources.slice(0, 2).forEach(function (source) {
-      if (source.url) {
-        links.unshift({ label: source.name || source.url, url: source.url });
+      var url = sourceOpenUrl(source);
+      if (url) {
+        links.unshift({ label: source.name || url, url: url });
       }
     });
     box.innerHTML = links.slice(0, 5).map(function (link) {
@@ -519,43 +531,55 @@
     var btn = byId("quickDownloadBtn");
     var status = byId("quickStatus");
     var url = input ? input.value.trim() : "";
+    var idleStatus = "DB에 등록하지 않고 즉시 1회 수집합니다.";
     if (!url) {
       if (status) {
-        status.textContent = "URL을 입력하세요.";
+        status.textContent = idleStatus;
+      }
+      if (window.Toast) {
+        window.Toast.show("수집할 URL을 입력하세요.", "error");
+      }
+      if (input) {
+        input.focus();
       }
       return;
     }
     if (btn) {
       btn.disabled = true;
+      btn.textContent = "수집 중…";
+      btn.setAttribute("aria-busy", "true");
     }
     if (status) {
-      status.textContent = "수집 중... " + url;
+      status.textContent = "수집 중…";
     }
     window.API.quickDownload({ url: url }).then(function (result) {
       var ok = result && result.ok;
+      var count = result && result.yaml_count ? "YAML " + result.yaml_count : "";
+      var firstError = result && result.errors && result.errors.length ? result.errors[0] : "";
       var msg = ok
-        ? "완료: " + url + (result.yaml_count ? " (YAML " + result.yaml_count + ")" : "")
-        : "실패: " + url;
+        ? "빠른 수집 완료" + (count ? " · " + count : "")
+        : "빠른 수집 실패" + (firstError ? " · " + firstError : "");
       if (status) {
-        status.textContent = msg;
+        status.textContent = idleStatus;
       }
       if (window.Toast) {
         window.Toast.show(msg, ok ? "success" : "error");
       }
-      if (input) {
+      if (input && ok) {
         input.value = "";
       }
     }).catch(function (error) {
-      var msg = error.message || "수집 실패";
       if (status) {
-        status.textContent = msg;
+        status.textContent = idleStatus;
       }
       if (window.Toast) {
-        window.Toast.show(msg, "error");
+        window.Toast.show(error.message || "빠른 수집 실패", "error");
       }
     }).finally(function () {
       if (btn) {
         btn.disabled = false;
+        btn.textContent = "수집";
+        btn.removeAttribute("aria-busy");
       }
     });
   }

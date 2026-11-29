@@ -194,6 +194,7 @@ def source_item(session, source) -> dict:
         {
             "site": source.site,
             "key": source.key,
+            "directory_key": source.directory_key or source.key,
             "name": source.name or source.url,
             "url": source.url,
         },

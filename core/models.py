@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import shutil
 from datetime import datetime, timedelta, timezone
 
@@ -26,6 +27,27 @@ from . import kde, site_url, utils
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+_WS_RE = re.compile(r"\s+")
+
+
+def normalize_log_message(message) -> str:
+    """로그 메시지 정규화(공백 축약). fingerprint 계산과 백필이 함께 쓴다."""
+    return _WS_RE.sub(" ", str(message or "").strip())
+
+
+def log_fingerprint(scope, category, error_code, message) -> str:
+    """동일 로그 판별용 fingerprint. error_logger.fingerprint_of 와 동일 규칙."""
+    raw = "|".join(
+        [
+            str(scope or ""),
+            str(category or ""),
+            str(error_code or ""),
+            normalize_log_message(message),
+        ]
+    )
+    return hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()
 
 
 def parse_dt(value):
@@ -195,6 +217,8 @@ class Source(Base):
     url: Mapped[str] = mapped_column(String(1024), default="")
     site: Mapped[str | None] = mapped_column(String(200), nullable=True)
     key: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # 수집 폴더 이름에 쓰는 안정 키. key 형식(handle(id) 등)이 바뀌어도 경로를 유지한다.
+    directory_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
     config: Mapped[str] = mapped_column(Text, default="{}")
     cyc_option: Mapped[int] = mapped_column(Integer, default=0)
     cyc: Mapped[int] = mapped_column(Integer, default=1)
@@ -222,6 +246,7 @@ class Source(Base):
     )
     last_new_file_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     upload_time_history: Mapped[str] = mapped_column(Text, default="[]")
+    twitter_handle_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
@@ -858,7 +883,7 @@ def source_to_dict(session, source: Source) -> dict:
     context = source_context(session, source)
     download_directory = utils.build_download_directory(
         context["save_path"],
-        {"site": source.site, "key": source.key, "name": source.name or source.url, "url": source.url},
+        {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "name": source.name or source.url, "url": source.url},
     )
     return {
         "type": "source",
@@ -868,6 +893,7 @@ def source_to_dict(session, source: Source) -> dict:
         "folder_id": source.folder_id,
         "site": source.site,
         "key": source.key,
+        "directory_key": source.directory_key or source.key,
         "config": _load_json(source.config),
         "cyc_option": source.cyc_option or 0,
         "cyc": source.cyc or 1,
@@ -1197,6 +1223,7 @@ def create_source(session, payload: dict) -> dict:
         folder_id=payload.get("folder_id"),
         site=payload.get("site"),
         key=payload.get("key"),
+        directory_key=payload.get("directory_key") or payload.get("key"),
         config=_dump_json(_merge_config([defaults.get("config")], payload.get("config"))),
         cyc_option=int(payload.get("cyc_option") if payload.get("cyc_option") is not None else defaults.get("cyc_option") or 0),
         cyc=int(payload.get("cyc") or defaults.get("cyc") or 1),
@@ -1233,7 +1260,7 @@ def update_source(session, source_id, payload: dict) -> dict | None:
         ctx = source_context(session, source)
         old_dir = utils.build_download_directory(
             ctx["save_path"],
-            {"site": source.site, "key": source.key, "name": source.name or source.url, "url": source.url},
+            {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "name": source.name or source.url, "url": source.url},
         )
     if payload.get("name") is not None:
         source.name = str(payload["name"]).strip()
@@ -1245,6 +1272,8 @@ def update_source(session, source_id, payload: dict) -> dict | None:
     if payload.get("site") is not None:
         source.site = payload["site"]
     if payload.get("key") is not None:
+        if not source.directory_key:
+            source.directory_key = source.key
         source.key = payload["key"]
     if payload.get("config") is not None:
         source.config = _dump_json(payload["config"])
@@ -1497,7 +1526,7 @@ def mark_source_success(session, source_id, mtime=None, when=None) -> dict | Non
     return source_to_dict(session, source)
 
 
-def mark_source_failure(session, source_id, errors) -> dict | None:
+def mark_source_failure(session, source_id, errors, category=None) -> dict | None:
     source = session.get(Source, source_id)
     if source is None:
         return None
@@ -1506,13 +1535,21 @@ def mark_source_failure(session, source_id, errors) -> dict | None:
     if source.oldest_err_at is None:
         source.oldest_err_at = now
     entries = errors or [{"code": None, "message": "gallery-dl exited with a non-zero status"}]
+    scope = "source" if source_id is not None else "system"
     for entry in entries:
+        code = entry.get("code")
+        message = entry.get("message") or ""
         session.add(
             GdlErrorLog(
                 source_id=source_id,
-                error_code=entry.get("code"),
-                message=entry.get("message") or "",
+                error_code=code,
+                message=message,
                 created_at=now,
+                last_at=now,
+                level="ERROR",
+                scope=scope,
+                category=category or "",
+                fingerprint=log_fingerprint(scope, category or "", code, message),
             )
         )
     session.commit()
@@ -1592,17 +1629,33 @@ def record_upload_events(session, source_id, moments, replace=False) -> dict | N
     return result
 
 
-def backfill_source_learning(session, source_id, cluster_minutes=5.0, replace=False) -> dict | None:
-    """디렉터리 스캔(정보 json date/mtime)으로 과거 이력을 재학습한다."""
-    source = session.get(Source, source_id)
-    if source is None:
-        return None
-    directory = utils.build_download_directory(
-        source_context(session, source)["save_path"],
-        {"site": source.site, "key": source.key, "name": source.name or source.url, "url": source.url},
-    )
+def backfill_source_learning(source_id, cluster_minutes=5.0, replace=False, session_factory=None) -> dict | None:
+    """디렉터리 스캔(정보 json date/mtime)으로 과거 이력을 재학습한다.
+
+    스캔은 파일 전체를 훑는 I/O 이므로 세션(커넥션) 밖에서 수행하고, 읽기/쓰기만
+    짧은 세션에서 한다. 예전에는 호출자의 세션을 스캔 내내 쥐고 있어 동시 수집 시
+    커넥션 풀을 고갈시켰다.
+    """
+    from .database import get_session
+
+    open_session = session_factory or get_session
+    session = open_session()
+    try:
+        source = session.get(Source, source_id)
+        if source is None:
+            return None
+        directory = utils.build_download_directory(
+            source_context(session, source)["save_path"],
+            {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "name": source.name or source.url, "url": source.url},
+        )
+    finally:
+        session.close()
     moments = utils.list_media_events(directory, cluster_minutes)
-    updated = record_upload_events(session, source_id, moments, replace=replace)
+    session = open_session()
+    try:
+        updated = record_upload_events(session, source_id, moments, replace=replace)
+    finally:
+        session.close()
     if updated is None:
         return None
     return {
@@ -2975,3 +3028,84 @@ class FriendRequest(Base):
     memo: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+def normalize_twitter_source(session, source: Source, directory: str | None = None) -> bool:
+    """Rewrite one Twitter source key to `handle(id)` when both parts are known."""
+    if source is None or (source.site or "").lower() not in ("twitter", "x"):
+        return False
+    from . import site_url, twitter_keys
+
+    if not directory:
+        context = source_context(session, source)
+        directory = utils.build_download_directory(
+            context["save_path"],
+            {
+                "site": source.site,
+                "key": source.key,
+                "directory_key": source.directory_key or source.key,
+                "name": source.name or source.url,
+                "url": source.url,
+            },
+        )
+    canonical = twitter_keys.normalize_for_directory(directory, source.key)
+    changed = bool(canonical and canonical != source.key)
+    if not source.directory_key:
+        source.directory_key = source.key
+    if canonical:
+        source.key = canonical
+        url = site_url.make_url("twitter", canonical)
+        if url and source.url != url:
+            source.url = url
+    return changed
+
+
+def normalize_twitter_sources(session) -> int:
+    """Normalize all Twitter sources; safe/idempotent. Returns changed count."""
+    changed = 0
+    rows = session.execute(select(Source)).scalars().all()
+    for source in rows:
+        try:
+            if normalize_twitter_source(session, source):
+                changed += 1
+        except Exception:
+            continue
+    if changed:
+        session.commit()
+    return changed
+
+
+def refresh_twitter_source_identity(
+    source_id: int, directory: str | None = None, force: bool = False
+) -> bool:
+    """Refresh handle/id from gallery-dl metadata.
+
+    Collection-time refresh uses the source's `twitter_handle_refresh` config:
+    - ``24h`` (default): at most once per 24 hours
+    - ``always``: every successful collection
+    - ``never``: disabled
+    A hyperlink click calls with ``force=True`` to bypass the cooldown.
+    """
+    from .database import get_session
+
+    session = get_session()
+    try:
+        source = session.get(Source, source_id)
+        if source is None or (source.site or "").lower() not in ("twitter", "x"):
+            return False
+        config = _load_json(source.config) or {}
+        mode = str(config.get("twitter_handle_refresh") or "24h").lower()
+        now = _utcnow()
+        if not force:
+            if mode == "never":
+                return False
+            if mode == "24h" and source.twitter_handle_checked_at:
+                age = (now - source.twitter_handle_checked_at).total_seconds()
+                if age < 24 * 60 * 60:
+                    return False
+        changed = normalize_twitter_source(session, source, directory)
+        source.twitter_handle_checked_at = now
+        session.commit()
+        return changed
+    finally:
+        session.close()
