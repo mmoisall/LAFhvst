@@ -64,8 +64,12 @@ def clean_state(tmp_path, monkeypatch):
     monkeypatch.setattr(mux, "HEADER_TIMEOUT", 30.0, raising=False)
     monkeypatch.setattr(mux, "STREAM_IDLE_TIMEOUT", 60.0, raising=False)
     monkeypatch.setattr(mux, "QUEUE_MAX", 32, raising=False)
+    monkeypatch.setattr(relayd, "RATE_LIMIT_PER_MINUTE", 600, raising=False)
+    monkeypatch.setattr(relayd, "RATE_BURST", 60, raising=False)
+    relayd.limiter.reset()
     yield
     relayd.hub.sessions.clear()
+    relayd.limiter.reset()
 
 
 @pytest.fixture

@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import time
 from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi import FastAPI, Request, WebSocket
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.requests import ClientDisconnect
 
 from . import mux
@@ -60,9 +61,53 @@ HOP_BY_HOP = frozenset(
 
 METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"]
 
+# ── 호스트당 레이트리밋 ──────────────────────────────────────────────────
+# 토큰 버킷: 분당 `RATE_LIMIT_PER_MINUTE` 만큼 보충하고 최대 `RATE_BURST` 까지 쌓는다.
+# 폰의 폴링(4~20초)·SSE·썸네일 요청을 흡수하면서, 한 호스트(또는 탈취된 기기 토큰)가
+# 릴레이 egress 를 독점하는 것은 막는다. 상태는 메모리(재시작 시 초기화) — 계획 §5.6 (c).
+RATE_LIMIT_PER_MINUTE = int(os.environ.get("LAF_RELAY_RATE_PER_MINUTE", 600))
+RATE_BURST = int(os.environ.get("LAF_RELAY_RATE_BURST", 60))
+RATE_BUCKET_MAX = 4096
+
+
+class HostRateLimiter:
+    """`host_id` 별 토큰 버킷. 온라인 세션이 있는 호스트에만 적용한다."""
+
+    def __init__(self) -> None:
+        self._buckets: dict[str, tuple[float, float]] = {}
+        self.limited = 0
+
+    def reset(self) -> None:
+        self._buckets.clear()
+        self.limited = 0
+
+    def take(self, key: str) -> float:
+        """토큰 1개 소비. 거부되면 다음 허용까지 남은 초(>=1)를, 통과하면 0 을 돌려준다."""
+        rate = max(1, RATE_LIMIT_PER_MINUTE) / 60.0
+        burst = float(max(1, RATE_BURST))
+        now = time.monotonic()
+        tokens, stamp = self._buckets.pop(key, (burst, now))
+        tokens = min(burst, tokens + (now - stamp) * rate)
+        if tokens < 1.0:
+            self._buckets[key] = (tokens, now)
+            self.limited += 1
+            return float(max(1, math.ceil((1.0 - tokens) / rate)))
+        self._buckets[key] = (tokens - 1.0, now)
+        if len(self._buckets) > RATE_BUCKET_MAX:
+            self._prune(now)
+        return 0.0
+
+    def _prune(self, now: float) -> None:
+        """오래 손대지 않은 버킷을 버려 메모리 상한을 지킨다(임의 host_id 폭주 대비)."""
+        for key, (_tokens, stamp) in list(self._buckets.items()):
+            if now - stamp > 60.0:
+                self._buckets.pop(key, None)
+
+
 app = FastAPI(title="LAFhvst relay", docs_url=None, redoc_url=None, openapi_url=None)
 registry = Registry()
 hub = SessionHub(registry)
+limiter = HostRateLimiter()
 
 
 # ── 유틸 ────────────────────────────────────────────────────────────────
@@ -135,7 +180,13 @@ def _log_line(
 async def healthz() -> dict[str, Any]:
     """protocol.md §7 — 인증 없음, 본문 없음."""
     hosts, sessions, streams = hub.counts()
-    return {"ok": True, "hosts": hosts, "sessions": sessions, "streams": streams}
+    return {
+        "ok": True,
+        "hosts": hosts,
+        "sessions": sessions,
+        "streams": streams,
+        "rate_limited": limiter.limited,
+    }
 
 
 # ── 에이전트 WS ─────────────────────────────────────────────────────────
@@ -153,9 +204,22 @@ async def proxy_http(host_id: str, request: Request, rest: str = "") -> Response
     if not is_valid_host_id(host_id):
         log.info("invalid host id path=%s", request.url.path)
         return JSONResponse({"detail": "invalid host id"}, status_code=404)
+    if not rest and not request.url.path.endswith("/"):
+        # 서브패스의 기준 URL 은 `/h/<host_id>/` 이다. 슬래시 없이 열면 앱의 상대 경로
+        # (`js/api.js`)가 `/h/js/api.js` 로 풀려 404 가 되므로 표준 리다이렉트로 맞춘다.
+        query = "?" + request.url.query if request.url.query else ""
+        return RedirectResponse(url=f"/h/{host_id}/{query}", status_code=308)
     session = hub.get(host_id)
     if session is None:
         return JSONResponse({"detail": "host offline"}, status_code=503)
+    wait = limiter.take(host_id)
+    if wait:
+        log.info("rate limited host=%s retry=%.0fs", host_id, wait)
+        return JSONResponse(
+            {"detail": "rate limited"},
+            status_code=429,
+            headers={"Retry-After": str(int(wait))},
+        )
     try:
         stream = session.open_stream()
     except TooManyStreams:

@@ -11,6 +11,8 @@
 
 - PC 는 **아웃바운드** `wss://relay.<도메인>/agent` 만 연다. 인바운드 포트/포트포워딩 불필요.
 - 공개 주소: `https://relay.<도메인>/h/<host_id>/<앱 경로>` → 앱 경로 그대로 전달.
+  슬래시 없는 `/h/<host_id>` 는 앱 셸의 상대 경로(`js/api.js`)가 `/h/js/api.js` 로 풀려
+  깨지므로 `308` 로 기준 URL(`/h/<host_id>/`)로 보낸다.
 - 릴레이는 **인증을 종단하지 않는다.** `Authorization` 헤더를 그대로 전달하고, 권한 판정은 앱이 한다.
 - 신뢰 경계는 앱의 `127.0.0.1:<PORT+1>` 원격 리스너(`core/remote_listener.py`)에 있다.
 
@@ -68,11 +70,16 @@ byte 5..    : payload (JSON(UTF-8) 또는 raw bytes)
 | 항목 | 값 | 초과 시 |
 | --- | --- | --- |
 | 호스트당 동시 스트림 | 16 | relay → 클라이언트 `429` |
+| 호스트당 요청 비율 | 600/분(버스트 60) | `429` + `Retry-After` |
 | 요청 본문 | 8 MiB | `413` |
 | 프레임 크기 | 1 MiB | 세션 종료 |
 | 스트림 무진행 | 60초 | `CANCEL` + 클라이언트 `504` |
 | 헤더 대기(응답 헤더) | 30초 | `CANCEL` + `504` |
 | WS 무응답 | 60초 | 세션 종료 |
+
+호스트당 요청 비율은 토큰 버킷(`LAF_RELAY_RATE_PER_MINUTE` / `LAF_RELAY_RATE_BURST`)이다.
+폰의 폴링·SSE·썸네일은 넉넉히 통과시키되, 한 호스트(또는 탈취된 기기 토큰)가 릴레이 egress 를
+독점하지 못하게 한다. 거부 시 `429` + `Retry-After`(초)이며 다른 호스트에는 영향이 없다.
 
 **스트리밍 응답(SSE)**: 에이전트는 응답을 조각 단위로 흘려보내므로 `text/event-stream` 같은
 장기 응답이 그대로 통과한다. 다만 위 **스트림 무진행 60초**에 걸리지 않도록 앱은 하트비트를
@@ -85,12 +92,13 @@ byte 5..    : payload (JSON(UTF-8) 또는 raw bytes)
 | --- | --- |
 | `host_id` 미접속(오프라인) | `503` + `{"detail":"host offline"}` |
 | `host_id` 형식 오류 | `404` |
-| 동시 스트림 초과 | `429` |
+| 동시 스트림 초과 | `429` (`{"detail":"too many streams"}`) |
+| 요청 비율 초과 | `429` + `Retry-After` (`{"detail":"rate limited"}`) |
 | 릴레이 내부 오류 | `502` |
 
 ## 7. 운영
 
-- `GET /healthz` → `{"ok":true,"hosts":N,"sessions":N,"streams":N}` (인증 없음, 본문 없음).
+- `GET /healthz` → `{"ok":true,"hosts":N,"sessions":N,"streams":N,"rate_limited":N}` (인증 없음, 본문 없음).
 - 레지스트리(`host_id` → `token_hash`)는 파일에 원자적으로 저장한다(재시작 후에도 선점 방지 유지).
 - 로그는 메타데이터만(시각, host_id, 메서드, 경로, 상태, 바이트). 본문/파일은 저장하지 않는다.
 - TLS 는 Caddy(Let's Encrypt 자동) 담당. relayd 는 `127.0.0.1:8788` 에만 바인딩한다.

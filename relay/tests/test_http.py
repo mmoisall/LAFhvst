@@ -28,14 +28,26 @@ def _proxied(relay_urls, host: str, path: str = "") -> str:
 def test_healthz_empty(relay_urls, client):
     response = client.get(f"{relay_urls[0]}/healthz")
     assert response.status_code == 200
-    assert response.json() == {"ok": True, "hosts": 0, "sessions": 0, "streams": 0}
+    assert response.json() == {
+        "ok": True,
+        "hosts": 0,
+        "sessions": 0,
+        "streams": 0,
+        "rate_limited": 0,
+    }
 
 
 def test_healthz_counts_after_bind(relay_urls, client, make_agent, host_id, token):
     agent = make_agent(host_id, token)
     assert agent.wait_hello()
     body = client.get(f"{relay_urls[0]}/healthz").json()
-    assert body == {"ok": True, "hosts": 1, "sessions": 1, "streams": 0}
+    assert body == {
+        "ok": True,
+        "hosts": 1,
+        "sessions": 1,
+        "streams": 0,
+        "rate_limited": 0,
+    }
 
 
 # ── 경로/쿼리/헤더 ──────────────────────────────────────────────────────
@@ -59,10 +71,13 @@ def test_root_path_and_custom_host(relay_urls, client, make_agent, host_id, toke
     agent = make_agent(host_id, token)
     assert agent.wait_hello()
 
-    assert client.get(_proxied(relay_urls, host_id)).status_code == 200
+    # `/h/<host_id>` 는 기준 URL(`/h/<host_id>/`)로 리다이렉트된다(아래 서브패스 테스트 참고).
+    assert (
+        client.get(_proxied(relay_urls, host_id), follow_redirects=False).status_code == 308
+    )
     assert client.get(_proxied(relay_urls, host_id, "/")).status_code == 200
-    assert agent.wait_requests(2)
-    assert [req["path"] for req in agent.requests] == ["/", "/"]
+    assert agent.wait_requests(1)
+    assert [req["path"] for req in agent.requests] == ["/"]
     # host 헤더는 공개 도메인이 아니라 루프백으로 재작성된다.
     assert agent.requests[0]["headers"]["host"] == "127.0.0.1"
 
@@ -256,3 +271,56 @@ def test_client_disconnect_propagates_cancel(relay_urls, make_agent, host_id, to
     assert agent.wait_cancel(1, timeout=10)
     assert agent.cancels[0][1] == "client_gone"
     assert agent.close_code is None  # 세션은 유지
+
+
+# ── 레이트리밋 ──────────────────────────────────────────────────────────
+def test_per_host_rate_limit_429(relay_urls, client, make_agent, host_id, token, monkeypatch):
+    """호스트당 토큰 버킷을 소진하면 429 + Retry-After, 다른 호스트는 영향이 없다."""
+    from relay import relayd
+
+    monkeypatch.setattr(relayd, "RATE_BURST", 3)
+    monkeypatch.setattr(relayd, "RATE_LIMIT_PER_MINUTE", 1)  # 보충은 사실상 없음
+    agent = make_agent(host_id, token)
+    assert agent.wait_hello()
+
+    for _ in range(3):
+        assert client.get(_proxied(relay_urls, host_id, "/ok")).status_code == 200
+
+    blocked = client.get(_proxied(relay_urls, host_id, "/ok"))
+    assert blocked.status_code == 429
+    assert blocked.json()["detail"] == "rate limited"
+    assert int(blocked.headers["retry-after"]) >= 1
+    assert client.get(f"{relay_urls[0]}/healthz").json()["rate_limited"] == 1
+
+    # 다른 host_id 는 자기 버킷을 쓴다(한 호스트의 폭주가 전체를 막지 않는다).
+    other_host = host_id + "x"
+    other = make_agent(other_host, token)
+    assert other.wait_hello()
+    assert client.get(_proxied(relay_urls, other_host, "/ok")).status_code == 200
+
+
+def test_rate_limit_ignores_offline_host(relay_urls, client, host_id):
+    """오프라인 호스트는 버킷을 만들지 않는다(임의 host_id 폭주로 메모리가 늘지 않게)."""
+    from relay import relayd
+
+    for _ in range(5):
+        assert client.get(_proxied(relay_urls, host_id, "/x")).status_code == 503
+    assert relayd.limiter._buckets == {}
+
+
+# ── 서브패스 기준 URL(`/h/<host_id>/`) ──────────────────────────────────
+def test_bare_subpath_redirects_to_trailing_slash(relay_urls, client, host_id):
+    """`/h/<host_id>`(슬래시 없음) → `/h/<host_id>/` 로 308.
+
+    슬래시가 없으면 앱의 상대 경로(`js/api.js`)가 `/h/js/api.js` 로 풀려 404 가 되고,
+    사용자는 흰 화면만 보게 된다(데스크톱이 보여주는 공개 주소가 슬래시 없는 형태다).
+    """
+    response = client.get(_proxied(relay_urls, host_id), follow_redirects=False)
+    assert response.status_code == 308
+    assert response.headers["location"] == f"/h/{host_id}/"
+
+
+def test_bare_subpath_redirect_keeps_query(relay_urls, client, host_id):
+    response = client.get(_proxied(relay_urls, host_id) + "?a=1", follow_redirects=False)
+    assert response.status_code == 308
+    assert response.headers["location"] == f"/h/{host_id}/?a=1"
