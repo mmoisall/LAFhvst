@@ -7,11 +7,14 @@
 - 초대 → 요청 → 수락 핸드셰이크가 양쪽 토큰을 교환한다.
 """
 
+import asyncio
 import hashlib
 import json
+import os
 import socket
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -556,7 +559,8 @@ class _StubHandler(BaseHTTPRequestHandler):
 
     - ``reset_once``: 첫 번째 /api/peer/file 요청에서 연결을 즉시 끊는다.
     - ``corrupt``    : 본문과 맞지 않는 sha1 헤더를 보낸다.
-    - ``ok``         : 정상 응답(기본).
+    - ``ignore_range``: ``Range`` 를 무시하고 전체 본문을 200 으로 보낸다.
+    - ``ok``         : 정상 응답(기본). ``Range`` 를 주면 206 으로 해당 구간만 보낸다.
     - ``sources`` / ``manifest_files`` / ``manifest_status``: 소스·매니페스트 응답.
     """
 
@@ -605,14 +609,34 @@ class _StubHandler(BaseHTTPRequestHandler):
             if mode == "reset_once" and self.server.hits == 1:
                 self.connection.close()
                 return
-            body = b"payload-data"
-            self.send_response(200)
+            body = self.server.payload
+            start = 0
+            rng = self.headers.get("Range")
+            if rng:
+                self.server.ranges.append(rng)
+                if mode != "ignore_range" and rng.startswith("bytes="):
+                    try:
+                        start = int(rng[len("bytes="):].split("-", 1)[0] or 0)
+                    except ValueError:
+                        start = 0
+            if start >= len(body):
+                self.send_response(416)
+                self.send_header("Content-Range", "bytes */%d" % len(body))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            chunk = body[start:]
+            self.send_response(206 if start else 200)
             self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(len(chunk)))
             self.send_header(peer_sync.SHA1_HEADER, self.server.sha1)
             self.send_header(peer_sync.SIZE_HEADER, str(len(body)))
+            if start:
+                self.send_header(
+                    "Content-Range", "bytes %d-%d/%d" % (start, len(body) - 1, len(body))
+                )
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(chunk)
             return
         self.send_response(404)
         self.send_header("Content-Length", "0")
@@ -625,6 +649,8 @@ def stub_server():
     httpd.mode = "ok"
     httpd.sha1 = hashlib.sha1(b"payload-data").hexdigest()
     httpd.hits = 0
+    httpd.payload = b"payload-data"
+    httpd.ranges = []
     httpd.sources = []
     httpd.manifest_files = []
     httpd.manifest_status = 200
@@ -1351,3 +1377,212 @@ def test_friend_settings_save_conflict_and_adopt(local_client):
     legacy = local_client.post("/api/friends/settings", json={"overwrite": True}).json()
     assert legacy["settings"]["conflict"] == "pull"
     assert server.SETTINGS["peerAdoptRemote"] is True
+
+
+# ---------------------------------------------------------------- 이어받기(Range)
+def test_download_resumes_from_partial_file(stub_server, tmp_path):
+    url, httpd = stub_server
+    payload = b"A" * 5000
+    httpd.payload = payload
+    httpd.sha1 = hashlib.sha1(payload).hexdigest()
+    dest = tmp_path / "big.bin"
+    (tmp_path / "big.bin.part").write_bytes(payload[:2000])
+
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=5.0) as client:
+        result = client.download("twitter", "k1", "big.bin", str(dest), size=len(payload))
+
+    assert result["resumed"] is True
+    assert httpd.ranges == ["bytes=2000-"]
+    assert dest.read_bytes() == payload
+    assert not (tmp_path / "big.bin.part").exists()
+
+
+def test_download_restarts_when_partial_file_is_wrong(stub_server, tmp_path):
+    url, httpd = stub_server
+    payload = b"B" * 3000
+    httpd.payload = payload
+    httpd.sha1 = hashlib.sha1(payload).hexdigest()
+    dest = tmp_path / "fixed.bin"
+    (tmp_path / "fixed.bin.part").write_bytes(b"Z" * 1200)
+
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=5.0) as client:
+        result = client.download("twitter", "k1", "fixed.bin", str(dest))
+
+    assert httpd.ranges == ["bytes=1200-"]  # 첫 시도만 이어받기
+    assert httpd.hits == 2  # 검증 실패 → 부분 파일 버리고 처음부터
+    assert result["resumed"] is False
+    assert dest.read_bytes() == payload
+
+
+def test_download_restarts_when_server_ignores_range(stub_server, tmp_path):
+    url, httpd = stub_server
+    payload = b"C" * 4000
+    httpd.payload = payload
+    httpd.sha1 = hashlib.sha1(payload).hexdigest()
+    httpd.mode = "ignore_range"
+    dest = tmp_path / "plain.bin"
+    (tmp_path / "plain.bin.part").write_bytes(payload[:1000])
+
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=5.0) as client:
+        result = client.download("twitter", "k1", "plain.bin", str(dest))
+
+    assert result["resumed"] is False
+    assert dest.read_bytes() == payload
+
+
+def test_download_drops_partial_file_larger_than_remote(stub_server, tmp_path):
+    url, httpd = stub_server
+    payload = b"D" * 500
+    httpd.payload = payload
+    httpd.sha1 = hashlib.sha1(payload).hexdigest()
+    dest = tmp_path / "shrunk.bin"
+    (tmp_path / "shrunk.bin.part").write_bytes(b"x" * 4000)  # 원본보다 큰 잔여물
+
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=5.0) as client:
+        client.download("twitter", "k1", "shrunk.bin", str(dest), size=len(payload))
+
+    assert httpd.ranges == []  # 처음부터 받으므로 Range 를 보내지 않는다
+    assert dest.read_bytes() == payload
+
+
+def test_download_keeps_partial_file_after_transient_failure(stub_server, tmp_path):
+    url, httpd = stub_server
+    payload = b"E" * 2048
+    httpd.payload = payload
+    httpd.sha1 = hashlib.sha1(payload).hexdigest()
+    httpd.mode = "reset_once"
+    dest = tmp_path / "retry.bin"
+
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=5.0) as client:
+        client.download("twitter", "k1", "retry.bin", str(dest))
+
+    assert dest.read_bytes() == payload
+    assert httpd.hits == 2
+
+
+def test_peer_file_supports_range_and_keeps_hash_header(live_server, source_dir):
+    server.SETTINGS["peerToken"] = OWNER_TOKEN
+    url = live_server + "/api/peer/file?site=twitter&key=k1&rel=a.jpg"
+    request = urllib.request.Request(
+        url, headers={peer_sync.TOKEN_HEADER: OWNER_TOKEN, "Range": "bytes=1-"}
+    )
+
+    with urllib.request.urlopen(request, timeout=10.0) as response:
+        assert response.status == 206
+        assert response.headers.get(peer_sync.SHA1_HEADER) == hashlib.sha1(b"AAA").hexdigest()
+        assert response.headers.get(peer_sync.SIZE_HEADER) == "3"
+        assert response.read() == b"AA"
+
+
+# ---------------------------------------------------------------- 잔여물 정리
+def test_cleanup_part_files_only_removes_stale_temp_files(tmp_path):
+    old = time.time() - 8 * 24 * 3600
+    (tmp_path / "a.jpg.part").write_bytes(b"x")
+    os.utime(str(tmp_path / "a.jpg.part"), (old, old))
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "b.jpg.part.abc123").write_bytes(b"x")
+    os.utime(str(tmp_path / "sub" / "b.jpg.part.abc123"), (old, old))
+    fresh = tmp_path / "c.jpg.part"
+    fresh.write_bytes(b"x")
+    keep = tmp_path / "c.jpg"
+    keep.write_bytes(b"media")
+
+    removed = peer_sync.cleanup_part_files(str(tmp_path))
+
+    assert removed == ["a.jpg.part", "sub/b.jpg.part.abc123"]
+    assert keep.exists() and fresh.exists()
+    assert peer_sync.cleanup_part_files("") == []
+    assert peer_sync.cleanup_part_files(str(tmp_path / "missing")) == []
+
+
+def test_sync_peer_reports_cleaned_temp_files(stub_server, monkeypatch, tmp_path):
+    url, httpd = stub_server
+    httpd.sources = [
+        {"site": "twitter", "key": "k1", "name": "내 소스", "url": "http://x/1"}
+    ]
+    root = tmp_path / "src"
+    root.mkdir()
+    stale = root / "old.jpg.part"
+    stale.write_bytes(b"x")
+    old = time.time() - 8 * 24 * 3600
+    os.utime(str(stale), (old, old))
+    monkeypatch.setattr(
+        peer_sync,
+        "local_sources",
+        lambda _session: [
+            {"site": "twitter", "key": "k1", "name": "내 소스", "directory": str(root)}
+        ],
+    )
+
+    report = peer_sync.sync_peer(
+        {"id": 1, "name": "stub", "url": url, "token": OWNER_TOKEN},
+        {"timeout": 5.0},
+    )
+
+    assert report["ok"] is True
+    assert report["totals"]["cleaned"] == 1
+    assert report["sources"][0]["cleaned"] == 1
+    assert not stale.exists()
+
+
+# ---------------------------------------------------------------- 해시 캐시
+def test_sha1_file_cached_recomputes_after_change(tmp_path):
+    path = tmp_path / "cached.bin"
+    path.write_bytes(b"one")
+    first = peer_sync.sha1_file_cached(str(path))
+    assert first == hashlib.sha1(b"one").hexdigest()
+    assert peer_sync.sha1_file_cached(str(path)) == first
+    assert peer_sync._SHA1_CACHE  # 두 번째 호출은 캐시에서 나온다
+
+    path.write_bytes(b"two")  # 크기는 같고 내용만 다름
+    future = time.time() + 5
+    os.utime(str(path), (future, future))
+
+    assert peer_sync.sha1_file_cached(str(path)) == hashlib.sha1(b"two").hexdigest()
+    assert peer_sync.sha1_file_cached(str(tmp_path / "missing.bin")) == ""
+
+
+# ---------------------------------------------------------------- 자동 동기화/편입
+def test_sync_peer_auto_mode_does_not_adopt_sources(stub_server, monkeypatch):
+    url, httpd = stub_server
+    httpd.sources = [
+        {"site": "twitter", "key": "k9", "name": "새 소스", "url": "http://example/9"}
+    ]
+    httpd.manifest_files = [{"rel": "only.png", "kind": "media", "size": 12, "mtime": 1}]
+    monkeypatch.setattr(peer_sync, "local_sources", lambda _session: [])
+    called: list = []
+    monkeypatch.setattr(
+        peer_sync,
+        "adopt_remote_sources",
+        lambda _session, items: (called.append(list(items)), ([], []))[1],
+    )
+
+    report = peer_sync.sync_peer(
+        {"id": 1, "name": "stub", "url": url, "token": OWNER_TOKEN},
+        {"timeout": 5.0, "adopt": True, "auto": True},
+    )
+
+    assert called == []
+    assert report["adopted"] == []
+    assert report["auto"] is True
+    assert "자동 동기화" in report["adopt_disabled"]
+    assert [item["key"] for item in report["unmatched_remote"]] == ["k9"]
+
+
+def test_friend_auto_sync_turns_adoption_off(local_client, friend_row, monkeypatch):
+    captured: dict = {}
+
+    def fake_start(nodes, options):
+        captured.update(options or {})
+        captured["nodes"] = nodes
+        return {"ok": True, "started": True, "nodes": []}
+
+    monkeypatch.setattr(server, "_peer_start_sync", fake_start)
+    monkeypatch.setattr(server, "_presence_now", lambda *_args, **_kwargs: asyncio.sleep(0))
+    _mark_online(friend_row)
+
+    result = asyncio.run(server._friend_start_sync(friend_row, {}, auto=True))
+
+    assert result["ok"] is True
+    assert captured["adopt"] is False
+    assert captured["auto"] is True

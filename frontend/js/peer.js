@@ -1176,6 +1176,8 @@
     return '<div class="peer-report-totals">' +
       "<span>당김 <b>" + fmtNumber(totals.pull) + "</b></span>" +
       "<span>밀어줌 <b>" + fmtNumber(totals.push) + "</b></span>" +
+      (totals.resumed ? "<span>이어받기 <b>" + fmtNumber(totals.resumed) + "</b></span>" : "") +
+      (totals.cleaned ? "<span>잔여물 정리 <b>" + fmtNumber(totals.cleaned) + "</b></span>" : "") +
       "<span>충돌 <b>" + fmtNumber(totals.conflicts) + "</b></span>" +
       (adopted ? "<span>새 소스 <b>" + fmtNumber(adopted) + "</b></span>" : "") +
       "<span>오류 <b>" + fmtNumber(totals.errors) + "</b></span>" +
@@ -1299,8 +1301,9 @@
       : "";
     var policyText = report.conflict
       ? "충돌 처리: " + conflictActionLabel(report.conflict) +
-        (report.conflict_note ? " · " + report.conflict_note : "")
-      : "";
+        (report.conflict_note ? " · " + report.conflict_note : "") +
+        (report.adopt_disabled ? " · " + report.adopt_disabled : "")
+      : (report.adopt_disabled || "");
 
     return '<article class="peer-report-card">' +
       '<header class="peer-report-head"><div><b>' +

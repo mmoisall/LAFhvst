@@ -4410,7 +4410,7 @@ def peer_file(
     if path is None or not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="파일을 찾을 수 없습니다.")
     size = os.path.getsize(path)
-    sha1 = peer_sync.sha1_file(path)
+    sha1 = peer_sync.sha1_file_cached(path)
     return FileResponse(
         path,
         media_type="application/octet-stream",
@@ -4874,6 +4874,10 @@ async def _friend_start_sync(friend_id: int, payload: dict, auto: bool = False) 
         "pull": bool(pull),
         "push": bool(push),
     }
+    if auto:
+        # 자동 동기화는 내 소스 목록을 바꾸지 않는다(소스 편입은 수동 실행 전용).
+        options["adopt"] = False
+        options["auto"] = True
     result = _peer_start_sync([_friend_node(friend)], options)
     if not result.get("ok"):
         return result

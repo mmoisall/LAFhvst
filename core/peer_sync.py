@@ -75,6 +75,92 @@ def _sha1_path(path: str) -> str:
         return ""
 
 
+# 파일 해시 캐시: (실경로, 크기, 수정시각) 이 그대로면 다시 읽지 않는다.
+# 매니페스트는 동기화마다 같은 메타 JSON 을 해시하고, 파일 전송 엔드포인트는
+# 요청마다 전체 파일을 해시하므로 큰 미디어에서 비용이 크다.
+_SHA1_CACHE: dict[tuple[str, int, int], str] = {}
+SHA1_CACHE_LIMIT = 2048
+
+
+def _sha1_cache_key(path: str, stat) -> tuple[str, int, int]:
+    mtime = int(getattr(stat, "st_mtime_ns", 0) or 0)
+    if not mtime:
+        mtime = int(float(getattr(stat, "st_mtime", 0.0)) * 1_000_000_000)
+    return (os.path.realpath(path), int(stat.st_size), mtime)
+
+
+def sha1_file_cached(path: str) -> str:
+    """파일 sha1 캐시판. 크기·수정시각이 바뀌면 자동으로 다시 계산한다."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return ""
+    key = _sha1_cache_key(path, stat)
+    cached = _SHA1_CACHE.get(key)
+    if cached is not None:
+        return cached
+    digest = _sha1_path(path)
+    if digest:
+        if len(_SHA1_CACHE) >= SHA1_CACHE_LIMIT:
+            _SHA1_CACHE.pop(next(iter(_SHA1_CACHE)))
+        _SHA1_CACHE[key] = digest
+    return digest
+
+
+def _file_size(path: str) -> int:
+    """파일 크기(없으면 0). 이어받기 판단에 쓴다."""
+    try:
+        return int(os.path.getsize(path))
+    except OSError:
+        return 0
+
+
+# 이어받기·수신 실패가 남긴 임시 파일을 정리하는 기준 시간(초). 이보다 오래
+# 손대지 않은 ``.part`` 는 이어받기 가치보다 디스크 낭비가 크다.
+PART_MAX_AGE = 7 * 24 * 3600
+
+
+def cleanup_part_files(
+    directory: str, max_age: float = PART_MAX_AGE, now: float | None = None
+) -> list[str]:
+    """소스 디렉터리의 오래된 임시 파일(``*.part*``)을 지우고 목록을 돌려준다.
+
+    전송 중인 파일은 수정 시각이 방금이므로 건드리지 않는다.
+    """
+    if not directory or not os.path.isdir(directory):
+        return []
+    moment = float(now if now is not None else time.time())
+    removed = []
+    for root, _dirs, names in os.walk(directory):
+        for name in names:
+            if ".part" not in name:
+                continue
+            path = os.path.join(root, name)
+            try:
+                stamp = os.path.getmtime(path)
+            except OSError:
+                continue
+            if moment - stamp < max_age:
+                continue
+            _remove_quiet(path)
+            removed.append(os.path.relpath(path, directory).replace(os.sep, "/"))
+    removed.sort()
+    return removed
+
+
+def _seed_digest(digest, path: str) -> int:
+    """이미 받아 둔 부분 파일을 digest 에 반영하고 길이를 돌려준다(이어받기)."""
+    total = 0
+    with open(path, "rb") as handle:
+        while True:
+            block = handle.read(READ_CHUNK)
+            if not block:
+                break
+            digest.update(block)
+            total += len(block)
+    return total
+
+
 def normalize_rel(rel) -> str | None:
     """상대경로를 posix 표기로 정규화한다. 안전하지 않으면 None."""
     text = str(rel or "").strip().replace("\\", "/")
@@ -143,7 +229,7 @@ def build_manifest(directory: str, site: str, key: str, name: str = "") -> dict:
     for rel, kind, size, mtime in iter_entries(directory):
         entry = {"rel": rel, "kind": kind, "size": size, "mtime": mtime}
         if kind == "meta" and size <= META_HASH_LIMIT:
-            digest = _sha1_path(os.path.join(directory, rel.replace("/", os.sep)))
+            digest = sha1_file_cached(os.path.join(directory, rel.replace("/", os.sep)))
             if digest:
                 entry["sha1"] = digest
         files.append(entry)
@@ -541,10 +627,21 @@ class PeerClient:
         return self.get_json("/api/peer/manifest", {"site": site, "key": key})
 
     def download(
-        self, site: str, key: str, rel: str, dest: str, verify: bool = True, mtime: float | None = None
+        self,
+        site: str,
+        key: str,
+        rel: str,
+        dest: str,
+        verify: bool = True,
+        mtime: float | None = None,
+        size: int | None = None,
+        sha1: str | None = None,
     ) -> dict:
         """원격 파일을 ``dest`` 로 내려받는다(.part → 원자적 교체).
 
+        ``size``/``sha1`` 은 매니페스트가 알려준 기대값이다(선택). 앞선 시도가
+        남긴 ``.part`` 가 있으면 ``Range`` 로 이어받고, 전체 크기·sha1 로 검증한
+        뒤 교체한다 — 큰 파일이 중간에 끊겨도 처음부터 다시 받지 않는다.
         ``mtime`` 을 주면 저장 후 수정 시각을 원본과 맞춘다.
         """
         norm = normalize_rel(rel)
@@ -554,21 +651,38 @@ class PeerClient:
         if parent:
             os.makedirs(parent, exist_ok=True)
         temp = dest + ".part"
+        expect_size = int(size or 0)
         last: Exception | None = None
         for attempt in range(self.ATTEMPTS):
+            offset = _file_size(temp)
+            if expect_size and offset > expect_size:
+                # 부분 파일이 원본보다 크다 = 다른 내용이거나 깨졌다.
+                _remove_quiet(temp)
+                offset = 0
             digest = hashlib.sha1()
-            written = 0
+            if offset:
+                offset = _seed_digest(digest, temp)
+            written = offset
             response = None
             try:
                 response = self._request(
-                    "GET", "/api/peer/file", query={"site": site, "key": key, "rel": norm}
+                    "GET",
+                    "/api/peer/file",
+                    query={"site": site, "key": key, "rel": norm},
+                    headers={"Range": "bytes=%d-" % offset} if offset else None,
                 )
-                if response.status != 200:
+                if response.status not in (200, 206):
                     raw = response.read()
                     raise PeerError(_http_detail(response.status, raw), status=response.status)
+                partial = response.status == 206 and offset > 0
                 expect_sha1 = (response.headers.get(SHA1_HEADER) or "").strip().lower()
-                expect_size = response.headers.get(SIZE_HEADER)
-                with open(temp, "wb") as handle:
+                expect_header = response.headers.get(SIZE_HEADER)
+                total = int(expect_header) if (expect_header or "").isdigit() else expect_size
+                if not partial:
+                    # 200(구간 무시) 또는 새 다운로드 → 처음부터.
+                    digest = hashlib.sha1()
+                    written = 0
+                with open(temp, "ab" if partial else "wb") as handle:
                     while True:
                         block = response.read(READ_CHUNK)
                         if not block:
@@ -576,24 +690,34 @@ class PeerClient:
                         handle.write(block)
                         digest.update(block)
                         written += len(block)
-                if expect_size is not None and expect_size.isdigit() and int(expect_size) != written:
+                if total and int(total) != written:
                     raise PeerError(
-                        "크기 불일치(%s): %s != %s" % (norm, written, expect_size),
+                        "크기 불일치(%s): %s != %s" % (norm, written, total),
                         transient=False,
                     )
                 actual = digest.hexdigest()
                 if verify and expect_sha1 and actual != expect_sha1:
                     raise PeerError("무결성 검증 실패(sha1): " + norm, transient=False)
+                if verify and sha1 and actual != str(sha1).strip().lower():
+                    raise PeerError("무결성 검증 실패(매니페스트 sha1): " + norm, transient=False)
                 os.replace(temp, dest)
                 apply_mtime(dest, mtime)
-                return {"rel": norm, "size": written, "sha1": actual}
+                return {"rel": norm, "size": written, "sha1": actual, "resumed": bool(partial)}
             except PeerError as exc:
-                _remove_quiet(temp)
-                if exc.status in (400, 401, 403, 404) or not exc.transient:
+                if exc.status in (400, 401, 403, 404):
+                    _remove_quiet(temp)
                     raise
-                last = exc
+                if not exc.transient:
+                    # 깨진 바이트는 다시 받아도 같다 → 부분 파일을 버리고 한 번만
+                    # 처음부터 재시도한다(이어받기가 원인이었을 수 있다).
+                    _remove_quiet(temp)
+                    if offset and attempt + 1 < self.ATTEMPTS:
+                        last = exc
+                        time.sleep(0.2 * (attempt + 1))
+                        continue
+                    raise
+                last = exc  # 일시 오류: 부분 파일을 남겨 다음 시도에서 이어받는다
             except (http.client.HTTPException, OSError) as exc:
-                _remove_quiet(temp)
                 last = exc
                 self.close()
             finally:
@@ -699,7 +823,9 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
     """피어 한 대와 양방향 동기화를 수행한다(블로킹, to_thread 로 호출).
 
     options: ``verify``(기본 True), ``overwrite``(충돌 시 원격 우선, 기본 False),
-    ``dry_run``(계획만 계산), ``timeout``(초), ``sites``(``"site:key"`` 목록 필터).
+    ``conflict``(``skip``/``pull``/``push``), ``adopt``(상대에게만 있는 소스 생성),
+    ``auto``(주기 실행 — 이때 ``adopt`` 는 무시된다), ``dry_run``(계획만 계산),
+    ``timeout``(초), ``sites``(``"site:key"`` 목록 필터).
     """
     options = options or {}
     verify = bool(options.get("verify", True))
@@ -707,7 +833,14 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
     dry_run = bool(options.get("dry_run", False))
     do_pull = bool(options.get("pull", True))
     do_push = bool(options.get("push", True))
+    auto = bool(options.get("auto", False))
     adopt = bool(options.get("adopt", False))
+    adopt_note = ""
+    if auto and adopt:
+        # 자동(주기) 동기화는 내 소스 목록을 바꾸지 않는다. 소스 생성은 사용자가
+        # 직접 실행할 때만 — 남의 아카이브가 내 목록에 조용히 늘어나지 않게 한다.
+        adopt = False
+        adopt_note = "자동 동기화에서는 상대에게만 있는 소스를 만들지 않습니다(수동 실행 전용)."
     conflict = normalize_conflict(options.get("conflict"), overwrite)
     only = {str(item).strip().lower() for item in (options.get("sites") or []) if str(item).strip()}
     client = PeerClient(
@@ -717,6 +850,7 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
     report = {
         "ok": True,
         "dry_run": dry_run,
+        "auto": auto,
         "peer": {
             "id": peer.get("id"),
             "name": peer.get("name") or "",
@@ -730,8 +864,13 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
         "unmatched_local": [],
         "unmatched_remote": [],
         "errors": [],
-        "totals": {"pull": 0, "push": 0, "conflicts": 0, "bytes": 0, "errors": 0},
+        "totals": {
+            "pull": 0, "push": 0, "conflicts": 0, "bytes": 0, "errors": 0,
+            "resumed": 0, "cleaned": 0,
+        },
     }
+    if adopt_note:
+        report["adopt_disabled"] = adopt_note
 
     _emit(progress, phase="connect", message="피어 연결: " + client.base)
     try:
@@ -854,6 +993,8 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
             "push": 0,
             "conflicts": 0,
             "conflicts_resolved": 0,
+            "resumed": 0,
+            "cleaned": 0,
             "same": 0,
             "bytes": 0,
             "errors": [],
@@ -904,10 +1045,19 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
                       total=len(planned_pull), message="당겨오기 " + item["rel"])
                 try:
                     result = client.download(
-                        site, key, item["rel"], dest, verify=verify, mtime=item.get("mtime")
+                        site,
+                        key,
+                        item["rel"],
+                        dest,
+                        verify=verify,
+                        mtime=item.get("mtime"),
+                        size=item.get("size"),
+                        sha1=item.get("sha1"),
                     )
                     entry["pull"] += 1
                     entry["bytes"] += int(result.get("size") or 0)
+                    if result.get("resumed"):
+                        entry["resumed"] += 1
                 except (PeerError, OSError) as exc:
                     entry["errors"].append(_error_text(exc))
 
@@ -933,6 +1083,12 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
                 except Exception as exc:
                     entry["errors"].append("후처리 실패: " + _error_text(exc))
 
+            if options.get("cleanup_parts", True):
+                # 오래된 .part 잔여물은 이어받기 가치가 없으므로 정리한다.
+                entry["cleaned"] = len(cleanup_part_files(directory))
+
+        report["totals"]["cleaned"] += entry["cleaned"]
+        report["totals"]["resumed"] += entry["resumed"]
         report["totals"]["pull"] += entry["pull"]
         report["totals"]["push"] += entry["push"]
         report["totals"]["conflicts"] += entry["conflicts"]
