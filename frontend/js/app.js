@@ -460,40 +460,34 @@
     }
   }
 
+  function initModule(name, method) {
+    var mod = window[name];
+    if (!mod || typeof mod[method] !== "function") {
+      return;
+    }
+    try {
+      mod[method]();
+    } catch (error) {
+      if (window.console && console.warn) {
+        console.warn(name + "." + method + "() 실패:", error);
+      }
+    }
+  }
+
   function init() {
-    if (window.Help) {
-      window.Help.init();
-    }
-    window.Nav.init();
-    window.Modals.init();
-    window.DBExplorer.init();
-    if (window.Home) {
-      window.Home.init();
-    }
-    if (window.Update) {
-      window.Update.init();
-    }
-    if (window.RemotePanel) {
-      window.RemotePanel.init();
-    }
-    if (window.Profiles) {
-      window.Profiles.init();
-    }
-    if (window.Rules) {
-      window.Rules.init();
-    }
-    if (window.Watcher) {
-      window.Watcher.init();
-    }
-    if (window.Logs) {
-      window.Logs.init();
-    }
-    if (window.Peer) {
-      window.Peer.init();
-    }
-    if (window.SiteSuggestions) {
-      window.SiteSuggestions.ensure();
-    }
+    initModule("Help", "init");
+    initModule("Nav", "init");
+    initModule("Modals", "init");
+    initModule("DBExplorer", "init");
+    initModule("Home", "init");
+    initModule("Update", "init");
+    initModule("RemotePanel", "init");
+    initModule("Profiles", "init");
+    initModule("Rules", "init");
+    initModule("Watcher", "init");
+    initModule("Logs", "init");
+    initModule("Peer", "init");
+    initModule("SiteSuggestions", "ensure");
     bindSettingsForm();
     bindDirtyTracking();
     bindMetadataTools();

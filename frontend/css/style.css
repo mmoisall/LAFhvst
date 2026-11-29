@@ -951,7 +951,7 @@ body.db-view .app {
 
 #itemTable td.col-actions .row-actions .btn {
   background: var(--surface-row-action, rgba(31, 41, 55, 0.96));
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  box-shadow: var(--shadow-chip, 0 2px 8px rgba(0, 0, 0, 0.5));
 }
 
 #itemTable th.col-filler,
@@ -1079,7 +1079,7 @@ body.db-view .app {
   font-size: 13px;
   border-radius: 10px;
   transform: translate(12px, 12px);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--shadow-drag, 0 10px 24px rgba(0, 0, 0, 0.6));
 }
 
 .sortable-ghost {
@@ -1090,7 +1090,7 @@ body.db-view .app {
   background: var(--accent);
   color: var(--accent-text, #0b0b0b);
   border-radius: 10px;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--shadow-drag, 0 10px 24px rgba(0, 0, 0, 0.6));
   opacity: 0.95;
   pointer-events: none;
 }
@@ -1181,7 +1181,7 @@ body.drag-active {
   background: var(--surface-menu, rgba(17, 24, 39, 0.98));
   border: 1px solid var(--border);
   border-radius: 12px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+  box-shadow: var(--shadow-menu, 0 16px 40px rgba(0, 0, 0, 0.65));
   backdrop-filter: blur(14px);
 }
 
@@ -1259,6 +1259,70 @@ body.drag-multiple .db-item.drag-source {
   color: var(--text);
   border-radius: 10px;
   padding: 8px 10px;
+}
+
+.theme-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.theme-swatch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  background: transparent;
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.theme-swatch:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.theme-swatch.active {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.swatch-preview {
+  position: relative;
+  width: 76px;
+  height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px;
+  overflow: hidden;
+}
+
+.swatch-panel {
+  position: absolute;
+  left: 5px;
+  bottom: 5px;
+  width: 46px;
+  height: 20px;
+  border-radius: 4px;
+}
+
+.swatch-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.swatch-label {
+  pointer-events: none;
 }
 
 .bottom-nav {
@@ -1408,7 +1472,7 @@ body.drag-multiple .db-item.drag-source {
 
 .modal-foot .btn {
   pointer-events: auto;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  box-shadow: var(--shadow-raised, 0 4px 14px rgba(0, 0, 0, 0.5));
 }
 
 .col-list {
@@ -1542,7 +1606,7 @@ body.drag-multiple .db-item.drag-source {
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 12px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+    box-shadow: var(--shadow-float, 0 12px 32px rgba(0, 0, 0, 0.6));
     z-index: 60;
   }
 
@@ -1905,7 +1969,7 @@ body.drag-multiple .db-item.drag-source {
   color: var(--text) !important;
   border: 1px solid var(--accent) !important;
   border-radius: 8px;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--shadow-drag, 0 10px 24px rgba(0, 0, 0, 0.6));
   opacity: 0.95;
 }
 
@@ -2627,7 +2691,7 @@ body.drag-multiple .db-item.drag-source {
 
 .settings-savebar .btn {
   pointer-events: auto;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--shadow-raised, 0 12px 30px rgba(0, 0, 0, 0.55));
 }
 
 .settings-savebar #settingsDirty {
@@ -2822,7 +2886,7 @@ body.drag-multiple .db-item.drag-source {
   color: var(--text);
   font-size: 12px;
   line-height: 1.5;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+  box-shadow: var(--shadow-menu, 0 14px 36px rgba(0, 0, 0, 0.65));
   backdrop-filter: blur(12px);
   pointer-events: none;
   word-break: break-word;

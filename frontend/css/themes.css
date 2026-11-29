@@ -111,6 +111,10 @@
   --surface-nav: rgba(255, 255, 255, 0.90);
   --surface-row-action: rgba(255, 255, 255, 0.96);
   --shadow-float: 0 12px 32px rgba(15, 23, 42, 0.16);
+  --shadow-menu: 0 16px 40px rgba(15, 23, 42, 0.20);
+  --shadow-drag: 0 10px 24px rgba(15, 23, 42, 0.18);
+  --shadow-raised: 0 4px 14px rgba(15, 23, 42, 0.16);
+  --shadow-chip: 0 2px 8px rgba(15, 23, 42, 0.16);
   --danger-soft-text: #b91c1c;
 }
 
@@ -181,6 +185,10 @@
   --surface-nav: rgba(250, 245, 233, 0.92);
   --surface-row-action: rgba(250, 245, 233, 0.96);
   --shadow-float: 0 12px 32px rgba(59, 50, 39, 0.18);
+  --shadow-menu: 0 16px 40px rgba(59, 50, 39, 0.22);
+  --shadow-drag: 0 10px 24px rgba(59, 50, 39, 0.20);
+  --shadow-raised: 0 4px 14px rgba(59, 50, 39, 0.18);
+  --shadow-chip: 0 2px 8px rgba(59, 50, 39, 0.18);
   --danger-soft-text: #b91c1c;
 }
 
