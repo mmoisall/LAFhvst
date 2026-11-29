@@ -396,7 +396,32 @@ def run_checks(server_module, relay_base: str, host: str) -> dict:
     finally:
         receiver.close()
 
-    print("[7] 기기 회수 / 원격 접속 끄기")
+    print("[7] 릴레이 일일 전송량 상한")
+    # 실제 릴레이를 통과시키며 상한을 재현한다. 상한은 모듈 전역이라 다른 항목에 영향이
+    # 없도록 이 블록 안에서만 낮췄다가 되돌린다(운영 기본값은 1024 MiB/일).
+    from relay import relayd
+
+    previous_cap = relayd.DAILY_CAP_BYTES
+    relayd.transfer_cap.reset()
+    relayd.DAILY_CAP_BYTES = 8  # /api/version 본문보다 작게 → 첫 응답에서 예산 소진
+    try:
+        status_code, raw = call(relay, "GET", prefix + "/api/version", token=device_token)
+        check("cap: 헤더는 그대로 200", status_code, 200)
+        check_true("cap: 본문이 예산에서 절단됨(%d bytes)" % len(raw), 0 < len(raw) <= 8)
+        check(
+            "cap: 예산 소진 후 429",
+            call(relay, "GET", prefix + "/api/version", token=device_token)[0],
+            429,
+        )
+        health = json.loads(call(relay, "GET", "/healthz")[1])
+        transfer = health.get("transfer") or {}
+        check("cap: healthz blocked", transfer.get("blocked"), 1)
+        check("cap: healthz used_bytes", transfer.get("used_bytes"), 8)
+    finally:
+        relayd.DAILY_CAP_BYTES = previous_cap
+        relayd.transfer_cap.reset()
+
+    print("[8] 기기 회수 / 원격 접속 끄기")
     check("revoke v1 device", call(app, "DELETE", "/api/remote/devices/%d" % json.loads(
         call(app, "GET", "/api/remote/status")[1]
     )["devices"][0]["id"])[0], 200)
