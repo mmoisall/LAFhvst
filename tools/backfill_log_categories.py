@@ -10,6 +10,10 @@ scope='system' && source_id NOT NULL)을 현행 분류 규칙(core.error_logger.
 import sys
 from pathlib import Path
 
+# cp1252 등 비 UTF-8 콘솔에서 한국어 print 가 깨지지 않도록 강제
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
