@@ -419,11 +419,24 @@ def _apply(row, post):
 
 
 # ------------------------------------------------------------------- indexing
-def refresh_source(session, source, prune=True):
-    """소스 하나를 (재)색인한다. source 는 ``models.source_to_dict`` 결과."""
+def scan_source(source) -> list[dict]:
+    """소스 디렉터리를 훑어 게시물 dict 목록을 만든다(파일 I/O, DB 불필요).
+
+    색인 호출자는 이 스캔을 **세션 밖**에서 수행해야 한다. 스캔이 세션 안에서 돌면
+    큰 라이브러리에서 커넥션을 수 분간 쥐어 풀을 고갈시킨다.
+    """
+    return iter_source_posts(source.get("download_directory"), source)
+
+
+def refresh_source(session, source, prune=True, posts=None):
+    """소스 하나를 (재)색인한다. source 는 ``models.source_to_dict`` 결과.
+
+    ``posts`` 를 주면 디렉터리 스캔을 생략한다(``scan_source`` 결과 재사용).
+    """
     source_id = source.get("id")
     directory = source.get("download_directory")
-    posts = iter_source_posts(directory, source)
+    if posts is None:
+        posts = scan_source(source)
 
     def _key(post):
         site = post["site"]
@@ -500,13 +513,24 @@ def refresh_source(session, source, prune=True):
     }
 
 
-def refresh_all(session, sources=None, prune=True):
-    """모든 소스를 (재)색인한다."""
-    from . import models
+def refresh_sources(sources, prune=True, session_factory=None) -> dict:
+    """여러 소스를 (재)색인한다. 스캔은 세션 밖, 쓰기만 소스별 짧은 세션에서 한다.
 
-    if sources is None:
-        sources = models.list_all_sources(session)
-    results = [refresh_source(session, source, prune=prune) for source in sources]
+    전체 재색인(수백 소스)이 세션 하나를 오래 쥐면 커넥션 풀이 마르므로,
+    소스마다 세션을 열고 닫는다.
+    """
+    if session_factory is None:
+        from .database import get_session
+
+        session_factory = get_session
+    results = []
+    for source in sources:
+        posts = scan_source(source)
+        session = session_factory()
+        try:
+            results.append(refresh_source(session, source, prune=prune, posts=posts))
+        finally:
+            session.close()
     return {
         "sources": len(results),
         "created": sum(item["created"] for item in results),

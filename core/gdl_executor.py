@@ -971,7 +971,7 @@ async def collect_with_failover(
     - 성공: 처리량/회복 시간/한도를 유기적으로 갱신.
     """
     await asyncio.to_thread(utils.ensure_dir, directory)
-    before_count = await asyncio.to_thread(utils.count_directory_files, directory)
+    before_count = await asyncio.to_thread(utils.count_directory_files, directory, False)
     failovers: list[dict] = []
     attempts = 0
     last_errors: list[dict] = []
@@ -1037,7 +1037,7 @@ async def collect_with_failover(
             kind = classify_error(errors)
             rate_limited = bool(result.get("rate_limited")) or kind in ("rate_limit", "short_rate")
 
-            after_count = await asyncio.to_thread(utils.count_directory_files, directory)
+            after_count = await asyncio.to_thread(utils.count_directory_files, directory, False)
             usage_delta = max(0, after_count - before_count)
             before_count = after_count
             last_result = result

@@ -1599,17 +1599,33 @@ def record_upload_events(session, source_id, moments, replace=False) -> dict | N
     return result
 
 
-def backfill_source_learning(session, source_id, cluster_minutes=5.0, replace=False) -> dict | None:
-    """디렉터리 스캔(정보 json date/mtime)으로 과거 이력을 재학습한다."""
-    source = session.get(Source, source_id)
-    if source is None:
-        return None
-    directory = utils.build_download_directory(
-        source_context(session, source)["save_path"],
-        {"site": source.site, "key": source.key, "name": source.name or source.url, "url": source.url},
-    )
+def backfill_source_learning(source_id, cluster_minutes=5.0, replace=False, session_factory=None) -> dict | None:
+    """디렉터리 스캔(정보 json date/mtime)으로 과거 이력을 재학습한다.
+
+    스캔은 파일 전체를 훑는 I/O 이므로 세션(커넥션) 밖에서 수행하고, 읽기/쓰기만
+    짧은 세션에서 한다. 예전에는 호출자의 세션을 스캔 내내 쥐고 있어 동시 수집 시
+    커넥션 풀을 고갈시켰다.
+    """
+    from .database import get_session
+
+    open_session = session_factory or get_session
+    session = open_session()
+    try:
+        source = session.get(Source, source_id)
+        if source is None:
+            return None
+        directory = utils.build_download_directory(
+            source_context(session, source)["save_path"],
+            {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "name": source.name or source.url, "url": source.url},
+        )
+    finally:
+        session.close()
     moments = utils.list_media_events(directory, cluster_minutes)
-    updated = record_upload_events(session, source_id, moments, replace=replace)
+    session = open_session()
+    try:
+        updated = record_upload_events(session, source_id, moments, replace=replace)
+    finally:
+        session.close()
     if updated is None:
         return None
     return {

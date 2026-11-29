@@ -157,18 +157,13 @@ def list_image_files(directory: str, limit: int | None = None) -> list[dict]:
 
 
 _DIR_COUNT_CACHE: dict[str, tuple[float, int]] = {}
+_DIR_COUNT_LOCK = threading.Lock()
+_DIR_COUNT_REFRESHING: set[str] = set()
+_DIR_COUNT_REFRESH_SLOTS = threading.BoundedSemaphore(2)
 _DIR_COUNT_TTL = 10.0
 
 
-def count_directory_files(directory: str, use_cache: bool = True) -> int:
-    """다운로드 폴더의 미디어 파일 수(메타데이터 격리 폴더·JSON 제외)."""
-    if not directory or not os.path.isdir(directory):
-        return 0
-    now = time.time()
-    if use_cache:
-        cached = _DIR_COUNT_CACHE.get(directory)
-        if cached and (now - cached[0]) < _DIR_COUNT_TTL:
-            return cached[1]
+def _walk_directory_files(directory: str) -> int:
     count = 0
     for _root, dirs, files in os.walk(directory):
         dirs[:] = [d for d in dirs if d != METADATA_DIRNAME]
@@ -179,8 +174,62 @@ def count_directory_files(directory: str, use_cache: bool = True) -> int:
             if lowered.endswith(".json") or lowered.endswith(".yaml") or lowered.endswith(".yml"):
                 continue
             count += 1
-    _DIR_COUNT_CACHE[directory] = (now, count)
     return count
+
+
+def _refresh_directory_count(directory: str) -> None:
+    try:
+        count = _walk_directory_files(directory)
+        with _DIR_COUNT_LOCK:
+            _DIR_COUNT_CACHE[directory] = (time.time(), count)
+    finally:
+        with _DIR_COUNT_LOCK:
+            _DIR_COUNT_REFRESHING.discard(directory)
+        _DIR_COUNT_REFRESH_SLOTS.release()
+
+
+def _schedule_directory_count(directory: str) -> None:
+    with _DIR_COUNT_LOCK:
+        if directory in _DIR_COUNT_REFRESHING:
+            return
+        _DIR_COUNT_REFRESHING.add(directory)
+    if not _DIR_COUNT_REFRESH_SLOTS.acquire(blocking=False):
+        with _DIR_COUNT_LOCK:
+            _DIR_COUNT_REFRESHING.discard(directory)
+        return
+    try:
+        threading.Thread(
+            target=_refresh_directory_count,
+            args=(directory,),
+            name="lafhvst-dircount",
+            daemon=True,
+        ).start()
+    except RuntimeError:  # 스레드를 만들 수 없으면 슬롯/플래그를 돌려준다
+        with _DIR_COUNT_LOCK:
+            _DIR_COUNT_REFRESHING.discard(directory)
+        _DIR_COUNT_REFRESH_SLOTS.release()
+
+
+def count_directory_files(directory: str, use_cache: bool = True) -> int:
+    """다운로드 폴더의 미디어 파일 수(메타데이터 격리 폴더·JSON 제외).
+
+    캐시가 없거나 만료돼도 **기다리지 않고** 백그라운드 스레드에서 채운다(첫 호출은 0).
+    이 함수는 DB 세션 안(`source_to_dict` → 대시보드/소스 목록)에서 호출되므로,
+    수백 개 폴더를 동기로 훑으면 커넥션을 수십 초 쥐어 풀을 고갈시킨다.
+    즉시 정확한 값이 필요하면 ``use_cache=False`` 로 호출한다(gallery-dl 사용량 계산).
+    """
+    if not directory or not os.path.isdir(directory):
+        return 0
+    if not use_cache:
+        return _walk_directory_files(directory)
+    with _DIR_COUNT_LOCK:
+        cached = _DIR_COUNT_CACHE.get(directory)
+    if cached is None:
+        _schedule_directory_count(directory)
+        return 0
+    if time.time() - cached[0] >= _DIR_COUNT_TTL:
+        _schedule_directory_count(directory)
+    return cached[1]
 
 
 def utcnow() -> datetime:
