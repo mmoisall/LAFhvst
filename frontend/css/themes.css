@@ -40,6 +40,13 @@
   --widget-padding: 18px;
   --widget-gap: 16px;
   --h1-size: 28px;
+  /* 글래스 서피스 토큰 — style.css 의 fallback 과 동일한 기본값 */
+  --surface-menu: rgba(17, 24, 39, 0.98);
+  --surface-float: rgba(17, 24, 39, 0.96);
+  --surface-nav: rgba(17, 24, 39, 0.92);
+  --surface-row-action: rgba(31, 41, 55, 0.96);
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.6);
+  --danger-soft-text: #fecaca;
 }
 
 /* ── light: 밝은 주간 테마 — 종이 위의 슬레이트, 채도 낮은 오렌지 액센트 ── */
@@ -98,6 +105,13 @@
   --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.12);
   --shadow-lg: 0 18px 44px rgba(15, 23, 42, 0.16);
   --shadow-xl: 0 26px 68px rgba(15, 23, 42, 0.20);
+  /* 글래스 서피스 — 밝은 테마는 흰색 글래스 + 연한 그림자 */
+  --surface-menu: rgba(255, 255, 255, 0.98);
+  --surface-float: rgba(255, 255, 255, 0.96);
+  --surface-nav: rgba(255, 255, 255, 0.90);
+  --surface-row-action: rgba(255, 255, 255, 0.96);
+  --shadow-float: 0 12px 32px rgba(15, 23, 42, 0.16);
+  --danger-soft-text: #b91c1c;
 }
 
 /* ── paper: 세피아 편집 디자인 — 크림 페이퍼, 세리프 타이포, 각진 프레임 ── */
@@ -161,6 +175,13 @@
   --shadow-md: 0 10px 28px rgba(59, 50, 39, 0.14);
   --shadow-lg: 0 18px 44px rgba(59, 50, 39, 0.18);
   --shadow-xl: 0 26px 68px rgba(59, 50, 39, 0.22);
+  /* 글래스 서피스 — 크림 페이퍼 글래스 */
+  --surface-menu: rgba(250, 245, 233, 0.98);
+  --surface-float: rgba(250, 245, 233, 0.96);
+  --surface-nav: rgba(250, 245, 233, 0.92);
+  --surface-row-action: rgba(250, 245, 233, 0.96);
+  --shadow-float: 0 12px 32px rgba(59, 50, 39, 0.18);
+  --danger-soft-text: #b91c1c;
 }
 
 /* ── oled: 순흑 AMOLED — 패널도 검정, 헤어라인 테두리, 그림자 최소 ── */
@@ -219,6 +240,13 @@
   --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.70);
   --shadow-lg: 0 12px 30px rgba(0, 0, 0, 0.78);
   --shadow-xl: 0 18px 46px rgba(0, 0, 0, 0.85);
+  /* 글래스 서피스 — 순흑 유지, 헤어라인에만 의존 */
+  --surface-menu: rgba(8, 8, 8, 0.98);
+  --surface-float: rgba(8, 8, 8, 0.96);
+  --surface-nav: rgba(0, 0, 0, 0.92);
+  --surface-row-action: rgba(13, 13, 13, 0.96);
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.70);
+  --danger-soft-text: #fecaca;
 }
 
 /* ── neon: 인디고 글로우 — 퍼플 액센트, 보라빛 표면, 넉넉한 라운딩 ── */
@@ -277,6 +305,13 @@
   --shadow-md: 0 10px 28px rgba(5, 2, 15, 0.65);
   --shadow-lg: 0 18px 44px rgba(5, 2, 15, 0.75);
   --shadow-xl: 0 26px 68px rgba(5, 2, 15, 0.85);
+  /* 글래스 서피스 — 인디고 글래스 */
+  --surface-menu: rgba(18, 14, 34, 0.98);
+  --surface-float: rgba(18, 14, 34, 0.96);
+  --surface-nav: rgba(18, 14, 34, 0.92);
+  --surface-row-action: rgba(27, 20, 48, 0.96);
+  --shadow-float: 0 12px 32px rgba(5, 2, 15, 0.65);
+  --danger-soft-text: #fca5a5;
 }
 
 /* ── terminal: 모노 그린 — 헤어카피 각진 프레임, 등폭 폰트, 2px 라운딩 ── */
@@ -340,6 +375,13 @@
   --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.65);
   --shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.75);
   --shadow-xl: 0 26px 68px rgba(0, 0, 0, 0.85);
+  /* 글래스 서피스 — 터미널 그린 글래스 */
+  --surface-menu: rgba(8, 13, 8, 0.98);
+  --surface-float: rgba(8, 13, 8, 0.96);
+  --surface-nav: rgba(8, 13, 8, 0.92);
+  --surface-row-action: rgba(15, 21, 15, 0.96);
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.65);
+  --danger-soft-text: #fca5a5;
 }
 
 /* ── 테마 전환 애니메이션 ─────────────────────────────────────
