@@ -1586,3 +1586,59 @@ def test_friend_auto_sync_turns_adoption_off(local_client, friend_row, monkeypat
     assert result["ok"] is True
     assert captured["adopt"] is False
     assert captured["auto"] is True
+
+
+# ---------------------------------------------------------------- 친구 최근 결과
+def test_store_friend_report_summarizes_and_exposes_it(local_client, friend_row):
+    server._store_friend_report(
+        friend_row,
+        {
+            "ok": False,
+            "totals": {
+                "pull": 3,
+                "push": 1,
+                "conflicts": 2,
+                "resumed": 1,
+                "cleaned": 0,
+                "bytes": 4096,
+                "errors": 1,
+            },
+            "errors": ["HTTP 500 - boom"],
+            "adopted": [],
+            "adopt_disabled": "자동 동기화에서는 소스를 만들지 않습니다.",
+        },
+    )
+
+    body = local_client.get("/api/friends").json()
+    item = [row for row in body["friends"] if row["id"] == friend_row][0]
+    report = item["last_report"]
+
+    assert report["ok"] is False
+    assert report["pull"] == 3 and report["push"] == 1
+    assert report["errors"] == 1
+    assert report["error"].startswith("HTTP 500")
+    assert report["adopt_disabled"].startswith("자동 동기화")
+    assert report["at"]
+
+
+def test_peer_run_sync_stores_friend_report(monkeypatch, friend_row):
+    def fake_sync(peer, options=None, progress=None, on_source_done=None):
+        return {
+            "ok": True,
+            "peer": {"id": peer.get("id")},
+            "sources": [],
+            "adopted": [],
+            "errors": [],
+            "totals": {"pull": 2, "push": 0, "conflicts": 0, "resumed": 2, "cleaned": 0},
+        }
+
+    monkeypatch.setattr(peer_sync, "sync_peer", fake_sync)
+    monkeypatch.setattr(server, "_touch_friend_synced", lambda _fid: None)
+    node = server._friend_node(server._friend_row(friend_row))
+
+    server._peer_run_sync([node], {}, None)
+
+    report = server._friend_report(friend_row)
+    assert report["pull"] == 2
+    assert report["resumed"] == 2
+    assert report["ok"] is True

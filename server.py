@@ -4271,7 +4271,9 @@ def _peer_run_sync(nodes: list[dict], options: dict, progress) -> dict:
         peer_id = str((report.get("peer") or {}).get("id") or "")
         if peer_id.startswith("friend:"):
             try:
-                _touch_friend_synced(peer_id.split(":", 1)[1])
+                friend_id = peer_id.split(":", 1)[1]
+                _touch_friend_synced(friend_id)
+                _store_friend_report(friend_id, report)
             except Exception:
                 pass
     summary = {"at": moment, "reports": reports}
@@ -4628,7 +4630,9 @@ def _friend_row(friend_id) -> "models.Friend | None":
 
 def _friend_local_dict(friend) -> dict:
     """로컬 UI 전용(토큰 포함)."""
-    return friends.friend_to_dict(friend, _FRIEND_STATE["presence"].get(friend.id))
+    data = friends.friend_to_dict(friend, _FRIEND_STATE["presence"].get(friend.id))
+    data["last_report"] = _friend_report(friend.id)
+    return data
 
 
 def _friend_node(friend) -> dict:
@@ -4665,6 +4669,43 @@ def _touch_friend_synced(friend_id) -> None:
         pass
     finally:
         session.close()
+
+
+_FRIEND_REPORT_KEY = "friendReport:%d"
+
+
+def _store_friend_report(friend_id, report: dict) -> None:
+    """친구 동기화 결과 요약을 남긴다(친구 카드에서 최근 결과를 보여주기 위함).
+
+    전체 보고서는 크기가 커서 설정에 넣지 않고, 사람이 판단할 숫자만 요약한다.
+    """
+    totals = (report or {}).get("totals") or {}
+    errors = (report or {}).get("errors") or []
+    key = _FRIEND_REPORT_KEY % int(friend_id)
+    summary = {
+        "at": datetime.now().isoformat(timespec="seconds"),
+        "ok": bool((report or {}).get("ok")),
+        "pull": int(totals.get("pull") or 0),
+        "push": int(totals.get("push") or 0),
+        "conflicts": int(totals.get("conflicts") or 0),
+        "resumed": int(totals.get("resumed") or 0),
+        "cleaned": int(totals.get("cleaned") or 0),
+        "bytes": int(totals.get("bytes") or 0),
+        "errors": len(errors),
+        "error": str(errors[0])[:200] if errors else "",
+        "adopted": len((report or {}).get("adopted") or []),
+        "adopt_disabled": str((report or {}).get("adopt_disabled") or ""),
+    }
+    SETTINGS[key] = summary
+    try:
+        models.update_app_settings({key: summary})
+    except Exception:
+        pass
+
+
+def _friend_report(friend_id) -> dict | None:
+    value = SETTINGS.get(_FRIEND_REPORT_KEY % int(friend_id))
+    return value if isinstance(value, dict) and value else None
 
 
 def _caller_label(caller: dict) -> str:

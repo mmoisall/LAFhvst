@@ -68,8 +68,9 @@
   - **② 전송 해시 캐시**: `/api/peer/file` 이 요청마다 전체 파일 sha1 을 다시 계산하던 비용 제거 — `(실경로, 크기, 수정시각)` 키의 캐시(최대 2,048개)를 매니페스트 메타 해시와 공유. 파일이 바뀌면 자동 무효화.
   - **③ 자동 동기화에서 소스 편입 차단**: 주기(자동) 동기화는 상대에게만 있는 소스를 만들지 않는다(수동 실행 전용). 보고서에 `adopt_disabled` 사유 문구와 `auto` 플래그를 남기고 UI 에 함께 표시 — 남의 아카이브가 내 소스 목록에 조용히 늘어나지 않는다.
   - **④ `.part` 잔여물 정리**: 7일 이상 손대지 않은 `*.part*` 를 소스 동기화 때 정리하고 건수를 보고서(`잔여물 정리`)에 표시. 전송 중 파일은 수정 시각이 방금이라 대상이 아니다.
-  - 검증: `pytest tests` **276 passed**(main 218 + peer 신규), `py_compile`·`node --check frontend/js/*.js` 통과. 자산 `peer.js?v=69`, 셸 캐시 `lafhvst-shell-v6`. **17363 반영은 다음 통제 재시작 시**(현재 워킹트리는 별도 브랜치라 배포와 분리).
-  - 다음 후보: 업로드(밀어주기) 방향 이어받기, `/gaps` 소스 필터 UI 노출, 친구 자동 동기화 결과를 친구 카드에 요약 표시.
+  - **⑤ 친구 카드에 최근 동기화 결과**: 친구 동기화가 끝나면 당김/밀어줌/충돌/이어받기/오류/용량과 첫 오류 문구를 요약해 `friendReport:<id>` 로 저장(설정 테이블, 재기동 후에도 유지). `/api/friends` 의 각 친구에 `last_report` 로 실려 카드 메타 줄에 "최근 동기화 당김 3 · 밀어줌 1" 처럼 표시 — 이전에는 시각만 보였다.
+  - 검증: `pytest tests` **278 passed**(main 218 + peer 신규 60), `py_compile`·`node --check frontend/js/*.js`·`node --check frontend/sw.js` 통과. 자산 `peer.js?v=70`, 셸 캐시 `lafhvst-shell-v7`. **17363 반영은 다음 통제 재시작 시**(현재 워킹트리는 별도 브랜치라 배포와 분리).
+  - 다음 후보: 업로드(밀어주기) 방향 이어받기, `/gaps` 소스 필터 UI 노출, 친구 자동 동기화 주기 알림.
 
 ## 점검이력 (7h)
 - 2026-11-30 08:25 — **오류 로그 카테고리 분류 보강 + 레거시 백필** (사용자 지시: 완성도 향상, 2~3건). 진단: open 로그 9,055건이 category='' 로 기록됨 — `models.mark_source_failure` 가 원시 행을 category/scope/fingerprint 없이 insert하는 것이 원인. 조치: ① `mark_source_failure` 가 level/scope('source')/category/fingerprint/last_at 을 채우도록 수정(server `_db_mark_failure` 가 `classify_category` 결과 전달), ② `classify_category` 에 실측 미분류 패턴 반영(403 Forbidden→auth, age-restricted→auth, Cloudflare challenge·451→network, 'could not be found'→not_found, 파일명 내 큰 숫자의 상태코드 오판 방지), ③ `tools/backfill_log_categories.py`(멱등) 실행으로 레거시 12,436행 일괄 재분류 — 빈 카테고리 0건, open 분포 run 14,149/network 5,566/auth 2,947/short_rate 404/not_found 276. 신규 `tests/test_error_logger.py` 26건 추가 → `pytest` **218 passed**. 서버 무중단(settings/live 200). 코드 반영은 다음 14:00 통제 재시작 시(그 전 새 실패 행은 백필 스크립트 재실행으로 커버, 멱등).

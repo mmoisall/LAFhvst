@@ -792,6 +792,34 @@
     });
   }
 
+  function friendReportText(report) {
+    if (!report || !report.at) {
+      return "";
+    }
+    var bits = [];
+    if (report.pull) {
+      bits.push("당김 " + fmtNumber(report.pull));
+    }
+    if (report.push) {
+      bits.push("밀어줌 " + fmtNumber(report.push));
+    }
+    if (report.conflicts) {
+      bits.push("충돌 " + fmtNumber(report.conflicts));
+    }
+    if (report.resumed) {
+      bits.push("이어받기 " + fmtNumber(report.resumed));
+    }
+    if (report.errors) {
+      bits.push("오류 " + fmtNumber(report.errors));
+    }
+    var text = (report.ok === false ? "최근 동기화 실패" : "최근 동기화") +
+      (bits.length ? " " + bits.join(" · ") : " (변경 없음)");
+    if (report.error) {
+      text += " — " + report.error;
+    }
+    return text;
+  }
+
   function applyPresence(id) {
     var row = state.rows[String(id)];
     if (!row) {
@@ -820,6 +848,9 @@
       }
       if (friend.last_sync_at) {
         parts.push("마지막 동기화 " + fmtTime(friend.last_sync_at));
+      }
+      if (friend.last_report) {
+        parts.push(friendReportText(friend.last_report));
       }
       row.meta.textContent = parts.length ? parts.join(" · ") : "확인 기록이 없습니다.";
     }
