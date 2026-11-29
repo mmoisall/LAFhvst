@@ -5,8 +5,8 @@
  *   data-theme 속성이 없거나 "dark" 이면 화면은 기존과 100% 동일하다.
  * - 각 테마는 아래 [data-theme="<id>"] 블록에서 변수만 재정의한다.
  *   두 변수 세트를 함께 덮어쓴다:
- *     1) css/style.css 세트 (--bg/--panel/--text/... + 확장 변수)
- *     2) css/recommend.css 세트 (--bg-canvas/--bg-surface-*/--shadow-*/...)
+ *     1) css/style.css 세트 (--bg, --panel, --text, ... + 확장 변수)
+ *     2) css/recommend.css 세트 (--bg-canvas, --bg-surface-1..., --shadow-md, ...)
  *   → 메인 대시보드와 추천(큐레이션) 화면이 같은 무드로 함께 바뀐다.
  * - 테마가 변수만으로 해결 안 되는 표현(테두리 제거, 그림자, 글로우 등)은
  *   블록 안에 컴포넌트 오버라이드 규칙을 추가할 수 있다.
