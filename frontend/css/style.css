@@ -452,7 +452,7 @@ body.home-view .app {
 }
 
 .btn:hover {
-  border-color: #334155;
+  border-color: var(--border-strong, #334155);
 }
 
 .btn.primary {
@@ -815,7 +815,7 @@ body.db-view .app {
 }
 
 #itemTable tbody tr:hover {
-  background: rgba(148, 163, 184, 0.06);
+  background: var(--row-hover, rgba(148, 163, 184, 0.06));
 }
 
 #itemTable tbody tr.selected-row {
@@ -1365,7 +1365,7 @@ body.drag-multiple .db-item.drag-source {
 }
 
 .nav-btn.active {
-  color: #0b0b0b;
+  color: var(--accent-text, #0b0b0b);
 }
 
 .nav-ball {
@@ -1388,7 +1388,7 @@ body.drag-multiple .db-item.drag-source {
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(0, 0, 0, 0.72);
+  background: var(--bg-backdrop, rgba(0, 0, 0, 0.72));
   backdrop-filter: blur(4px);
 }
 
@@ -2028,7 +2028,7 @@ body.drag-multiple .db-item.drag-source {
   max-width: 220px;
   height: 8px;
   border-radius: 999px;
-  background: linear-gradient(90deg, #111827, #f97316);
+  background: linear-gradient(90deg, var(--panel), var(--accent));
   border: 1px solid var(--border);
 }
 
@@ -2359,7 +2359,7 @@ body.drag-multiple .db-item.drag-source {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(0, 0, 0, 0.88);
+  background: var(--bg-backdrop, rgba(0, 0, 0, 0.88));
   cursor: zoom-out;
 }
 
