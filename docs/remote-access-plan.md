@@ -73,10 +73,13 @@
 19. **페어링 링크 만료의 막다른 길 제거**: §4.1 의 "켜져 있는 동안 항상 활성"을 실제로 지키도록, 데스크톱이 `GET /api/remote/status` 를 조회할 때 활성 토큰이 없으면(만료) 자동 재발급한다(`_remote_ensure_pair_link`). 활성 토큰은 건드리지 않으므로 진행 중인 스캔은 깨지지 않고, 패널은 만료 카운트다운이 0이 되는 순간 스스로 재조회한다(10초 스로틀). QR URL 에 만료 시각을 키로 붙여(`?e=`) 링크가 갱신되면 이미지도 새로 받는다. 회귀 테스트: `test_status_reissues_expired_pair_link`, `test_status_keeps_active_pair_link`, `test_qr_is_available_again_after_expiry`, JS 하네스 ⑤.
 20. **기기 일괄 회수**: 분실·기기 교체 시 한 번에 정리할 수 있도록 `DELETE /api/remote/devices`(loopback 전용, 감사 로그)와 설정 카드의 **기기 모두 회수** 버튼을 추가했다. 코어의 `revoke_all` 이 그동안 미사용이었던 것도 함께 해소. 회귀 테스트: `test_revoke_all_devices_drops_every_token`, `test_revoke_all_requires_desktop`, JS 하네스 ⑥.
 21. **SSE 재개**: 감시 이벤트에 `id: <seq>` 를 붙이고, 재연결 시 `Last-Event-ID` 로 그 뒤만 보낸다(중복·유실 제거). 클라이언트는 받은 `id` 를 기억해 재연결 헤더로 보내고, 스트림이 **401(기기 회수·만료)** 이면 재시도를 멈추고 토큰을 지운 뒤 `/pair.html` 로 보낸다(무한 재시도 방지). 회귀 테스트: `test_watcher_events_carry_sequence_id`, `test_stream_resumes_after_last_event_id`, `test_last_event_id_garbage_falls_back_to_history`, `tests/sse_client.test.js` 13 checks.
-22. **릴레이 호스트당 레이트리밋**: §5.6 (c) 의 미구현 항목을 토큰 버킷으로 채웠다(기본 600/분, 버스트 60, `LAF_RELAY_RATE_*`). 초과 시 `429` + `Retry-After` 이고 다른 호스트는 영향이 없다. 버킷은 온라인 세션이 있는 호스트에만 만들고(오프라인/형식 오류 요청은 버킷 미생성) 상한(4096)을 넘으면 오래된 키를 버린다. `/healthz` 에 `rate_limited` 카운터를 노출. **일일 전송량 상한은 여전히 미구현**(트래픽 요금 대응은 썸네일 축소·PWA 캐시로만 완화). 회귀 테스트: `test_per_host_rate_limit_429`, `test_rate_limit_ignores_offline_host`.
+22. **릴레이 호스트당 레이트리밋**: §5.6 (c) 의 미구현 항목을 토큰 버킷으로 채웠다(기본 600/분, 버스트 60, `LAF_RELAY_RATE_*`). 초과 시 `429` + `Retry-After` 이고 다른 호스트는 영향이 없다. 버킷은 온라인 세션이 있는 호스트에만 만들고(오프라인/형식 오류 요청은 버킷 미생성) 상한(4096)을 넘으면 오래된 키를 버린다. `/healthz` 에 `rate_limited` 카운터를 노출. 일일 전송량 상한은 편차 26 에서 채웠다. 회귀 테스트: `test_per_host_rate_limit_429`, `test_rate_limit_ignores_offline_host`.
 23. **페어링 페이지 등록 상한**: `/api/pair/claim` 요청이 응답하지 않으면(릴레이 정지·망 단절) 페이지가 "기기를 등록하는 중…" 에서 영구 대기했다. `AbortController` 로 15초 상한을 두고, 초과 시 이유를 표시한 뒤 새 링크를 붙여넣을 수 있는 상태로 복귀한다. 회귀 테스트: `tests/pair_paste.test.js` ⑤.
 24. **릴레이 서브패스 배포(상대 경로)**: 앱은 릴레이의 `/h/<host_id>/` 에 마운트되므로 셸 자산·매니페스트·API·이동 경로를 모두 **상대 경로**로 바꿨다(`api.js` 는 자기 스크립트 위치에서 base 를 역산, `pair.html` 은 `window.LAF_BASE`, `sw.js` 는 `self.registration.scope` 기준). 매니페스트는 `start_url`/`scope` 를 `./` 로 두어 설치 후에도 404 가 나지 않는다. 슬래시 없는 `/h/<host_id>` 는 릴레이가 `308` 로 기준 URL(`/h/<host_id>/`)로 보낸다 — 슬래시가 없으면 `js/api.js` 가 `/h/js/api.js` 로 풀려 흰 화면이 된다. 회귀 테스트: `tests/base_path.test.js` 9 checks, `test_service_worker_shell_is_scope_relative`, `test_manifest_icons_exist`(상대 URL), `relay/tests/test_http.py::test_bare_subpath_redirect_*`, 연동 러너 [2] 의 서브패스 5개 항목.
 25. **페어링 화면 회귀 2건**: ① 서비스 워커 등록 블록이 IIFE 밖에서 `BASE_PATH` 를 참조해 `ReferenceError` 로 등록이 조용히 실패했다(페어링 화면에서만 오프라인 셸이 안 잡힘) → `window.LAF_BASE` 로 넘기고, 없으면 경로에서 역산한다. ② 해시에 깨진 `%` 이스케이프가 섞이면 `decodeURIComponent` 예외로 페이지 전체가 "확인하는 중…" 에 멈췄다 → 디코딩을 방어적으로 처리하고 실패 시 붙여넣기 UI 로 복귀한다. 회귀 테스트: `tests/pair_paste.test.js` ⑦⑧.
+26. **릴레이 일일 전송량 상한**: §5.6 (c) 의 마지막 미구현 항목. 비율 제한은 순간 폭주만 막으므로, 커다란 응답이 계속 오면(VPS egress 요금) 하루 단위 퓨즈가 필요하다. 호스트별 **UTC 하루 누적 응답 바이트**를 세고(`LAF_RELAY_DAILY_CAP_MB`, 기본 1024 MiB, `0`=해제), 예산이 남아 있는 동안에는 진행 중인 응답을 그 지점까지만 보낸 뒤 `CANCEL{reason:"cap"}` 으로 끊으며, 소진 후의 새 요청은 `429 {"detail":"daily transfer cap reached"}` + `Retry-After`(다음 UTC 자정까지) 다. 헤더가 이미 나간 뒤에는 상태 코드를 바꿀 수 없으므로 잘라내기는 **본문에서만** 일어난다(폰은 부분 응답을 받고, 다음 요청에서 이유를 본다). 누적치는 자정(UTC)에 자동으로 비고, `/healthz` 의 `transfer{cap_bytes,used_bytes,hosts,blocked,truncated}` 로 관측해 `used_bytes` 근접 시 경보를 걸 수 있다. 회귀 테스트: `test_daily_cap_truncates_then_blocks`, `test_daily_cap_is_per_host`, `test_daily_cap_disabled_when_zero`.
+27. **페어링 화면 안내/자동화 3건**: ① 링크를 **붙여넣기만 하면** 버튼 없이 등록한다(모바일에서 한 단계 절약, paste 이벤트 → 타이머로 값 확정 후 파싱). ② 링크에 만료 시각(`e`)이 있으면 "약 N분 남음" 을 미리 보여줘, 만료 직전에 스캔해 실패하는 상황을 줄인다. ③ 링크가 v2(`pk` 포함)인데 HTTPS 가 아니어서 WebCrypto 가 없으면 평문(v1)으로 내려가는데, 그 사실(토큰이 릴레이에 노출됨)을 조용히 넘기지 않고 화면에 알린다. 회귀 테스트: `tests/pair_paste.test.js` ⑨⑩⑪.
+28. **테스트 포트 격리**: 앱을 띄운 채 `pytest tests` 를 돌리면 E2E 픽스처가 `SERVER_PORT+1`(17364)에 바인딩하다 `WinError 10048`(TIME_WAIT 포함)로 실패해 5개 테스트가 401/503 으로 무너졌다 — 개발 중 가장 흔한 조합이다. 세션 픽스처 `_isolated_ports` 가 `SERVER_PORT`(와 그 +1)를 빈 포트로 옮겨, 실행 중인 앱과 무관하게 스위트가 통과한다(E2E 내부 홉이 `SERVER_PORT+1` 고정이라 두 포트를 함께 잡는다).
 
 ---
 
@@ -347,7 +350,7 @@ WS 바이너리 프레임 = 1바이트 타입 + 4바이트 스트림 ID + 페이
 - [ ] 원격 사용 불가 확인: `remote/disable` 후 공개 URL 접속 실패, 기존 기기 토큰도 401.
 - [ ] 기존 무인증 LAN 노출(0.0.0.0)도 M1에서 함께 해소 — 릴리스 노트에 명시(LAN 브라우저도 페어링 필요).
 - [ ] 릴레이 호스트당 요청 비율 제한 — 기본 600/분·버스트 60, 초과 시 `429` + `Retry-After` (편차 22).
-- [ ] (미구현) 릴레이 일일 전송량 상한 — 트래픽 요금 폭증 대비. 현재는 400px 축소본·PWA 캐시·비율 제한으로만 완화.
+- [x] 릴레이 일일 전송량 상한 — 호스트별 UTC 하루 1024 MiB(설정 `LAF_RELAY_DAILY_CAP_MB`), 초과 시 본문 절단 + 이후 `429` (편차 26).
 
 ---
 
@@ -357,7 +360,7 @@ WS 바이너리 프레임 = 1바이트 타입 + 4바이트 스트림 ID + 페이
 | --- | --- | --- |
 | 터널/릴레이 → loopback 프록시로 원격이 "로컬"로 오인 | 썸네일 원본 노출, `reveal` 우회 | §3.1·§5.2의 전용 리스너 + `remote_listener` 플래그, 테스트로 고정 |
 | 릴레이 SPOF/장애 | 원격 접속 불가 | 에이전트 자동 재연결(백오프), `/healthz` + 외부 모니터, T2(Tailscale Funnel) 폴백 구현체 유지 |
-| VPS egress 비용 폭증 | 운영비 | 축소본만 전송(400px), PWA 썸네일 캐시, 호스트당 레이트리밋(구현: 600/분)·일일 전송량 상한(미구현), 메트릭 경보 |
+| VPS egress 비용 폭증 | 운영비 | 축소본만 전송(400px), PWA 썸네일 캐시, 호스트당 레이트리밋(600/분) + 일일 전송량 상한(1024 MiB/UTC일, 편차 26), `/healthz.transfer` 메트릭 경보 |
 | 릴레이가 트래픽을 평문 열람 | 프라이버시 | 자가 호스팅(사용자 통제), 본문 미저장·메타데이터만 30일, v2에서 E2E(릴레이 TCP-over-WS + 앱 TLS) 검토 |
 | `host_id` 선점/하이재킹 | 계정 탈취 유사 | 110bit 랜덤, 최초 바인딩 후 다른 토큰 거부, 선점 시도 로그 |
 | WS 멀티플렉싱 버그(교착·누수·유실) | 요청 멈춤/메모리 증가 | 스트림별 링버퍼 상한 + `CANCEL`, 프레임 크기 상한, 프로토콜 단위 테스트 + 부하 테스트(동시 16 스트림) |
