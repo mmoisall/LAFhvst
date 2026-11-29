@@ -208,6 +208,9 @@
 
   function presenceState(presence) {
     var data = presence || {};
+    if (data.token_invalid) {
+      return { key: "token", label: "재연결 필요" };
+    }
     if (data.hidden) {
       return { key: "hidden", label: "상태 비공개" };
     }
@@ -226,6 +229,9 @@
 
   function allowsHtml(presence) {
     var data = presence || {};
+    if (data.token_invalid) {
+      return badge("친구가 내 토큰을 모릅니다 · 다시 초대 필요", "off");
+    }
     if (data.hidden) {
       return badge("상태 비공개", "off");
     }

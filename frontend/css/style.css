@@ -3444,7 +3444,8 @@ body.remote-mode #serverModeBtn {
   border-color: var(--success);
 }
 
-.friend-presence-offline {
+.friend-presence-offline,
+.friend-presence-token {
   color: var(--danger);
   border-color: var(--danger);
 }

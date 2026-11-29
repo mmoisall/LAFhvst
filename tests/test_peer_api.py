@@ -739,6 +739,49 @@ def test_plan_sync_empty_indexes():
     assert plan == {"pull": [], "push": [], "conflicts": [], "same": 0}
 
 
+# ---------------------------------------------------------------- 접속 상태 진단
+def _raise_status(code):
+    def boom(friend, timeout=12.0):
+        raise friends.PeerError("HTTP %s" % code, status=code)
+
+    return boom
+
+
+def test_presence_marks_stale_token(local_client, friend_row, monkeypatch):
+    monkeypatch.setattr(friends, "fetch_status", _raise_status(401))
+    body = local_client.post("/api/friends/%d/refresh" % friend_row).json()
+    assert body["presence"]["token_invalid"] is True
+    assert body["presence"]["hidden"] is True
+    assert body["flags"]["token_invalid"] is True
+
+
+def test_presence_disabled_sharing_is_not_stale_token(local_client, friend_row, monkeypatch):
+    monkeypatch.setattr(friends, "fetch_status", _raise_status(403))
+    body = local_client.post("/api/friends/%d/refresh" % friend_row).json()
+    assert body["presence"]["hidden"] is True
+    assert body["presence"]["token_invalid"] is False
+
+
+def test_presence_timeout_is_offline_not_hidden(local_client, friend_row, monkeypatch):
+    def boom(friend, timeout=12.0):
+        raise friends.PeerError("연결 실패")
+
+    monkeypatch.setattr(friends, "fetch_status", boom)
+    body = local_client.post("/api/friends/%d/refresh" % friend_row).json()
+    assert body["presence"]["online"] is False
+    assert body["presence"]["hidden"] is False
+    assert body["presence"]["token_invalid"] is False
+
+
+def test_friend_gaps_explains_stale_token(local_client, friend_row, monkeypatch):
+    monkeypatch.setattr(friends, "fetch_status", _raise_status(401))
+    body = local_client.get("/api/friends/%d/gaps" % friend_row).json()
+    assert body["ok"] is False
+    assert body["token_invalid"] is True
+    assert "다시 초대" in body["error"]
+    assert body["report"] is None
+
+
 # ---------------------------------------------------------------- 핸드셰이크 재시도
 def test_friend_request_retry_returns_same_pending(local_client):
     invite = local_client.post("/api/friends/invite", json={}).json()

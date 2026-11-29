@@ -4442,7 +4442,15 @@ def _refresh_friend_presence(friend_id) -> dict:
     if friend is None:
         return {}
     payload = _friend_call_dict(friend)
-    entry: dict = {"online": False, "hidden": False, "error": None, "status": {}, "allows": {}, "node": {}}
+    entry: dict = {
+        "online": False,
+        "hidden": False,
+        "error": None,
+        "status": {},
+        "allows": {},
+        "node": {},
+        "token_invalid": False,
+    }
     try:
         data = friends.fetch_status(payload)
         entry["online"] = True
@@ -4455,6 +4463,9 @@ def _refresh_friend_presence(friend_id) -> dict:
         status = getattr(exc, "status", None)
         entry["online"] = status in (401, 403)
         entry["hidden"] = status in (401, 403)
+        # 401 은 상대가 내 토큰을 더 이상 모른다는 뜻(토큰 재발급·친구 삭제)이다.
+        # "공유를 껐다"와 구분해야 사용자가 재초대라는 조치를 할 수 있다.
+        entry["token_invalid"] = status == 401
         entry["error"] = str(exc)
     except Exception as exc:  # pragma: no cover - 방어적
         entry["error"] = str(exc)
@@ -4569,10 +4580,18 @@ def _friend_sync_flags(friend_id) -> dict:
         "online": online,
         "hidden": hidden,
         "allows": allows,
+        "token_invalid": bool(presence.get("token_invalid")),
         "pull": bool(allows.get("share_files")),
         "push": bool(allows.get("allow_upload")),
         "error": presence.get("error"),
     }
+
+
+def _friend_unreachable_text(flags: dict) -> str:
+    """친구에게 닿지 못한 이유를 사용자가 조치할 수 있는 문장으로 만든다."""
+    if flags.get("token_invalid"):
+        return "친구가 내 토큰을 인식하지 못합니다. 다시 초대/수락해 주세요."
+    return "상대 접속 상태를 확인할 수 없습니다. " + (flags.get("error") or "")
 
 
 async def _friend_start_sync(friend_id: int, payload: dict, auto: bool = False) -> dict:
@@ -4584,10 +4603,7 @@ async def _friend_start_sync(friend_id: int, payload: dict, auto: bool = False) 
     await _presence_now(friend_id)
     flags = _friend_sync_flags(friend_id)
     if not flags["online"] or flags["hidden"]:
-        return {
-            "ok": False,
-            "error": "상대 접속 상태를 확인할 수 없습니다. " + (flags.get("error") or ""),
-        }
+        return {"ok": False, "error": _friend_unreachable_text(flags)}
     pull = payload.get("pull")
     push = payload.get("push")
     if pull is None:
@@ -5279,10 +5295,11 @@ async def friends_sources(request: Request, friend_id: int) -> dict:
         return {
             "ok": False,
             "hidden": status in (401, 403),
+            "token_invalid": status == 401,
             "error": str(exc),
             "sources": [],
         }
-    return {"ok": True, "hidden": False, "error": None, "sources": sources}
+    return {"ok": True, "hidden": False, "token_invalid": False, "error": None, "sources": sources}
 
 
 @app.get("/api/friends/{friend_id}/gaps")
@@ -5296,7 +5313,13 @@ async def friends_gaps(request: Request, friend_id: int) -> dict:
     await _presence_now(friend_id)
     flags = _friend_sync_flags(friend_id)
     if not flags["online"] or flags["hidden"]:
-        return {"ok": False, "hidden": flags["hidden"], "error": flags.get("error") or "접속 상태를 확인할 수 없습니다.", "report": None}
+        return {
+            "ok": False,
+            "hidden": flags["hidden"],
+            "token_invalid": flags["token_invalid"],
+            "error": _friend_unreachable_text(flags),
+            "report": None,
+        }
     options = {
         "dry_run": True,
         "pull": flags["pull"],
@@ -5330,7 +5353,12 @@ async def friends_sync(request: Request, friend_id: int, payload: FriendSyncPayl
         await _presence_now(friend_id)
         flags = _friend_sync_flags(friend_id)
         if not flags["online"] or flags["hidden"]:
-            return {"ok": False, "error": flags.get("error") or "접속 상태를 확인할 수 없습니다.", "reports": []}
+            return {
+                "ok": False,
+                "token_invalid": flags["token_invalid"],
+                "error": _friend_unreachable_text(flags),
+                "reports": [],
+            }
         if options["pull"] is None:
             options["pull"] = flags["pull"]
         if options["push"] is None:
