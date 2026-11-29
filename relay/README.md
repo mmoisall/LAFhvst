@@ -46,7 +46,7 @@ uvicorn relay.relayd:app --host 127.0.0.1 --port 8788
 
 # 확인
 curl -s http://127.0.0.1:8788/healthz
-# {"ok":true,"hosts":0,"sessions":0,"streams":0}
+# {"ok":true,"hosts":0,"sessions":0,"streams":0,"rate_limited":0,"transfer":{...}}
 ```
 
 운영에서는 `deploy/lafhvst-relay.service` 를 쓴다(§6).
@@ -61,6 +61,7 @@ curl -s http://127.0.0.1:8788/healthz
 | `LAF_RELAY_MAX_STREAMS` | `16` | 호스트당 동시 스트림. 초과 시 `429` |
 | `LAF_RELAY_RATE_PER_MINUTE` | `600` | 호스트당 요청 비율(분당 보충량). 초과 시 `429` + `Retry-After` |
 | `LAF_RELAY_RATE_BURST` | `60` | 호스트당 순간 허용량(토큰 버킷 크기) |
+| `LAF_RELAY_DAILY_CAP_MB` | `1024` | 호스트당 UTC 하루 응답 전송량 상한(MiB). `0` 이면 해제. 초과 시 남은 본문까지만 보내고 이후 `429` |
 | `LAF_RELAY_HEADER_TIMEOUT` | `30` | 응답 헤더 대기. 초과 시 CANCEL + `504` |
 | `LAF_RELAY_STREAM_IDLE_TIMEOUT` | `60` | 스트림 무진행. 초과 시 CANCEL + `504` |
 | `LAF_RELAY_PING_INTERVAL` / `LAF_RELAY_PING_TIMEOUT` | `20` / `60` | PING 주기 / 무응답 종료 |
@@ -132,6 +133,7 @@ journalctl -u lafhvst-relay -f
   IP)이며, 클라이언트가 보낸 값은 항상 덮어쓴다.
 - 상태 코드: 서브패스 기준 URL 로 `308`(`/h/<host_id>` → `/h/<host_id>/`), 미접속 `503`,
   `host_id` 형식 오류 `404`, 동시 스트림 초과 `429`, 요청 비율 초과 `429` + `Retry-After`,
+  일일 전송량 초과 `429` + `Retry-After`(다음 UTC 자정까지),
   본문 초과 `413`, 무진행/헤더 대기 초과 `504`, 내부 오류 `502`.
   (슬래시 없는 주소는 앱 셸의 상대 경로가 `/h/js/api.js` 로 풀려 흰 화면이 되므로 리다이렉트한다)
 - 재연결: 같은 `host_id` 로 새 세션이 인증되면 기존 세션은 WS close `4000`(`replaced`)
@@ -156,6 +158,7 @@ python -m pytest tests -q     # 로컬 only, 외부 네트워크 접속 없음
 | `HELLO_ERR{code:"host_id_taken"}` | 앱에서 기기 재페어링(토큰 변경) 필요. 레지스트리를 되돌리지 말 것 |
 | `HELLO_ERR{code:"version"}` | PC 앱과 릴레이 버전 불일치 — protocol.md §8 참고 |
 | `429` 반복 | 동시 스트림(16) 또는 요청 비율(기본 600/분) 초과 — 앱의 요청량을 줄이거나 `LAF_RELAY_RATE_*` 를 조정 |
+| `429 daily transfer cap reached` | 호스트 일일 전송량(기본 1024 MiB/일) 소진 — `/healthz` 의 `transfer` 확인 후 `LAF_RELAY_DAILY_CAP_MB` 조정. 자정(UTC)에 자동 해제 |
 | `504` 반복 | 에이전트의 로컬 백엔드(`127.0.0.1:<PORT+1>`)가 응답하지 않음 |
 | TLS 발급 실패 | 80 포트 개방 여부, 도메인 A 레코드, `journalctl -u caddy` |
 

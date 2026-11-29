@@ -28,12 +28,20 @@ def _proxied(relay_urls, host: str, path: str = "") -> str:
 def test_healthz_empty(relay_urls, client):
     response = client.get(f"{relay_urls[0]}/healthz")
     assert response.status_code == 200
-    assert response.json() == {
+    body = response.json()
+    assert {key: body[key] for key in ("ok", "hosts", "sessions", "streams", "rate_limited")} == {
         "ok": True,
         "hosts": 0,
         "sessions": 0,
         "streams": 0,
         "rate_limited": 0,
+    }
+    assert body["transfer"] == {
+        "cap_bytes": 1024 * 1024 * 1024,
+        "used_bytes": 0,
+        "hosts": 0,
+        "blocked": 0,
+        "truncated": 0,
     }
 
 
@@ -41,7 +49,7 @@ def test_healthz_counts_after_bind(relay_urls, client, make_agent, host_id, toke
     agent = make_agent(host_id, token)
     assert agent.wait_hello()
     body = client.get(f"{relay_urls[0]}/healthz").json()
-    assert body == {
+    assert {key: body[key] for key in ("ok", "hosts", "sessions", "streams", "rate_limited")} == {
         "ok": True,
         "hosts": 1,
         "sessions": 1,
@@ -324,3 +332,88 @@ def test_bare_subpath_redirect_keeps_query(relay_urls, client, host_id):
     response = client.get(_proxied(relay_urls, host_id) + "?a=1", follow_redirects=False)
     assert response.status_code == 308
     assert response.headers["location"] == f"/h/{host_id}/?a=1"
+
+
+# ── 일일 전송량 상한 ────────────────────────────────────────────────────
+def _fixed_body(size: int):
+    """항상 `size` 바이트를 돌려주는 응답자(전송량 회계 검증용)."""
+
+    def responder(request):
+        return {
+            "status": 200,
+            "headers": {"content-type": "application/octet-stream"},
+            "body": b"x" * size,
+        }
+
+    return responder
+
+
+def test_daily_cap_truncates_then_blocks(relay_urls, client, make_agent, host_id, token, monkeypatch):
+    """예산을 넘기면 진행 중인 응답을 자르고, 소진 후에는 429 + Retry-After."""
+    from relay import relayd
+
+    monkeypatch.setattr(relayd, "DAILY_CAP_BYTES", 1000)
+    relayd.transfer_cap.reset()
+    agent = make_agent(host_id, token, responder=_fixed_body(600), body_chunk=500)
+    assert agent.wait_hello()
+
+    first = client.get(_proxied(relay_urls, host_id, "/big"))
+    assert first.status_code == 200
+    assert len(first.content) == 600
+
+    # 남은 예산은 400바이트 — 다음 응답은 그 지점에서 끊긴다(헤더는 이미 200).
+    second = client.get(_proxied(relay_urls, host_id, "/big"))
+    assert second.status_code == 200
+    assert len(second.content) == 400
+    assert relayd.transfer_cap.snapshot()["truncated"] == 1
+    assert agent.wait_cancel(1)
+    assert agent.cancels[0][1] == "cap"
+
+    # 예산 소진 — 새 요청은 거절하고 다음 UTC 자정까지 기다리라고 알린다.
+    third = client.get(_proxied(relay_urls, host_id, "/big"))
+    assert third.status_code == 429
+    assert third.json()["detail"] == "daily transfer cap reached"
+    assert int(third.headers["retry-after"]) >= 1
+
+    transfer = client.get(f"{relay_urls[0]}/healthz").json()["transfer"]
+    assert transfer["used_bytes"] == 1000
+    assert transfer["blocked"] == 1
+    assert transfer["truncated"] == 1
+
+
+def test_daily_cap_is_per_host(relay_urls, client, make_agent, host_id, token, monkeypatch):
+    """한 호스트의 예산 소진이 다른 호스트를 막지 않는다."""
+    from relay import relayd
+
+    monkeypatch.setattr(relayd, "DAILY_CAP_BYTES", 500)
+    relayd.transfer_cap.reset()
+    first_host = make_agent(host_id, token, responder=_fixed_body(600))
+    second_host = make_agent(host_id + "x", token, responder=_fixed_body(600))
+    assert first_host.wait_hello()
+    assert second_host.wait_hello()
+
+    # 첫 응답은 예산(500바이트)에서 잘리고, 그다음부터는 429.
+    capped = client.get(_proxied(relay_urls, host_id, "/big"))
+    assert capped.status_code == 200
+    assert len(capped.content) == 500
+    assert client.get(_proxied(relay_urls, host_id, "/big")).status_code == 429
+    # 다른 host_id 는 자기 예산을 쓴다.
+    other = client.get(_proxied(relay_urls, host_id + "x", "/big"))
+    assert other.status_code == 200
+    assert len(other.content) == 500
+
+
+def test_daily_cap_disabled_when_zero(relay_urls, client, make_agent, host_id, token, monkeypatch):
+    """`LAF_RELAY_DAILY_CAP_MB=0` 이면 상한이 없다(운영에서 끌 수 있어야 한다)."""
+    from relay import relayd
+
+    monkeypatch.setattr(relayd, "DAILY_CAP_BYTES", 0)
+    relayd.transfer_cap.reset()
+    agent = make_agent(host_id, token, responder=_fixed_body(4000))
+    assert agent.wait_hello()
+
+    for _ in range(3):
+        response = client.get(_proxied(relay_urls, host_id, "/big"))
+        assert response.status_code == 200
+        assert len(response.content) == 4000
+    assert relayd.transfer_cap.snapshot()["used_bytes"] == 0

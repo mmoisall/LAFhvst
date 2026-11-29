@@ -104,10 +104,90 @@ class HostRateLimiter:
                 self._buckets.pop(key, None)
 
 
+# ── 호스트당 일일 전송량 상한 ────────────────────────────────────────────
+# 레이트리밋은 순간 폭주만 막는다. 앱이 (버그로) 커다란 응답을 계속 받으면 분당
+# 600회 × 수 MB 로 하루 트래픽 요금이 폭발하므로, 호스트별 UTC 하루 누적 egress
+# (에이전트→폰 응답 본문 바이트)에 상한을 둔다. 평소 사용(400px 축소본·PWA 캐시)
+# 은 기본값에 한참 못 미치고, 사고가 나면 여기서 끊긴다. 0 이면 비활성.
+DAILY_CAP_BYTES = int(os.environ.get("LAF_RELAY_DAILY_CAP_MB", 1024)) * 1024 * 1024
+DAILY_CAP_HOST_MAX = 4096
+
+
+class DailyTransferCap:
+    """`host_id` 별 UTC 하루 누적 egress 바이트. 상한을 넘으면 새 요청을 거절한다."""
+
+    def __init__(self) -> None:
+        self._day = self._today()
+        self._used: dict[str, int] = {}
+        self.blocked = 0  # 상한 소진으로 거절한 요청 수
+        self.truncated = 0  # 상한에 걸려 중간에 끊은 스트림 수
+
+    @staticmethod
+    def _today() -> int:
+        return int(time.time() // 86400)
+
+    def reset(self) -> None:
+        self._day = self._today()
+        self._used.clear()
+        self.blocked = 0
+        self.truncated = 0
+
+    def _roll(self) -> None:
+        """UTC 날짜가 바뀌면 누적치를 비운다(자정에 자동 해제)."""
+        day = self._today()
+        if day != self._day:
+            self._day = day
+            self._used.clear()
+
+    def used(self, key: str) -> int:
+        self._roll()
+        return self._used.get(key, 0)
+
+    def exhausted(self, key: str) -> bool:
+        """이미 상한을 다 썼는지 — 새 요청을 받지 않는다."""
+        if DAILY_CAP_BYTES <= 0:
+            return False
+        return self.used(key) >= DAILY_CAP_BYTES
+
+    def charge(self, key: str, size: int) -> int:
+        """`size` 바이트 중 예산 안에서 허용되는 양을 돌려주고 누적한다."""
+        if DAILY_CAP_BYTES <= 0:
+            return size
+        self._roll()
+        used = self._used.get(key, 0)
+        allowed = min(size, max(0, DAILY_CAP_BYTES - used))
+        if allowed:
+            self._used[key] = used + allowed
+            if len(self._used) > DAILY_CAP_HOST_MAX:
+                self._prune()
+        return allowed
+
+    def _prune(self) -> None:
+        """가장 많이 쓴 호스트만 남긴다(임의 host_id 로 메모리가 늘지 않게)."""
+        keep = DAILY_CAP_HOST_MAX // 2
+        self._used = dict(sorted(self._used.items(), key=lambda kv: kv[1], reverse=True)[:keep])
+
+    @staticmethod
+    def retry_after() -> int:
+        """다음 UTC 자정까지 남은 초(최소 1)."""
+        return max(1, 86400 - int(time.time() % 86400))
+
+    def snapshot(self) -> dict[str, Any]:
+        self._roll()
+        return {
+            "cap_bytes": DAILY_CAP_BYTES,
+            "used_bytes": sum(self._used.values()),
+            "hosts": len(self._used),
+            "blocked": self.blocked,
+            "truncated": self.truncated,
+        }
+
+
 app = FastAPI(title="LAFhvst relay", docs_url=None, redoc_url=None, openapi_url=None)
 registry = Registry()
 hub = SessionHub(registry)
 limiter = HostRateLimiter()
+transfer_cap = DailyTransferCap()
 
 
 # ── 유틸 ────────────────────────────────────────────────────────────────
@@ -186,6 +266,7 @@ async def healthz() -> dict[str, Any]:
         "sessions": sessions,
         "streams": streams,
         "rate_limited": limiter.limited,
+        "transfer": transfer_cap.snapshot(),
     }
 
 
@@ -219,6 +300,15 @@ async def proxy_http(host_id: str, request: Request, rest: str = "") -> Response
             {"detail": "rate limited"},
             status_code=429,
             headers={"Retry-After": str(int(wait))},
+        )
+    if transfer_cap.exhausted(host_id):
+        # 일일 상한 소진 — UTC 자정까지 이 호스트는 응답하지 않는다(요금 폭발 방지).
+        transfer_cap.blocked += 1
+        log.info("daily transfer cap reached host=%s used=%d", host_id, transfer_cap.used(host_id))
+        return JSONResponse(
+            {"detail": "daily transfer cap reached"},
+            status_code=429,
+            headers={"Retry-After": str(transfer_cap.retry_after())},
         )
     try:
         stream = session.open_stream()
@@ -360,7 +450,19 @@ async def _iter_response(
         while True:
             kind, data = await stream.queue.get()
             if kind == "body":
-                size += len(data)
+                allowed = transfer_cap.charge(host_id, len(data))
+                if allowed < len(data):
+                    # 예산을 넘겼다 — 남은 만큼만 보내고 스트림을 끊는다(헤더는 이미 나갔다).
+                    if allowed:
+                        size += allowed
+                        yield data[:allowed]
+                    transfer_cap.truncated += 1
+                    log.warning(
+                        "daily transfer cap hit host=%s stream=%d bytes=%d", host_id, stream.id, size
+                    )
+                    session.cancel_soon(stream.id, "cap")
+                    break
+                size += allowed
                 yield data
             elif kind == "end":
                 finished = True

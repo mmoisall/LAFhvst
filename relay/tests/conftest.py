@@ -66,10 +66,13 @@ def clean_state(tmp_path, monkeypatch):
     monkeypatch.setattr(mux, "QUEUE_MAX", 32, raising=False)
     monkeypatch.setattr(relayd, "RATE_LIMIT_PER_MINUTE", 600, raising=False)
     monkeypatch.setattr(relayd, "RATE_BURST", 60, raising=False)
+    monkeypatch.setattr(relayd, "DAILY_CAP_BYTES", 1024 * 1024 * 1024, raising=False)
     relayd.limiter.reset()
+    relayd.transfer_cap.reset()
     yield
     relayd.hub.sessions.clear()
     relayd.limiter.reset()
+    relayd.transfer_cap.reset()
 
 
 @pytest.fixture
