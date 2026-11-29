@@ -64,6 +64,16 @@
 - [x] 2026-11-06 17:05 **휴지통(삭제 백업)** — 소스/폴더/프로파일/로그 삭제 전 `data/trash` JSON 백업 + 설정 UI 복원/영구삭제. `pytest tests` 168 passed, 임시 서버 UI 스모크 통과, 17363 재시작·`/api/trash` 200.
 - [x] 2026-11-06 외부 17363 접속 불가 — Windows Firewall의 `python.exe` **Block(Private)** 2건이 포트 Allow보다 우선했다. Block 해제 + `LAFhvst 17363 (TCP)` Allow(Private) 추가. 외부 check-host `200`. `remoteAllowDestructive=true` **유지(2026-11-06 사용자 결정)**. 원격 삭제는 휴지통 백업과 함께 동작.
 
+## UI 스타일 버전 작업 이력 (branch ui/style-versions, 담당: UI 전담 에이전트)
+- 2026-11-30 08:25 KST — 미커밋 WIP 정리 + 개선안 6건을 1버전=1커밋로 반영. 런북 준수: dark 기본 테마 100% 보존(fallback/스코프 Aeron), 로컬 검증은 18080 별도 포트만 사용, 운영 서버 17363·data·lafhvst.db 미접속.
+  - `121c4eb` 설정 테마 카드 6종 미리보기 스와치 + light/paper 그림자 토큰 2차 + app.js 모듈 init try/catch 화 + 캐시 v68
+  - `550028f` 주황 하드코딩 17곳 → --accent-soft/border/glow/flash 토큰, --shadow-lightbox 신설, oled/neon/terminal 그림자·글로우 토큰 + 캐시 v69
+  - `4244a81` ::selection 토큰화(dark는 시스템 기본), 비-dark 전용 얇은 스크롤바, 키보드 :focus-visible 아ウト라인, prefers-reduced-motion対応 + 캐시 v70
+  - `b525574` 모달·라이트박스 --bg-backdrop, .btn:hover --border-strong, 행 hover --row-hover 등 토큰화 + 캐시 v71
+  - `7ff42c8` 비-dark 전용 호버 마이크로 인터랙션(위젯 리프트·버튼·DB카드) — `[data-theme]:not([data-theme=dark])` 스코프 + 캐시 v72
+  - `3c7c184` 테마 스와치 키보드 내비(화살표/Home/End)·lafhvst:themechange 이벤트 + 캐시 v73
+  - 검증: `node --check` 전체 JS 통과, CSS brace 균형(559/559·8/8), 18080 로컬 스모크 전 페이지 200 + 토큰/버전 참조 확인. 미커밋 0.
+
 ## 점검이력 (7h)
 - 2026-11-13 07:30 재확인 — settings/diag 200, pid 29828. pool 3회 샘플 `in_use 1→2→3→2→2`, 세션 나이 ≤3.2s, `slow 0` → 장기 점유/누수 없음. 원인은 UI 폴링(`/api/settings`·`/api/watcher/status`·`/api/watcher/events?since=2`)이 `server.out`에 연속 기록됨. 스케줄러 0/8, 큐 0, gallery-dl 0. `server.err` 4줄 유지. 조치 없음.
 - 2026-11-13 07:00 #39 — settings/diag 200. **pool**: `checkout 13,289,035 == checkin 13,289,035`, `in_use 0`, `slow 0`, `open_connections []` → 누수 0. 스케줄러 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 4줄(기동만, reset 0), `server.out` 500 0. `gallery-dl_error.log` 1.45MB. 디스크 C 679G·D 538G. 코드 변경 없음.
