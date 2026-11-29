@@ -63,6 +63,13 @@
 - [x] 2026-11-06 22:20 **추천 페이지 피드백 배포** — 다중 히어로(개수 조절), 종합 랭킹(반응/상승/소스/희소/복귀), 희소 업로더 표기, 스크롤 스파이, 테마·폴더 묶음. `pytest` 169 passed, 라이브 UI 스모크 오류 0. 17363 재시작(pid 11872).
 - [x] 2026-11-06 17:05 **휴지통(삭제 백업)** — 소스/폴더/프로파일/로그 삭제 전 `data/trash` JSON 백업 + 설정 UI 복원/영구삭제. `pytest tests` 168 passed, 임시 서버 UI 스모크 통과, 17363 재시작·`/api/trash` 200.
 - [x] 2026-11-06 외부 17363 접속 불가 — Windows Firewall의 `python.exe` **Block(Private)** 2건이 포트 Allow보다 우선했다. Block 해제 + `LAFhvst 17363 (TCP)` Allow(Private) 추가. 외부 check-host `200`. `remoteAllowDestructive=true` **유지(2026-11-06 사용자 결정)**. 원격 삭제는 휴지통 백업과 함께 동작.
+- [x] 2026-11-30 08:30 **peer/친구 동기화 완성도 4건** (담당: peer 에이전트, 브랜치 `build-hvst-peer-metadata-gap-filler`, main 병합 `ff50243` 후 진행).
+  - **① 큰 파일 이어받기(Range)**: `/api/peer/file` 이 구간 요청을 그대로 처리(Starlette FileResponse 206, `X-LAF-Sha1`·`X-LAF-Size` 유지). 클라이언트는 `.part` 잔여물이 있으면 `Range: bytes=N-` 으로 이어받고 전체 크기·sha1(헤더 + 매니페스트)로 검증 후 원자적 교체. 일시 오류는 `.part` 를 남겨 재시도에서 재개하고, 무결성 실패는 잔여물을 버리고 처음부터 1회 재시도. 상대가 Range 를 무시해 200 으로 전체를 보내도 자동으로 처음부터 덮어쓴다.
+  - **② 전송 해시 캐시**: `/api/peer/file` 이 요청마다 전체 파일 sha1 을 다시 계산하던 비용 제거 — `(실경로, 크기, 수정시각)` 키의 캐시(최대 2,048개)를 매니페스트 메타 해시와 공유. 파일이 바뀌면 자동 무효화.
+  - **③ 자동 동기화에서 소스 편입 차단**: 주기(자동) 동기화는 상대에게만 있는 소스를 만들지 않는다(수동 실행 전용). 보고서에 `adopt_disabled` 사유 문구와 `auto` 플래그를 남기고 UI 에 함께 표시 — 남의 아카이브가 내 소스 목록에 조용히 늘어나지 않는다.
+  - **④ `.part` 잔여물 정리**: 7일 이상 손대지 않은 `*.part*` 를 소스 동기화 때 정리하고 건수를 보고서(`잔여물 정리`)에 표시. 전송 중 파일은 수정 시각이 방금이라 대상이 아니다.
+  - 검증: `pytest tests` **276 passed**(main 218 + peer 신규), `py_compile`·`node --check frontend/js/*.js` 통과. 자산 `peer.js?v=69`, 셸 캐시 `lafhvst-shell-v6`. **17363 반영은 다음 통제 재시작 시**(현재 워킹트리는 별도 브랜치라 배포와 분리).
+  - 다음 후보: 업로드(밀어주기) 방향 이어받기, `/gaps` 소스 필터 UI 노출, 친구 자동 동기화 결과를 친구 카드에 요약 표시.
 
 ## 점검이력 (7h)
 - 2026-11-30 08:25 — **오류 로그 카테고리 분류 보강 + 레거시 백필** (사용자 지시: 완성도 향상, 2~3건). 진단: open 로그 9,055건이 category='' 로 기록됨 — `models.mark_source_failure` 가 원시 행을 category/scope/fingerprint 없이 insert하는 것이 원인. 조치: ① `mark_source_failure` 가 level/scope('source')/category/fingerprint/last_at 을 채우도록 수정(server `_db_mark_failure` 가 `classify_category` 결과 전달), ② `classify_category` 에 실측 미분류 패턴 반영(403 Forbidden→auth, age-restricted→auth, Cloudflare challenge·451→network, 'could not be found'→not_found, 파일명 내 큰 숫자의 상태코드 오판 방지), ③ `tools/backfill_log_categories.py`(멱등) 실행으로 레거시 12,436행 일괄 재분류 — 빈 카테고리 0건, open 분포 run 14,149/network 5,566/auth 2,947/short_rate 404/not_found 276. 신규 `tests/test_error_logger.py` 26건 추가 → `pytest` **218 passed**. 서버 무중단(settings/live 200). 코드 반영은 다음 14:00 통제 재시작 시(그 전 새 실패 행은 백필 스크립트 재실행으로 커버, 멱등).
