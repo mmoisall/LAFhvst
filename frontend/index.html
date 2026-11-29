@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="LAFhvst">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=66">
+  <link rel="stylesheet" href="css/style.css?v=72">
 </head>
 <body>
   <main class="app">
@@ -296,12 +296,15 @@
       </div>
       <div id="logList" class="log-list"></div>
       <p id="logEmpty" class="empty-tip hidden">표시할 로그가 없습니다.</p>
+      <aside id="logDetail" class="log-detail hidden" aria-live="polite" aria-label="로그 상세"></aside>
     </section>
 
     <section id="view-settings" class="tab-panel">
       <header class="panel-header">
         <h1>Settings</h1>
       </header>
+
+      <nav id="settingsToc" class="settings-toc" aria-label="설정 바로가기"></nav>
 
       <form id="settingsForm" class="settings-form">
         <div class="settings-savebar">
@@ -1324,22 +1327,23 @@
 
   <script src="js/vendor/Sortable.min.js?v=66"></script>
   <script src="js/e2e.js?v=66"></script>
-  <script src="js/api.js?v=66"></script>
+  <script src="js/api.js?v=67"></script>
   <script src="js/sites.js?v=66"></script>
   <script src="js/help.js?v=66"></script>
   <script src="js/urlsync.js?v=66"></script>
   <script src="js/nav.js?v=66"></script>
-  <script src="js/modals.js?v=66"></script>
-  <script src="js/db.js?v=66"></script>
+  <script src="js/modals.js?v=67"></script>
+  <script src="js/db.js?v=69"></script>
   <script src="js/profiles.js?v=66"></script>
   <script src="js/rules.js?v=66"></script>
   <script src="js/watcher.js?v=66"></script>
-  <script src="js/logs.js?v=66"></script>
-  <script src="js/peer.js?v=66"></script>
-  <script src="js/home.js?v=66"></script>
+  <script src="js/logs.js?v=68"></script>
+  <script src="js/trash.js?v=67"></script>
+  <script src="js/peer.js?v=68"></script>
+  <script src="js/home.js?v=69"></script>
   <script src="js/update.js?v=66"></script>
   <script src="js/remote.js?v=66"></script>
-  <script src="js/app.js?v=66"></script>
+  <script src="js/app.js?v=69"></script>
   <script>
     // PWA: 보안 컨텍스트(https/localhost)에서만 등록된다.
     if ("serviceWorker" in navigator) {

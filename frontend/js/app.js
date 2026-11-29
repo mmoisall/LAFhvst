@@ -362,6 +362,60 @@
     form.addEventListener("submit", saveSettings);
   }
 
+  function initSettingsToc() {
+    var toc = document.getElementById("settingsToc");
+    var form = document.getElementById("settingsForm");
+    if (!toc || !form) {
+      return;
+    }
+    var cards = Array.prototype.slice.call(form.querySelectorAll(".settings-card"));
+    if (!cards.length) {
+      toc.remove();
+      return;
+    }
+    toc.innerHTML = "";
+    cards.forEach(function (card, index) {
+      if (!card.id) {
+        card.id = "settings-section-" + (index + 1);
+      }
+      var heading = card.querySelector("h2");
+      var label = heading ? heading.textContent.trim() : "설정 " + (index + 1);
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "settings-toc-item";
+      button.textContent = label;
+      button.dataset.target = card.id;
+      button.addEventListener("click", function () {
+        var target = document.getElementById(card.id);
+        if (target) {
+          target.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+      toc.appendChild(button);
+    });
+    if (!("IntersectionObserver" in window)) {
+      return;
+    }
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (!entry.isIntersecting) {
+          return;
+        }
+        var buttons = toc.querySelectorAll(".settings-toc-item");
+        Array.prototype.forEach.call(buttons, function (button) {
+          var active = button.dataset.target === entry.target.id;
+          button.classList.toggle("active", active);
+          if (active) {
+            button.setAttribute("aria-current", "true");
+          } else {
+            button.removeAttribute("aria-current");
+          }
+        });
+      });
+    }, { rootMargin: "-110px 0px -68% 0px", threshold: 0 });
+    cards.forEach(function (card) { observer.observe(card); });
+  }
+
   function metaPayload(dryRun) {
     var yamlEl = document.getElementById("metaYamlToggle");
     var altEl = document.getElementById("metaIncludeAltToggle");
@@ -502,6 +556,7 @@
       window.SiteSuggestions.ensure();
     }
     bindSettingsForm();
+    initSettingsToc();
     bindDirtyTracking();
     bindMetadataTools();
     bindNotifyTools();

@@ -531,43 +531,55 @@
     var btn = byId("quickDownloadBtn");
     var status = byId("quickStatus");
     var url = input ? input.value.trim() : "";
+    var idleStatus = "DB에 등록하지 않고 즉시 1회 수집합니다.";
     if (!url) {
       if (status) {
-        status.textContent = "URL을 입력하세요.";
+        status.textContent = idleStatus;
+      }
+      if (window.Toast) {
+        window.Toast.show("수집할 URL을 입력하세요.", "error");
+      }
+      if (input) {
+        input.focus();
       }
       return;
     }
     if (btn) {
       btn.disabled = true;
+      btn.textContent = "수집 중…";
+      btn.setAttribute("aria-busy", "true");
     }
     if (status) {
-      status.textContent = "수집 중... " + url;
+      status.textContent = "수집 중…";
     }
     window.API.quickDownload({ url: url }).then(function (result) {
       var ok = result && result.ok;
+      var count = result && result.yaml_count ? "YAML " + result.yaml_count : "";
+      var firstError = result && result.errors && result.errors.length ? result.errors[0] : "";
       var msg = ok
-        ? "완료: " + url + (result.yaml_count ? " (YAML " + result.yaml_count + ")" : "")
-        : "실패: " + url;
+        ? "빠른 수집 완료" + (count ? " · " + count : "")
+        : "빠른 수집 실패" + (firstError ? " · " + firstError : "");
       if (status) {
-        status.textContent = msg;
+        status.textContent = idleStatus;
       }
       if (window.Toast) {
         window.Toast.show(msg, ok ? "success" : "error");
       }
-      if (input) {
+      if (input && ok) {
         input.value = "";
       }
     }).catch(function (error) {
-      var msg = error.message || "수집 실패";
       if (status) {
-        status.textContent = msg;
+        status.textContent = idleStatus;
       }
       if (window.Toast) {
-        window.Toast.show(msg, "error");
+        window.Toast.show(error.message || "빠른 수집 실패", "error");
       }
     }).finally(function () {
       if (btn) {
         btn.disabled = false;
+        btn.textContent = "수집";
+        btn.removeAttribute("aria-busy");
       }
     });
   }
