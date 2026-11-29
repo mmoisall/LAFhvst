@@ -94,6 +94,7 @@
   --accent-soft: rgba(234, 88, 12, 0.10);
   --accent-border: rgba(234, 88, 12, 0.40);
   --accent-glow: 0 0 0 3px rgba(234, 88, 12, 0.18);
+  --accent-flash: rgba(234, 88, 12, 0.22);
   --domain-inherited-tag: #15803d;
   --domain-inherited-prop: #0d9488;
   --domain-inherited-prop-soft: rgba(13, 148, 136, 0.10);
@@ -115,6 +116,7 @@
   --shadow-drag: 0 10px 24px rgba(15, 23, 42, 0.18);
   --shadow-raised: 0 4px 14px rgba(15, 23, 42, 0.16);
   --shadow-chip: 0 2px 8px rgba(15, 23, 42, 0.16);
+  --shadow-lightbox: 0 20px 60px rgba(15, 23, 42, 0.35);
   --danger-soft-text: #b91c1c;
 }
 
@@ -163,6 +165,7 @@
   --accent-soft: rgba(180, 83, 9, 0.12);
   --accent-border: rgba(180, 83, 9, 0.42);
   --accent-glow: 0 0 0 3px rgba(180, 83, 9, 0.16);
+  --accent-flash: rgba(180, 83, 9, 0.25);
   --domain-inherited-tag: #4d7c0f;
   --domain-inherited-prop: #3f6f5f;
   --domain-inherited-prop-soft: rgba(63, 111, 95, 0.10);
@@ -189,6 +192,7 @@
   --shadow-drag: 0 10px 24px rgba(59, 50, 39, 0.20);
   --shadow-raised: 0 4px 14px rgba(59, 50, 39, 0.18);
   --shadow-chip: 0 2px 8px rgba(59, 50, 39, 0.18);
+  --shadow-lightbox: 0 20px 60px rgba(59, 50, 39, 0.35);
   --danger-soft-text: #b91c1c;
 }
 
@@ -237,6 +241,7 @@
   --accent-soft: rgba(249, 115, 22, 0.12);
   --accent-border: rgba(249, 115, 22, 0.45);
   --accent-glow: 0 0 0 3px rgba(249, 115, 22, 0.24);
+  --accent-flash: rgba(249, 115, 22, 0.35);
   --domain-inherited-tag: #22c55e;
   --domain-inherited-prop: #5eead4;
   --domain-inherited-prop-soft: rgba(94, 234, 212, 0.10);
@@ -254,6 +259,11 @@
   --surface-nav: rgba(0, 0, 0, 0.92);
   --surface-row-action: rgba(13, 13, 13, 0.96);
   --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.70);
+  --shadow-menu: 0 16px 40px rgba(0, 0, 0, 0.80);
+  --shadow-drag: 0 10px 24px rgba(0, 0, 0, 0.80);
+  --shadow-raised: 0 4px 14px rgba(0, 0, 0, 0.70);
+  --shadow-chip: 0 2px 8px rgba(0, 0, 0, 0.60);
+  --shadow-lightbox: 0 20px 60px rgba(0, 0, 0, 0.85);
   --danger-soft-text: #fecaca;
 }
 
@@ -302,6 +312,7 @@
   --accent-soft: rgba(168, 85, 247, 0.16);
   --accent-border: rgba(168, 85, 247, 0.50);
   --accent-glow: 0 0 0 3px rgba(168, 85, 247, 0.30);
+  --accent-flash: rgba(168, 85, 247, 0.35);
   --domain-inherited-tag: #34d399;
   --domain-inherited-prop: #67e8f9;
   --domain-inherited-prop-soft: rgba(103, 232, 249, 0.12);
@@ -319,6 +330,11 @@
   --surface-nav: rgba(18, 14, 34, 0.92);
   --surface-row-action: rgba(27, 20, 48, 0.96);
   --shadow-float: 0 12px 32px rgba(5, 2, 15, 0.65);
+  --shadow-menu: 0 16px 40px rgba(5, 2, 15, 0.75), 0 0 36px rgba(168, 85, 247, 0.12);
+  --shadow-drag: 0 10px 24px rgba(5, 2, 15, 0.70);
+  --shadow-raised: 0 4px 14px rgba(5, 2, 15, 0.65);
+  --shadow-chip: 0 2px 8px rgba(5, 2, 15, 0.60);
+  --shadow-lightbox: 0 20px 60px rgba(5, 2, 15, 0.80), 0 0 80px rgba(168, 85, 247, 0.18);
   --danger-soft-text: #fca5a5;
 }
 
@@ -367,6 +383,7 @@
   --accent-soft: rgba(74, 222, 128, 0.14);
   --accent-border: rgba(74, 222, 128, 0.45);
   --accent-glow: 0 0 0 3px rgba(74, 222, 128, 0.22);
+  --accent-flash: rgba(74, 222, 128, 0.30);
   --domain-inherited-tag: #4ade80;
   --domain-inherited-prop: #86efac;
   --domain-inherited-prop-soft: rgba(134, 239, 172, 0.10);
@@ -389,6 +406,11 @@
   --surface-nav: rgba(8, 13, 8, 0.92);
   --surface-row-action: rgba(15, 21, 15, 0.96);
   --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.65);
+  --shadow-menu: 0 16px 40px rgba(0, 0, 0, 0.75), 0 0 36px rgba(74, 222, 128, 0.10);
+  --shadow-drag: 0 10px 24px rgba(0, 0, 0, 0.70);
+  --shadow-raised: 0 4px 14px rgba(0, 0, 0, 0.65);
+  --shadow-chip: 0 2px 8px rgba(0, 0, 0, 0.60);
+  --shadow-lightbox: 0 20px 60px rgba(0, 0, 0, 0.80), 0 0 70px rgba(74, 222, 128, 0.12);
   --danger-soft-text: #fca5a5;
 }
 

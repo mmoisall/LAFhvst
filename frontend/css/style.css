@@ -482,7 +482,7 @@ body.home-view .app {
 }
 
 .toggle-chip.active {
-  background: rgba(249, 115, 22, 0.18);
+  background: var(--accent-soft, rgba(249, 115, 22, 0.18));
   border-color: var(--accent);
   color: var(--accent);
 }
@@ -646,8 +646,8 @@ body.home-view .app {
   margin: 0;
   overflow-x: auto;
   overflow-y: hidden;
-  background: linear-gradient(rgba(249, 115, 22, 0.12), rgba(249, 115, 22, 0.12)), var(--panel);
-  border: 1px solid rgba(249, 115, 22, 0.45);
+  background: linear-gradient(var(--accent-soft, rgba(249, 115, 22, 0.12)), var(--accent-soft, rgba(249, 115, 22, 0.12))), var(--panel);
+  border: 1px solid var(--accent-border, rgba(249, 115, 22, 0.45));
   border-radius: var(--radius) var(--radius) 0 0;
 }
 
@@ -819,7 +819,7 @@ body.db-view .app {
 }
 
 #itemTable tbody tr.selected-row {
-  background: rgba(249, 115, 22, 0.14);
+  background: var(--accent-soft, rgba(249, 115, 22, 0.14));
 }
 
 #itemTable tbody tr.drag-hover-row {
@@ -1218,7 +1218,7 @@ body.drag-active {
 }
 
 @keyframes locateFlash {
-  0% { background: rgba(249, 115, 22, 0.35); box-shadow: 0 0 0 2px var(--accent); }
+  0% { background: var(--accent-flash, rgba(249, 115, 22, 0.35)); box-shadow: 0 0 0 2px var(--accent); }
   100% { background: transparent; box-shadow: none; }
 }
 
@@ -1228,7 +1228,7 @@ body.drag-multiple .db-item.drag-source {
 }
 
 .breadcrumb-item.drag-hover-crumb {
-  background: rgba(249, 115, 22, 0.18);
+  background: var(--accent-soft, rgba(249, 115, 22, 0.18));
   border-radius: 6px;
   padding: 1px 6px;
   color: var(--accent);
@@ -2046,8 +2046,8 @@ body.drag-multiple .db-item.drag-source {
 
 .ai-badge.ai-hot {
   color: var(--accent);
-  border-color: rgba(249, 115, 22, 0.5);
-  background: rgba(249, 115, 22, 0.12);
+  border-color: var(--accent-border, rgba(249, 115, 22, 0.5));
+  background: var(--accent-soft, rgba(249, 115, 22, 0.12));
 }
 
 .ai-badge.ai-mid {
@@ -2113,8 +2113,8 @@ body.drag-multiple .db-item.drag-source {
   border-radius: 999px;
   font-size: 11px;
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  background: rgba(249, 115, 22, 0.12);
-  border: 1px solid rgba(249, 115, 22, 0.4);
+  background: var(--accent-soft, rgba(249, 115, 22, 0.12));
+  border: 1px solid var(--accent-border, rgba(249, 115, 22, 0.4));
   color: var(--accent);
 }
 
@@ -2203,8 +2203,8 @@ body.drag-multiple .db-item.drag-source {
 
 .seq-badge {
   color: var(--accent);
-  border-color: rgba(249, 115, 22, 0.4);
-  background: rgba(249, 115, 22, 0.1);
+  border-color: var(--accent-border, rgba(249, 115, 22, 0.4));
+  background: var(--accent-soft, rgba(249, 115, 22, 0.1));
 }
 
 .drag-handle {
@@ -2243,7 +2243,7 @@ body.drag-multiple .db-item.drag-source {
 
 .db-grid-card.selected-row {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px rgba(249, 115, 22, 0.5);
+  box-shadow: 0 0 0 1px var(--accent-border, rgba(249, 115, 22, 0.5));
 }
 
 .db-card-head {
@@ -2367,7 +2367,7 @@ body.drag-multiple .db-item.drag-source {
   max-width: 96vw;
   max-height: 92vh;
   border-radius: 8px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.7);
+  box-shadow: var(--shadow-lightbox, 0 20px 60px rgba(0, 0, 0, 0.7));
 }
 
 .db-compact {
@@ -2838,7 +2838,7 @@ body.drag-multiple .db-item.drag-source {
 .setting-row input:focus,
 .setting-row select:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.18);
+  box-shadow: var(--accent-glow, 0 0 0 3px rgba(249, 115, 22, 0.18));
 }
 
 .modal-content { max-width: 560px; }
@@ -2912,7 +2912,7 @@ body.drag-multiple .db-item.drag-source {
   padding: 12px 16px;
   border: 1px solid var(--accent);
   border-radius: 10px;
-  background: rgba(249, 115, 22, 0.08);
+  background: var(--accent-soft, rgba(249, 115, 22, 0.08));
 }
 
 .update-banner-text {
@@ -3312,7 +3312,7 @@ body.remote-mode #serverModeBtn {
   padding: 12px 14px;
   border: 1px solid var(--accent);
   border-radius: 12px;
-  background: rgba(249, 115, 22, 0.08);
+  background: var(--accent-soft, rgba(249, 115, 22, 0.08));
 }
 
 .friend-link-input {
