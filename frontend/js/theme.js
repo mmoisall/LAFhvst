@@ -80,7 +80,39 @@
       var isActive = chip.dataset.theme === current;
       chip.classList.toggle("active", isActive);
       chip.setAttribute("aria-pressed", isActive ? "true" : "false");
+      chip.tabIndex = isActive ? 0 : -1;
     });
+  }
+
+  /* 스와치 키보드 내비게이션: 화살표/Home/End 로 이동하며 즉시 적용 (라디오 그룹 UX) */
+  function onSwatchKeydown(event) {
+    var keys = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
+    var delta = keys[event.key];
+    var isHomeEnd = event.key === "Home" || event.key === "End";
+    if (!delta && !isHomeEnd) {
+      return;
+    }
+    var chips = Array.prototype.slice.call(document.querySelectorAll(".theme-swatch"));
+    if (!chips.length) {
+      return;
+    }
+    var index = chips.findIndex(function (chip) {
+      return chip.dataset.theme === currentTheme();
+    });
+    if (index < 0) {
+      index = 0;
+    }
+    var next;
+    if (event.key === "Home") {
+      next = 0;
+    } else if (event.key === "End") {
+      next = chips.length - 1;
+    } else {
+      next = (index + delta + chips.length) % chips.length;
+    }
+    event.preventDefault();
+    chips[next].focus();
+    applyTheme(chips[next].dataset.theme);
   }
 
   function buildSwatches() {
@@ -93,6 +125,7 @@
     container.className = "theme-swatches";
     container.setAttribute("role", "group");
     container.setAttribute("aria-label", "테마 미리보기");
+    container.addEventListener("keydown", onSwatchKeydown);
     THEMES.forEach(function (theme) {
       var chip = document.createElement("button");
       chip.type = "button";
@@ -138,6 +171,9 @@
       }, 340);
     }
     syncSelect();
+    if (typeof window.CustomEvent === "function") {
+      document.dispatchEvent(new window.CustomEvent("lafhvst:themechange", { detail: { theme: theme.id } }));
+    }
     return theme.id;
   }
 
@@ -182,6 +218,8 @@
     current: currentTheme,
     list: function () {
       return THEMES.slice();
-    }
+    },
+    /* 테마 변경 시 document 에 "lafhvst:themechange"(detail.theme) 이벤트 발생 */
+    CHANGE_EVENT: "lafhvst:themechange"
   };
 })(window, document);
