@@ -77,6 +77,29 @@
   --lh-tight: 1.1;
   --lh-normal: 1.5;
   --lh-fixed: 18px;
+  /* spacing scale (v13) */
+  --sp-1: 1px;
+  --sp-2: 2px;
+  --sp-3: 3px;
+  --sp-4: 4px;
+  --sp-5: 5px;
+  --sp-6: 6px;
+  --sp-7: 7px;
+  --sp-8: 8px;
+  --sp-9: 9px;
+  --sp-10: 10px;
+  --sp-11: 11px;
+  --sp-12: 12px;
+  --sp-14: 14px;
+  --sp-16: 16px;
+  --sp-18: 18px;
+  --sp-20: 20px;
+  --sp-22: 22px;
+  --sp-24: 24px;
+  --sp-28: 28px;
+  --sp-32: 32px;
+  --sp-84: 84px;
+  --sp-120: 120px;
 }
 
 * {
@@ -102,7 +125,7 @@ body {
 .app {
   max-width: 1220px;
   margin: 0 auto;
-  padding: 24px 20px calc(120px + var(--safe-bottom));
+  padding: var(--sp-24) var(--sp-20) calc(var(--sp-120) + var(--safe-bottom));
 }
 
 .tab-panel {
@@ -118,7 +141,7 @@ body {
 }
 
 .panel-header h1 {
-  margin: 0 0 20px;
+  margin: 0 0 var(--sp-20);
   font-size: var(--h1-size, 28px);
   font-weight: var(--fw-bold);
   letter-spacing: var(--ls-tight);
@@ -128,7 +151,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--sp-12);
 }
 
 .panel-header.home-header h1 {
@@ -137,7 +160,7 @@ body {
 
 .widget-grid {
   display: grid;
-  gap: var(--widget-gap, 16px);
+  gap: var(--widget-gap, var(--sp-16));
   /* 화면 폭에 따라 열 수가 유기적으로 바뀐다(좁으면 1열, 넓으면 3~4열) */
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
   grid-auto-flow: dense;
@@ -152,7 +175,7 @@ body.home-view .app {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: var(--widget-padding, 18px);
+  padding: var(--widget-padding, var(--sp-18));
   min-width: 0;
 }
 
@@ -167,8 +190,8 @@ body.home-view .app {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  margin-top: 12px;
+  gap: var(--sp-10);
+  margin-top: var(--sp-12);
 }
 
 .widget.span-full {
@@ -186,7 +209,7 @@ body.home-view .app {
 }
 
 .widget h2 {
-  margin: 0 0 10px;
+  margin: 0 0 var(--sp-10);
   font-size: var(--fs-md);
   letter-spacing: var(--ls-xl);
   text-transform: uppercase;
@@ -206,7 +229,7 @@ body.home-view .app {
 
 .quick-row {
   display: flex;
-  gap: 8px;
+  gap: var(--sp-8);
 }
 
 .quick-input {
@@ -215,20 +238,20 @@ body.home-view .app {
 }
 
 .quick-status {
-  margin: 10px 0 0;
+  margin: var(--sp-10) 0 0;
   font-size: var(--fs-sm);
 }
 
 .master-switch {
   display: flex;
-  gap: 24px;
+  gap: var(--sp-24);
   flex-wrap: wrap;
 }
 
 .switch-item {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--sp-10);
 }
 
 .switch-label {
@@ -283,21 +306,21 @@ body.home-view .app {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 8px;
+  gap: var(--sp-10);
+  margin-bottom: var(--sp-8);
 }
 
 .trend-toggle {
   display: inline-flex;
-  gap: 4px;
+  gap: var(--sp-4);
 }
 
 .trend-chart {
   display: flex;
   align-items: flex-end;
-  gap: 3px;
+  gap: var(--sp-3);
   height: 110px;
-  padding-top: 6px;
+  padding-top: var(--sp-6);
   overflow-x: auto;
 }
 
@@ -319,7 +342,7 @@ body.home-view .app {
 .alert-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--sp-8);
   max-height: 190px;
   overflow-y: auto;
 }
@@ -327,8 +350,8 @@ body.home-view .app {
 .queue-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
+  gap: var(--sp-10);
+  padding: var(--sp-8) var(--sp-10);
   background: var(--panel-2);
   border-radius: var(--radius-xl);
   font-size: var(--fs-md);
@@ -350,7 +373,7 @@ body.home-view .app {
 
 .badge {
   display: inline-block;
-  padding: 1px 8px;
+  padding: var(--sp-1) var(--sp-8);
   border-radius: var(--radius-pill);
   font-size: var(--fs-xs);
   background: var(--panel-2);
@@ -364,7 +387,7 @@ body.home-view .app {
 }
 
 .profile-row {
-  padding: 8px 10px;
+  padding: var(--sp-8) var(--sp-10);
   background: var(--panel-2);
   border-radius: var(--radius-xl);
 }
@@ -373,7 +396,7 @@ body.home-view .app {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--sp-8);
   font-size: var(--fs-md);
 }
 
@@ -381,7 +404,7 @@ body.home-view .app {
   height: 6px;
   background: var(--panel);
   border-radius: var(--radius-pill);
-  margin-top: 6px;
+  margin-top: var(--sp-6);
   overflow: hidden;
 }
 
@@ -394,9 +417,9 @@ body.home-view .app {
 
 .hot-track {
   display: flex;
-  gap: 12px;
+  gap: var(--sp-12);
   overflow-x: auto;
-  padding-bottom: 6px;
+  padding-bottom: var(--sp-6);
   scroll-behavior: smooth;
 }
 
@@ -415,7 +438,7 @@ body.home-view .app {
 }
 
 .hot-meta {
-  margin-top: 6px;
+  margin-top: var(--sp-6);
   font-size: var(--fs-sm);
 }
 
@@ -429,15 +452,15 @@ body.home-view .app {
 .quick-links {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--sp-8);
 }
 
 .quick-link {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 9px 12px;
+  gap: var(--sp-8);
+  padding: var(--sp-9) var(--sp-12);
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
@@ -453,8 +476,8 @@ body.home-view .app {
 .discord-link {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 12px;
+  gap: var(--sp-10);
+  padding: var(--sp-12);
   background: var(--discord-soft, rgba(88, 101, 242, 0.15));
   border: 1px solid var(--discord-border, rgba(88, 101, 242, 0.5));
   border-radius: var(--radius-2xl);
@@ -472,7 +495,7 @@ body.home-view .app {
 }
 
 .alert-item {
-  padding: 8px 10px;
+  padding: var(--sp-8) var(--sp-10);
   background: var(--panel-2);
   border-radius: var(--radius-xl);
   font-size: var(--fs-md);
@@ -490,7 +513,7 @@ body.home-view .app {
 .alert-item .alert-ts {
   color: var(--muted);
   font-size: var(--fs-xs);
-  margin-left: 6px;
+  margin-left: var(--sp-6);
 }
 
 .muted {
@@ -499,7 +522,7 @@ body.home-view .app {
 
 .hint {
   font-size: var(--fs-sm);
-  margin: 0 0 8px;
+  margin: 0 0 var(--sp-8);
 }
 
 .btn {
@@ -507,7 +530,7 @@ body.home-view .app {
   border: 1px solid var(--border);
   background: var(--panel-2);
   color: var(--text);
-  padding: 10px 16px;
+  padding: var(--sp-10) var(--sp-16);
   border-radius: var(--radius-2xl);
   font-size: var(--fs-lg);
   cursor: pointer;
@@ -532,14 +555,14 @@ body.home-view .app {
 }
 
 .btn-sm {
-  padding: 6px 12px;
+  padding: var(--sp-6) var(--sp-12);
   font-size: var(--fs-md);
   border-radius: var(--radius-xl);
 }
 
 .icon-btn {
   width: 42px;
-  padding: 10px 0;
+  padding: var(--sp-10) 0;
   text-align: center;
   font-size: var(--fs-2xl);
 }
@@ -564,8 +587,8 @@ body.home-view .app {
 
 .overridden-badge {
   display: inline-block;
-  margin-left: 4px;
-  padding: 1px 6px;
+  margin-left: var(--sp-4);
+  padding: var(--sp-1) var(--sp-6);
   border-radius: var(--radius-pill);
   font-size: var(--fs-2xs);
   font-weight: var(--fw-semibold);
@@ -577,8 +600,8 @@ body.home-view .app {
 
 .inherited-badge {
   display: inline-block;
-  margin-left: 4px;
-  padding: 1px 6px;
+  margin-left: var(--sp-4);
+  padding: var(--sp-1) var(--sp-6);
   border-radius: var(--radius-pill);
   font-size: var(--fs-2xs);
   font-weight: var(--fw-semibold);
@@ -599,9 +622,9 @@ body.home-view .app {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 12px 0;
-  margin-bottom: 8px;
+  gap: var(--sp-8);
+  padding: var(--sp-12) 0;
+  margin-bottom: var(--sp-8);
   background: var(--bg);
 }
 
@@ -624,8 +647,8 @@ body.home-view .app {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: var(--sp-10);
+  margin-bottom: var(--sp-12);
   font-size: var(--fs-sm);
   color: var(--muted);
 }
@@ -646,10 +669,10 @@ body.home-view .app {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--sp-4);
   flex: 1 1 240px;
   min-height: 42px;
-  padding: 6px 12px;
+  padding: var(--sp-6) var(--sp-12);
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius-2xl);
@@ -684,7 +707,7 @@ body.home-view .app {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius-2xl);
-  padding: 11px 14px;
+  padding: var(--sp-11) var(--sp-14);
   color: var(--text);
   outline: none;
 }
@@ -702,10 +725,10 @@ body.home-view .app {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-8);
   min-height: 43px;
   box-sizing: border-box;
-  padding: 8px 14px;
+  padding: var(--sp-8) var(--sp-14);
   margin: 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -726,7 +749,7 @@ body.home-view .app {
   font-size: var(--fs-md);
   font-weight: var(--fw-semibold);
   color: var(--accent);
-  margin-right: 6px;
+  margin-right: var(--sp-6);
 }
 
 .folder-move-select {
@@ -734,7 +757,7 @@ body.home-view .app {
   border: 1px solid var(--border);
   color: var(--text);
   border-radius: var(--radius-xl);
-  padding: 8px 10px;
+  padding: var(--sp-8) var(--sp-10);
 }
 
 .explorer-main-view {
@@ -745,8 +768,8 @@ body.db-view .app {
   padding-bottom: 0;
   /* PC 브라우저에서도 DB 는 좌우 끝까지 넓게 사용한다 */
   max-width: none;
-  padding-left: 10px;
-  padding-right: 10px;
+  padding-left: var(--sp-10);
+  padding-right: var(--sp-10);
 }
 
 @media (max-width: 900px) {
@@ -758,8 +781,8 @@ body.db-view .app {
 
   body.db-view .db-toolbar,
   body.db-view .db-status-bar {
-    padding-left: 10px;
-    padding-right: 10px;
+    padding-left: var(--sp-10);
+    padding-right: var(--sp-10);
   }
 
   body.db-view .table-wrap,
@@ -771,8 +794,8 @@ body.db-view .app {
 
   body.db-view .db-grid,
   body.db-view .db-compact {
-    padding-left: 10px;
-    padding-right: 10px;
+    padding-left: var(--sp-10);
+    padding-right: var(--sp-10);
   }
 }
 
@@ -795,7 +818,7 @@ body.db-view .app {
   flex: 1 1 auto;
   min-height: 0;
   max-height: none;
-  padding-bottom: calc(84px + var(--safe-bottom));
+  padding-bottom: calc(var(--sp-84) + var(--safe-bottom));
 }
 
 #view-db .explorer-main-view.is-empty .table-wrap {
@@ -829,7 +852,7 @@ body.db-view .app {
   font-weight: var(--fw-semibold);
   font-size: var(--fs-sm);
   letter-spacing: var(--ls-sm);
-  padding: 12px 12px;
+  padding: var(--sp-12) var(--sp-12);
   border-bottom: 1px solid var(--border);
   border-right: 1px solid var(--border);
   cursor: pointer;
@@ -891,7 +914,7 @@ body.db-view .app {
 }
 
 #itemTable td {
-  padding: 11px 12px;
+  padding: var(--sp-11) var(--sp-12);
   vertical-align: middle;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -908,7 +931,7 @@ body.db-view .app {
 .cell-name {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-8);
   max-width: 100%;
   min-width: 0;
 }
@@ -927,7 +950,7 @@ body.db-view .app {
   justify-content: center;
   min-width: 20px;
   height: 20px;
-  padding: 0 5px;
+  padding: 0 var(--sp-5);
   border-radius: var(--radius-md);
   font-size: var(--fs-2xs);
   font-weight: var(--fw-bold);
@@ -998,7 +1021,7 @@ body.db-view .app {
   top: 50%;
   transform: translateY(-50%);
   display: flex;
-  gap: 4px;
+  gap: var(--sp-4);
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--dur-fast) var(--ease);
@@ -1031,12 +1054,12 @@ body.db-view .app {
 .tag-container {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--sp-4);
 }
 
 .tag-chip {
   display: inline-block;
-  padding: 3px 8px;
+  padding: var(--sp-3) var(--sp-8);
   border-radius: var(--radius-pill);
   font-size: var(--fs-xs);
   background: var(--panel-2);
@@ -1053,7 +1076,7 @@ body.db-view .app {
 
 .status-badge {
   display: inline-block;
-  padding: 3px 9px;
+  padding: var(--sp-3) var(--sp-9);
   border-radius: var(--radius-pill);
   font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
@@ -1087,7 +1110,7 @@ body.db-view .app {
 .cookie-badge {
   flex: none;
   display: inline-block;
-  padding: 2px 8px;
+  padding: var(--sp-2) var(--sp-8);
   border-radius: var(--radius-pill);
   font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
@@ -1099,7 +1122,7 @@ body.db-view .app {
 
 .count-badge {
   display: inline-block;
-  padding: 2px 8px;
+  padding: var(--sp-2) var(--sp-8);
   border-radius: var(--radius-pill);
   font-size: var(--fs-xs);
   background: var(--panel-2);
@@ -1110,23 +1133,23 @@ body.db-view .app {
 }
 
 .empty-tip {
-  padding: 32px;
+  padding: var(--sp-32);
   text-align: center;
   color: var(--muted);
   border: 1px dashed var(--border);
   border-radius: var(--radius);
-  margin-top: 12px;
+  margin-top: var(--sp-12);
 }
 
 .empty-actions {
   display: flex;
   justify-content: center;
-  gap: 8px;
-  margin-top: 14px;
+  gap: var(--sp-8);
+  margin-top: var(--sp-14);
 }
 
 .loading-cell {
-  padding: 28px;
+  padding: var(--sp-28);
   text-align: center;
   color: var(--muted);
 }
@@ -1135,7 +1158,7 @@ body.db-view .app {
   position: fixed;
   z-index: var(--z-9999);
   pointer-events: none;
-  padding: 8px 12px;
+  padding: var(--sp-8) var(--sp-12);
   background: var(--accent);
   color: var(--accent-text, #0b0b0b);
   font-weight: var(--fw-semibold);
@@ -1169,10 +1192,10 @@ body.drag-active {
 .entity-log-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--sp-6);
   max-height: 220px;
   overflow: auto;
-  padding: 8px;
+  padding: var(--sp-8);
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
@@ -1180,12 +1203,12 @@ body.drag-active {
 
 .entity-log-row {
   border-left: 3px solid var(--danger);
-  padding: 6px 8px;
+  padding: var(--sp-6) var(--sp-8);
   background: var(--panel);
   border-radius: var(--radius-lg);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--sp-4);
 }
 
 .entity-log-row.log-warn {
@@ -1195,7 +1218,7 @@ body.drag-active {
 .entity-log-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-8);
   font-size: var(--fs-xs);
 }
 
@@ -1212,7 +1235,7 @@ body.drag-active {
 
 .entity-log-actions {
   display: flex;
-  gap: 6px;
+  gap: var(--sp-6);
 }
 
 .log-modal-head {
@@ -1225,8 +1248,8 @@ body.drag-active {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: var(--sp-10);
+  margin-bottom: var(--sp-12);
 }
 
 .modal-head-row h3 {
@@ -1237,10 +1260,10 @@ body.drag-active {
   position: fixed;
   z-index: var(--z-2500);
   min-width: 190px;
-  padding: 6px;
+  padding: var(--sp-6);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--sp-2);
   background: var(--surface-menu, rgba(17, 24, 39, 0.98));
   border: 1px solid var(--border);
   border-radius: var(--radius-2xl);
@@ -1254,7 +1277,7 @@ body.drag-active {
   background: transparent;
   color: var(--text);
   text-align: left;
-  padding: 9px 12px;
+  padding: var(--sp-9) var(--sp-12);
   border-radius: var(--radius-lg);
   font-size: var(--fs-md);
   cursor: pointer;
@@ -1293,7 +1316,7 @@ body.drag-multiple .db-item.drag-source {
 .breadcrumb-item.drag-hover-crumb {
   background: var(--accent-soft, rgba(249, 115, 22, 0.18));
   border-radius: var(--radius-md);
-  padding: 1px 6px;
+  padding: var(--sp-1) var(--sp-6);
   color: var(--accent);
   outline: 1px solid var(--accent);
 }
@@ -1301,18 +1324,18 @@ body.drag-multiple .db-item.drag-source {
 .settings-form {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--sp-14);
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 18px;
+  padding: var(--sp-18);
 }
 
 .setting-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--sp-12);
 }
 
 .setting-row select,
@@ -1321,22 +1344,22 @@ body.drag-multiple .db-item.drag-source {
   border: 1px solid var(--border);
   color: var(--text);
   border-radius: var(--radius-xl);
-  padding: 8px 10px;
+  padding: var(--sp-8) var(--sp-10);
 }
 
 .theme-swatches {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
+  gap: var(--sp-8);
+  margin-top: var(--sp-12);
 }
 
 .theme-swatch {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 8px;
+  gap: var(--sp-6);
+  padding: var(--sp-8);
   background: transparent;
   border: 2px solid var(--border);
   border-radius: var(--radius-2xl);
@@ -1362,7 +1385,7 @@ body.drag-multiple .db-item.drag-source {
   height: 44px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  padding: 5px;
+  padding: var(--sp-5);
   overflow: hidden;
 }
 
@@ -1402,8 +1425,8 @@ body.drag-multiple .db-item.drag-source {
 .nav-track {
   position: relative;
   display: flex;
-  gap: 4px;
-  padding: 6px;
+  gap: var(--sp-4);
+  padding: var(--sp-6);
   pointer-events: auto;
   background: var(--surface-nav, rgba(17, 24, 39, 0.92));
   border: 1px solid var(--border);
@@ -1421,7 +1444,7 @@ body.drag-multiple .db-item.drag-source {
   color: var(--muted);
   font-size: var(--fs-lg);
   font-weight: var(--fw-semibold);
-  padding: 10px 22px;
+  padding: var(--sp-10) var(--sp-22);
   border-radius: var(--radius-pill);
   cursor: pointer;
   transition: color var(--dur-base) var(--ease);
@@ -1450,7 +1473,7 @@ body.drag-multiple .db-item.drag-source {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: var(--sp-20);
   background: var(--bg-backdrop, rgba(0, 0, 0, 0.72));
   backdrop-filter: blur(4px);
 }
@@ -1463,19 +1486,19 @@ body.drag-multiple .db-item.drag-source {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 22px 22px 0;
+  padding: var(--sp-22) var(--sp-22) 0;
 }
 
 .modal-content h3 {
-  margin: 0 0 16px;
+  margin: 0 0 var(--sp-16);
   font-size: var(--fs-3xl);
 }
 
 .form-group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-bottom: 12px;
+  gap: var(--sp-6);
+  margin-bottom: var(--sp-12);
 }
 
 .form-group label {
@@ -1492,7 +1515,7 @@ body.drag-multiple .db-item.drag-source {
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
-  padding: 10px 12px;
+  padding: var(--sp-10) var(--sp-12);
   color: var(--text);
   outline: none;
   font-family: inherit;
@@ -1506,7 +1529,7 @@ body.drag-multiple .db-item.drag-source {
 
 .form-row {
   display: flex;
-  gap: 10px;
+  gap: var(--sp-10);
 }
 
 .form-row .form-group {
@@ -1516,7 +1539,7 @@ body.drag-multiple .db-item.drag-source {
 .save-path-hint {
   font-size: var(--fs-sm);
   word-break: break-all;
-  margin: 0 0 12px;
+  margin: 0 0 var(--sp-12);
 }
 
 .modal-foot {
@@ -1525,9 +1548,9 @@ body.drag-multiple .db-item.drag-source {
   z-index: var(--z-6);
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
-  margin: 16px 0 0;
-  padding: 12px 0 calc(12px + var(--safe-bottom));
+  gap: var(--sp-8);
+  margin: var(--sp-16) 0 0;
+  padding: var(--sp-12) 0 calc(var(--sp-12) + var(--safe-bottom));
   background: transparent;
   border: none;
   pointer-events: none;
@@ -1541,15 +1564,15 @@ body.drag-multiple .db-item.drag-source {
 .col-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-bottom: 12px;
+  gap: var(--sp-6);
+  margin-bottom: var(--sp-12);
 }
 
 .col-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
+  gap: var(--sp-10);
+  padding: var(--sp-8) var(--sp-10);
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
@@ -1559,7 +1582,7 @@ body.drag-multiple .db-item.drag-source {
 .col-item label {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-8);
   font-size: var(--fs-md);
   text-transform: none;
   letter-spacing: var(--ls-none);
@@ -1583,7 +1606,7 @@ body.drag-multiple .db-item.drag-source {
 
 @media (max-width: 760px) {
   .app {
-    padding: 16px 12px calc(120px + var(--safe-bottom));
+    padding: var(--sp-16) var(--sp-12) calc(var(--sp-120) + var(--safe-bottom));
   }
 
   #view-db.active {
@@ -1595,14 +1618,14 @@ body.drag-multiple .db-item.drag-source {
     flex-direction: column;
     flex-wrap: nowrap;
     align-items: stretch;
-    gap: 6px;
-    padding: 8px 0;
+    gap: var(--sp-6);
+    padding: var(--sp-8) 0;
   }
 
   .db-row {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--sp-6);
   }
 
   .db-row-main {
@@ -1612,7 +1635,7 @@ body.drag-multiple .db-item.drag-source {
   .breadcrumb-bar {
     flex: 1 1 auto;
     min-height: 36px;
-    padding: 4px 10px;
+    padding: var(--sp-4) var(--sp-10);
     order: 0;
     flex-basis: auto;
   }
@@ -1642,7 +1665,7 @@ body.drag-multiple .db-item.drag-source {
     flex-wrap: nowrap;
     overflow-x: auto;
     overflow-y: hidden;
-    padding-bottom: 2px;
+    padding-bottom: var(--sp-2);
   }
 
   .db-row-actions > * {
@@ -1663,9 +1686,9 @@ body.drag-multiple .db-item.drag-source {
     right: 8px;
     display: none;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--sp-4);
     min-width: 190px;
-    padding: 8px;
+    padding: var(--sp-8);
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: var(--radius-2xl);
@@ -1692,12 +1715,12 @@ body.drag-multiple .db-item.drag-source {
   }
 
   .batch-actions-bar {
-    gap: 6px;
-    padding: 6px 10px;
+    gap: var(--sp-6);
+    padding: var(--sp-6) var(--sp-10);
   }
 
   .batch-actions-bar .btn-sm {
-    padding: 6px 10px;
+    padding: var(--sp-6) var(--sp-10);
   }
 
   .batch-actions-bar .btn-label {
@@ -1706,7 +1729,7 @@ body.drag-multiple .db-item.drag-source {
 
   .batch-actions-bar .folder-move-select {
     max-width: 110px;
-    padding: 6px 8px;
+    padding: var(--sp-6) var(--sp-8);
   }
 
   .table-wrap {
@@ -1730,14 +1753,14 @@ body.drag-multiple .db-item.drag-source {
   z-index: var(--z-2000);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--sp-8);
   pointer-events: none;
 }
 
 .toast {
   min-width: 200px;
   max-width: 340px;
-  padding: 12px 16px;
+  padding: var(--sp-12) var(--sp-16);
   border-radius: var(--radius-3xl);
   background: var(--surface-float, rgba(17, 24, 39, 0.96));
   border: 1px solid var(--border);
@@ -1777,12 +1800,12 @@ body.drag-multiple .db-item.drag-source {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: var(--sp-8);
+  margin-bottom: var(--sp-8);
 }
 
 .section-title {
-  margin: 22px 0 12px;
+  margin: var(--sp-22) 0 var(--sp-12);
   font-size: var(--fs-lg);
   letter-spacing: var(--ls-lg);
   text-transform: uppercase;
@@ -1793,18 +1816,18 @@ body.drag-multiple .db-item.drag-source {
 .group-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 14px;
+  gap: var(--sp-14);
 }
 
 .profile-card,
 .group-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--sp-10);
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 16px;
+  padding: var(--sp-16);
 }
 
 .profile-card-head,
@@ -1812,7 +1835,7 @@ body.drag-multiple .db-item.drag-source {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: var(--sp-10);
 }
 
 .profile-card-head h3,
@@ -1841,12 +1864,12 @@ body.drag-multiple .db-item.drag-source {
 .capacity-badges {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--sp-6);
 }
 
 .stat-badge {
   display: inline-block;
-  padding: 3px 9px;
+  padding: var(--sp-3) var(--sp-9);
   border-radius: var(--radius-pill);
   font-size: var(--fs-xs);
   background: var(--panel-2);
@@ -1900,8 +1923,8 @@ body.drag-multiple .db-item.drag-source {
 .card-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 2px;
+  gap: var(--sp-6);
+  margin-top: var(--sp-2);
 }
 
 .profile-status-normal {
@@ -1924,12 +1947,12 @@ body.drag-multiple .db-item.drag-source {
 .group-members {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--sp-6);
 }
 
 .member-chip {
   display: inline-block;
-  padding: 3px 9px;
+  padding: var(--sp-3) var(--sp-9);
   border-radius: var(--radius-pill);
   font-size: var(--fs-xs);
   background: var(--panel-2);
@@ -1939,10 +1962,10 @@ body.drag-multiple .db-item.drag-source {
 .group-profile-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--sp-6);
   max-height: 240px;
   overflow-y: auto;
-  padding: 8px;
+  padding: var(--sp-8);
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
@@ -1951,7 +1974,7 @@ body.drag-multiple .db-item.drag-source {
 .group-profile-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-8);
   font-size: var(--fs-md);
   cursor: pointer;
 }
@@ -1965,7 +1988,7 @@ body.drag-multiple .db-item.drag-source {
 .sparkline-wrap {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-8);
   height: 34px;
 }
 
@@ -1990,7 +2013,7 @@ body.drag-multiple .db-item.drag-source {
 }
 
 .site-hint {
-  margin: 6px 0 0;
+  margin: var(--sp-6) 0 0;
   font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
   letter-spacing: var(--ls-none);
@@ -2041,11 +2064,11 @@ body.drag-multiple .db-item.drag-source {
 /* ------------------------------------------------------------------ */
 
 .home-kde {
-  margin-top: 22px;
+  margin-top: var(--sp-22);
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 16px;
+  padding: var(--sp-16);
 }
 
 .home-kde-head {
@@ -2053,7 +2076,7 @@ body.drag-multiple .db-item.drag-source {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: var(--sp-10);
 }
 
 .home-kde-head .section-title {
@@ -2061,7 +2084,7 @@ body.drag-multiple .db-item.drag-source {
 }
 
 .kde-heatmap {
-  margin-top: 10px;
+  margin-top: var(--sp-10);
   overflow-x: auto;
 }
 
@@ -2080,8 +2103,8 @@ body.drag-multiple .db-item.drag-source {
 .kde-legend {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 8px;
+  gap: var(--sp-6);
+  margin-top: var(--sp-8);
   font-size: var(--fs-xs);
   color: var(--muted);
 }
@@ -2097,8 +2120,8 @@ body.drag-multiple .db-item.drag-source {
 
 .ai-badge {
   display: inline-block;
-  margin-left: 6px;
-  padding: 2px 7px;
+  margin-left: var(--sp-6);
+  padding: var(--sp-2) var(--sp-7);
   border-radius: var(--radius-pill);
   font-size: var(--fs-2xs);
   font-weight: var(--fw-semibold);
@@ -2132,17 +2155,17 @@ body.drag-multiple .db-item.drag-source {
 .rule-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 14px;
+  gap: var(--sp-14);
 }
 
 .rule-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--sp-10);
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 16px;
+  padding: var(--sp-16);
 }
 
 .rule-card.rule-inactive {
@@ -2153,7 +2176,7 @@ body.drag-multiple .db-item.drag-source {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: var(--sp-10);
 }
 
 .rule-card-head h3 {
@@ -2167,12 +2190,12 @@ body.drag-multiple .db-item.drag-source {
 .keyword-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--sp-6);
 }
 
 .keyword-chip {
   display: inline-block;
-  padding: 3px 9px;
+  padding: var(--sp-3) var(--sp-9);
   border-radius: var(--radius-pill);
   font-size: var(--fs-xs);
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
@@ -2189,15 +2212,15 @@ body.drag-multiple .db-item.drag-source {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 16px;
-  margin-bottom: 20px;
+  padding: var(--sp-16);
+  margin-bottom: var(--sp-20);
 }
 
 .watcher-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin: 10px 0;
+  gap: var(--sp-8);
+  margin: var(--sp-10) 0;
 }
 
 .watcher-actions .btn[disabled] {
@@ -2207,7 +2230,7 @@ body.drag-multiple .db-item.drag-source {
 
 @media (max-width: 560px) {
   .nav-btn {
-    padding: 10px 14px;
+    padding: var(--sp-10) var(--sp-14);
     font-size: var(--fs-md);
   }
 }
@@ -2218,8 +2241,8 @@ body.drag-multiple .db-item.drag-source {
 
 .view-toggle {
   display: inline-flex;
-  gap: 2px;
-  padding: 2px;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-2xl);
@@ -2227,7 +2250,7 @@ body.drag-multiple .db-item.drag-source {
 
 .view-toggle .icon-btn {
   width: 36px;
-  padding: 8px 0;
+  padding: var(--sp-8) 0;
   border: none;
   background: transparent;
 }
@@ -2255,7 +2278,7 @@ body.drag-multiple .db-item.drag-source {
 .seq-badge,
 .id-badge {
   display: inline-block;
-  padding: 1px 7px;
+  padding: var(--sp-1) var(--sp-7);
   border-radius: var(--radius-pill);
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
@@ -2274,7 +2297,7 @@ body.drag-multiple .db-item.drag-source {
   cursor: grab;
   color: var(--muted);
   font-size: var(--fs-xl);
-  padding: 0 4px;
+  padding: 0 var(--sp-4);
   user-select: none;
 }
 
@@ -2289,18 +2312,18 @@ body.drag-multiple .db-item.drag-source {
 .db-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 12px;
+  gap: var(--sp-12);
 }
 
 .db-grid-card {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--sp-8);
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 12px;
+  padding: var(--sp-12);
   cursor: pointer;
 }
 
@@ -2312,7 +2335,7 @@ body.drag-multiple .db-item.drag-source {
 .db-card-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-6);
 }
 
 .db-card-head .status-badge {
@@ -2341,7 +2364,7 @@ body.drag-multiple .db-item.drag-source {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   grid-auto-rows: 1fr;
-  gap: 2px;
+  gap: var(--sp-2);
   height: 132px;
   border-radius: var(--radius-xl);
   overflow: hidden;
@@ -2421,7 +2444,7 @@ body.drag-multiple .db-item.drag-source {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: var(--sp-24);
   background: var(--bg-backdrop, rgba(0, 0, 0, 0.88));
   cursor: zoom-out;
 }
@@ -2436,15 +2459,15 @@ body.drag-multiple .db-item.drag-source {
 .db-compact {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--sp-4);
 }
 
 .db-compact-row,
 .profile-compact-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
+  gap: var(--sp-10);
+  padding: var(--sp-8) var(--sp-10);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
   background: var(--panel);
@@ -2485,14 +2508,14 @@ body.drag-multiple .db-item.drag-source {
     order: 30;
     flex: 1 1 100%;
     font-size: var(--fs-xs);
-    padding-left: 2px;
+    padding-left: var(--sp-2);
   }
 }
 
 .db-compact-row .row-actions,
 .profile-compact-row .row-actions {
   display: flex;
-  gap: 4px;
+  gap: var(--sp-4);
   margin-left: auto;
 }
 
@@ -2500,7 +2523,7 @@ body.drag-multiple .db-item.drag-source {
 .group-grid.compact {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--sp-6);
 }
 
 .profile-compact-row .cooldown-line {
@@ -2523,7 +2546,7 @@ body.drag-multiple .db-item.drag-source {
 
 .form-group .profile-mode-toggle {
   display: inline-block;
-  margin-bottom: 6px;
+  margin-bottom: var(--sp-6);
   font-size: var(--fs-md);
   font-weight: var(--fw-semibold);
   letter-spacing: var(--ls-none);
@@ -2561,13 +2584,13 @@ body.drag-multiple .db-item.drag-source {
 .log-stats-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 12px;
+  gap: var(--sp-8);
+  margin-bottom: var(--sp-12);
 }
 
 .log-stat {
   display: inline-block;
-  padding: 6px 12px;
+  padding: var(--sp-6) var(--sp-12);
   border-radius: var(--radius-pill);
   font-size: var(--fs-sm);
   background: var(--panel-2);
@@ -2596,15 +2619,15 @@ body.drag-multiple .db-item.drag-source {
 .log-toolbar {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--sp-8);
   align-items: center;
-  margin-bottom: 12px;
+  margin-bottom: var(--sp-12);
 }
 
 .log-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--sp-8);
 }
 
 .log-row {
@@ -2612,10 +2635,10 @@ body.drag-multiple .db-item.drag-source {
   border-left-width: 4px;
   border-radius: var(--radius-2xl);
   background: var(--panel);
-  padding: 10px 14px;
+  padding: var(--sp-10) var(--sp-14);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--sp-6);
 }
 
 .log-row.log-error {
@@ -2642,7 +2665,7 @@ body.drag-multiple .db-item.drag-source {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-8);
   font-size: var(--fs-sm);
 }
 
@@ -2650,7 +2673,7 @@ body.drag-multiple .db-item.drag-source {
   font-weight: var(--fw-bold);
   font-size: var(--fs-xs);
   letter-spacing: var(--ls-md);
-  padding: 2px 8px;
+  padding: var(--sp-2) var(--sp-8);
   border-radius: var(--radius-md);
   background: var(--panel-2);
   border: 1px solid var(--border);
@@ -2664,7 +2687,7 @@ body.drag-multiple .db-item.drag-source {
 .log-code,
 .log-repeat {
   font-size: var(--fs-xs);
-  padding: 1px 7px;
+  padding: var(--sp-1) var(--sp-7);
   border-radius: var(--radius-pill);
   background: var(--panel-2);
   border: 1px solid var(--border);
@@ -2673,7 +2696,7 @@ body.drag-multiple .db-item.drag-source {
 
 .log-status {
   font-size: var(--fs-xs);
-  padding: 1px 8px;
+  padding: var(--sp-1) var(--sp-8);
   border-radius: var(--radius-pill);
   border: 1px solid var(--border);
 }
@@ -2716,12 +2739,12 @@ body.drag-multiple .db-item.drag-source {
 .log-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--sp-6);
 }
 
 @media (max-width: 560px) {
   .nav-btn {
-    padding: 10px 12px;
+    padding: var(--sp-10) var(--sp-12);
     font-size: var(--fs-sm);
   }
 
@@ -2735,7 +2758,7 @@ body.drag-multiple .db-item.drag-source {
 /* ================================================================== */
 
 .settings-form {
-  gap: 16px;
+  gap: var(--sp-16);
   background: transparent;
   border: none;
   padding: 0;
@@ -2748,7 +2771,7 @@ body.drag-multiple .db-item.drag-source {
   z-index: var(--z-600);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--sp-10);
   pointer-events: none;
 }
 
@@ -2759,7 +2782,7 @@ body.drag-multiple .db-item.drag-source {
 
 .settings-savebar #settingsDirty {
   pointer-events: auto;
-  padding: 6px 10px;
+  padding: var(--sp-6) var(--sp-10);
   border-radius: var(--radius-pill);
   background: var(--panel-glass, rgba(17, 24, 39, 0.94));
   border: 1px solid var(--border);
@@ -2781,13 +2804,13 @@ body.drag-multiple .db-item.drag-source {
   border: 1px solid var(--border);
   border-left: 3px solid var(--accent);
   border-radius: var(--radius);
-  padding: 16px 18px;
+  padding: var(--sp-16) var(--sp-18);
 }
 
 .settings-card-head { margin-bottom: 12px; }
 
 .settings-card-head h2 {
-  margin: 0 0 3px;
+  margin: 0 0 var(--sp-3);
   font-size: var(--fs-xl);
   letter-spacing: var(--ls-none);
   text-transform: none;
@@ -2803,13 +2826,13 @@ body.drag-multiple .db-item.drag-source {
 .settings-grid {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 12px;
+  gap: var(--sp-12);
 }
 
 @media (min-width: 900px) {
   .settings-grid {
     grid-template-columns: 1fr 1fr;
-    column-gap: 22px;
+    column-gap: var(--sp-22);
   }
   .setting-row-wide { grid-column: 1 / -1; }
 }
@@ -2818,7 +2841,7 @@ body.drag-multiple .db-item.drag-source {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--sp-12);
   font-size: var(--fs-md);
   color: var(--text);
 }
@@ -2829,8 +2852,8 @@ body.drag-multiple .db-item.drag-source {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
-  margin-top: 12px;
+  gap: var(--sp-6);
+  margin-top: var(--sp-12);
 }
 
 .setting-row-wide textarea {
@@ -2839,7 +2862,7 @@ body.drag-multiple .db-item.drag-source {
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
   color: var(--text);
-  padding: 10px 12px;
+  padding: var(--sp-10) var(--sp-12);
   font-family: ui-monospace, Consolas, monospace;
   font-size: var(--fs-md);
   outline: none;
@@ -2851,9 +2874,9 @@ body.drag-multiple .db-item.drag-source {
   top: 0;
   z-index: var(--z-20);
   display: flex;
-  gap: 4px;
-  margin: 0 0 14px;
-  padding: 4px;
+  gap: var(--sp-4);
+  margin: 0 0 var(--sp-14);
+  padding: var(--sp-4);
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-2xl);
@@ -2868,7 +2891,7 @@ body.drag-multiple .db-item.drag-source {
   color: var(--muted);
   font-size: var(--fs-md);
   font-weight: var(--fw-semibold);
-  padding: 8px 12px;
+  padding: var(--sp-8) var(--sp-12);
   border-radius: var(--radius-lg);
   cursor: pointer;
   white-space: nowrap;
@@ -2884,8 +2907,8 @@ body.drag-multiple .db-item.drag-source {
 .modal-pane.active { display: block; }
 
 .modal-section {
-  margin: 18px 0 8px;
-  padding-left: 8px;
+  margin: var(--sp-18) 0 var(--sp-8);
+  padding-left: var(--sp-8);
   font-size: var(--fs-sm);
   font-weight: var(--fw-bold);
   letter-spacing: var(--ls-md);
@@ -2910,7 +2933,7 @@ body.drag-multiple .db-item.drag-source {
 .label-help {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-6);
 }
 
 .help-icon {
@@ -2942,7 +2965,7 @@ body.drag-multiple .db-item.drag-source {
   position: fixed;
   z-index: var(--z-3500);
   max-width: 320px;
-  padding: 10px 12px;
+  padding: var(--sp-10) var(--sp-12);
   border-radius: var(--radius-xl);
   background: var(--surface-menu, rgba(17, 24, 39, 0.98));
   border: 1px solid var(--accent);
@@ -2969,10 +2992,10 @@ body.drag-multiple .db-item.drag-source {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--sp-12);
   flex-wrap: wrap;
-  margin-top: 16px;
-  padding: 12px 16px;
+  margin-top: var(--sp-16);
+  padding: var(--sp-12) var(--sp-16);
   border: 1px solid var(--accent);
   border-radius: var(--radius-xl);
   background: var(--accent-soft, rgba(249, 115, 22, 0.08));
@@ -2981,7 +3004,7 @@ body.drag-multiple .db-item.drag-source {
 .update-banner-text {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: var(--sp-8);
   flex-wrap: wrap;
 }
 
@@ -2991,22 +3014,22 @@ body.drag-multiple .db-item.drag-source {
 
 .update-banner-actions {
   display: flex;
-  gap: 8px;
+  gap: var(--sp-8);
 }
 
 /* --- 원격 접속 (QR 페어링) --------------------------------------------- */
 .remote-pair {
   display: flex;
-  gap: 16px;
+  gap: var(--sp-16);
   align-items: flex-start;
   flex-wrap: wrap;
-  margin-top: 12px;
+  margin-top: var(--sp-12);
 }
 
 .remote-qr {
   width: 180px;
   height: 180px;
-  padding: 8px;
+  padding: var(--sp-8);
   border-radius: var(--radius-2xl);
   background: var(--qr-bg, #ffffff);
 }
@@ -3016,12 +3039,12 @@ body.drag-multiple .db-item.drag-source {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--sp-6);
 }
 
 .remote-link {
   width: 100%;
-  padding: 8px 10px;
+  padding: var(--sp-8) var(--sp-10);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
   background: var(--panel-2);
@@ -3031,7 +3054,7 @@ body.drag-multiple .db-item.drag-source {
 }
 
 .remote-subhead {
-  margin: 16px 0 6px;
+  margin: var(--sp-16) 0 var(--sp-6);
   font-size: var(--fs-md);
   color: var(--muted);
   text-transform: uppercase;
@@ -3042,8 +3065,8 @@ body.drag-multiple .db-item.drag-source {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 8px 0;
+  gap: var(--sp-12);
+  padding: var(--sp-8) 0;
   border-bottom: 1px solid var(--border);
   font-size: var(--fs-md);
 }
@@ -3062,15 +3085,15 @@ body.remote-mode #serverModeBtn {
 .peer-identity {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
-  gap: 12px;
+  gap: var(--sp-12);
   align-items: end;
-  margin-bottom: 16px;
+  margin-bottom: var(--sp-16);
 }
 
 .peer-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--sp-6);
 }
 
 .peer-field-wide {
@@ -3088,7 +3111,7 @@ body.remote-mode #serverModeBtn {
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  padding: 8px 10px;
+  padding: var(--sp-8) var(--sp-10);
   word-break: break-all;
   white-space: pre-line;
 }
@@ -3097,7 +3120,7 @@ body.remote-mode #serverModeBtn {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-8);
 }
 
 .peer-token-value {
@@ -3105,8 +3128,8 @@ body.remote-mode #serverModeBtn {
 }
 
 .peer-warning {
-  margin: 12px 0 0;
-  padding: 10px 12px;
+  margin: var(--sp-12) 0 0;
+  padding: var(--sp-10) var(--sp-12);
   border: 1px solid var(--warn);
   border-radius: var(--radius-xl);
   background: var(--warn-soft-faint, rgba(234, 179, 8, 0.08));
@@ -3114,15 +3137,15 @@ body.remote-mode #serverModeBtn {
   font-size: var(--fs-md);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--sp-10);
   flex-wrap: wrap;
 }
 
 .peer-toolbar {
   display: flex;
-  gap: 8px;
+  gap: var(--sp-8);
   flex-wrap: wrap;
-  margin-bottom: 12px;
+  margin-bottom: var(--sp-12);
 }
 
 .peer-table-wrap {
@@ -3137,7 +3160,7 @@ body.remote-mode #serverModeBtn {
 
 .peer-table th,
 .peer-table td {
-  padding: 8px 10px;
+  padding: var(--sp-8) var(--sp-10);
   border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: middle;
@@ -3155,15 +3178,15 @@ body.remote-mode #serverModeBtn {
 
 .peer-actions {
   display: flex;
-  gap: 6px;
+  gap: var(--sp-6);
   flex-wrap: wrap;
 }
 
 .peer-add-form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
-  gap: 8px;
-  margin-top: 14px;
+  gap: var(--sp-8);
+  margin-top: var(--sp-14);
 }
 
 .peer-add-form input {
@@ -3171,7 +3194,7 @@ body.remote-mode #serverModeBtn {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   color: var(--text);
-  padding: 8px 10px;
+  padding: var(--sp-8) var(--sp-10);
   font-size: var(--fs-md);
   outline: none;
 }
@@ -3181,23 +3204,23 @@ body.remote-mode #serverModeBtn {
 }
 
 .peer-preview {
-  margin-top: 16px;
+  margin-top: var(--sp-16);
 }
 
 .peer-preview-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
+  gap: var(--sp-8);
+  margin-bottom: var(--sp-10);
 }
 
 .peer-progress {
-  margin-bottom: 16px;
+  margin-bottom: var(--sp-16);
 }
 
 .peer-progress-text {
-  margin: 0 0 8px;
+  margin: 0 0 var(--sp-8);
   font-size: var(--fs-md);
 }
 
@@ -3218,8 +3241,8 @@ body.remote-mode #serverModeBtn {
 .peer-report-card {
   border: 1px solid var(--border);
   border-radius: var(--radius-2xl);
-  padding: 12px 14px;
-  margin-bottom: 12px;
+  padding: var(--sp-12) var(--sp-14);
+  margin-bottom: var(--sp-12);
   background: var(--panel-2);
 }
 
@@ -3227,18 +3250,18 @@ body.remote-mode #serverModeBtn {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--sp-8);
   flex-wrap: wrap;
 }
 
 .peer-report-time {
-  margin: 4px 0 10px;
+  margin: var(--sp-4) 0 var(--sp-10);
   font-size: var(--fs-sm);
 }
 
 .peer-badge {
   font-size: var(--fs-xs);
-  padding: 2px 8px;
+  padding: var(--sp-2) var(--sp-8);
   border-radius: var(--radius-pill);
   border: 1px solid var(--border);
   white-space: nowrap;
@@ -3261,10 +3284,10 @@ body.remote-mode #serverModeBtn {
 
 .peer-report-totals {
   display: flex;
-  gap: 14px;
+  gap: var(--sp-14);
   flex-wrap: wrap;
   font-size: var(--fs-md);
-  margin-bottom: 10px;
+  margin-bottom: var(--sp-10);
 }
 
 .peer-report-totals b {
@@ -3283,7 +3306,7 @@ body.remote-mode #serverModeBtn {
 
 .peer-src-table th,
 .peer-src-table td {
-  padding: 6px 8px;
+  padding: var(--sp-6) var(--sp-8);
   border-bottom: 1px solid var(--border);
   text-align: left;
 }
@@ -3296,8 +3319,8 @@ body.remote-mode #serverModeBtn {
 .peer-errors ul,
 .peer-conflicts ul,
 .peer-unmatched-list {
-  margin: 6px 0 0;
-  padding-left: 18px;
+  margin: var(--sp-6) 0 0;
+  padding-left: var(--sp-18);
 }
 
 .peer-errors {
@@ -3305,12 +3328,12 @@ body.remote-mode #serverModeBtn {
 }
 
 .peer-unmatched {
-  margin-top: 10px;
+  margin-top: var(--sp-10);
   font-size: var(--fs-sm);
 }
 
 .peer-unmatched h4 {
-  margin: 8px 0 0;
+  margin: var(--sp-8) 0 0;
   font-size: var(--fs-sm);
   color: var(--muted);
 }
@@ -3326,12 +3349,12 @@ body.remote-mode #serverModeBtn {
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 2px 6px;
+  padding: var(--sp-2) var(--sp-6);
   word-break: break-all;
 }
 
 .friend-sub-title {
-  margin: 18px 0 8px;
+  margin: var(--sp-18) 0 var(--sp-8);
   font-size: var(--fs-md);
   font-weight: var(--fw-semibold);
   color: var(--muted);
@@ -3345,14 +3368,14 @@ body.remote-mode #serverModeBtn {
 .friend-invite-form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
-  gap: 12px;
+  gap: var(--sp-12);
   align-items: end;
 }
 
 .friend-invite-form .setting-row {
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
+  gap: var(--sp-6);
 }
 
 .friend-invite-form input {
@@ -3361,7 +3384,7 @@ body.remote-mode #serverModeBtn {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   color: var(--text);
-  padding: 8px 10px;
+  padding: var(--sp-8) var(--sp-10);
   font-size: var(--fs-md);
   outline: none;
 }
@@ -3371,8 +3394,8 @@ body.remote-mode #serverModeBtn {
 }
 
 .friend-invite-result {
-  margin-top: 14px;
-  padding: 12px 14px;
+  margin-top: var(--sp-14);
+  padding: var(--sp-12) var(--sp-14);
   border: 1px solid var(--accent);
   border-radius: var(--radius-2xl);
   background: var(--accent-soft, rgba(249, 115, 22, 0.08));
@@ -3380,12 +3403,12 @@ body.remote-mode #serverModeBtn {
 
 .friend-link-input {
   width: 100%;
-  margin: 8px 0;
+  margin: var(--sp-8) 0;
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   color: var(--text);
-  padding: 8px 10px;
+  padding: var(--sp-8) var(--sp-10);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: var(--fs-sm);
   outline: none;
@@ -3399,20 +3422,20 @@ body.remote-mode #serverModeBtn {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-8);
 }
 
 .friend-invite-list {
   display: grid;
-  gap: 8px;
+  gap: var(--sp-8);
 }
 
 .friend-invite-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
+  gap: var(--sp-10);
+  padding: var(--sp-8) var(--sp-10);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
   background: var(--panel-2);
@@ -3427,8 +3450,8 @@ body.remote-mode #serverModeBtn {
 .friend-open-form {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 8px;
+  gap: var(--sp-8);
+  margin-top: var(--sp-8);
 }
 
 .friend-open-form input {
@@ -3437,7 +3460,7 @@ body.remote-mode #serverModeBtn {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   color: var(--text);
-  padding: 8px 10px;
+  padding: var(--sp-8) var(--sp-10);
   font-size: var(--fs-md);
   outline: none;
 }
@@ -3447,7 +3470,7 @@ body.remote-mode #serverModeBtn {
 }
 
 .friend-open-result {
-  margin: 10px 0 0;
+  margin: var(--sp-10) 0 0;
   font-size: var(--fs-md);
 }
 
@@ -3464,7 +3487,7 @@ body.remote-mode #serverModeBtn {
 }
 
 .friend-request-block + .friend-request-block {
-  margin-top: 14px;
+  margin-top: var(--sp-14);
 }
 
 .friend-request-row {
@@ -3472,12 +3495,12 @@ body.remote-mode #serverModeBtn {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: var(--sp-10);
+  padding: var(--sp-10) var(--sp-12);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
   background: var(--panel-2);
-  margin-bottom: 8px;
+  margin-bottom: var(--sp-8);
 }
 
 .friend-request-main {
@@ -3487,25 +3510,25 @@ body.remote-mode #serverModeBtn {
 
 .friend-request-meta {
   font-size: var(--fs-sm);
-  margin-top: 4px;
+  margin-top: var(--sp-4);
 }
 
 .friend-request-actions {
   display: flex;
-  gap: 6px;
+  gap: var(--sp-6);
   flex-wrap: wrap;
 }
 
 .friend-list {
   display: grid;
-  gap: 14px;
+  gap: var(--sp-14);
 }
 
 .friend-card {
   border: 1px solid var(--border);
   border-radius: var(--radius-2xl);
   background: var(--panel-2);
-  padding: 14px;
+  padding: var(--sp-14);
 }
 
 .friend-card-head {
@@ -3513,14 +3536,14 @@ body.remote-mode #serverModeBtn {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: var(--sp-10);
 }
 
 .friend-title {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-8);
   min-width: 0;
   flex: 1 1 240px;
 }
@@ -3530,7 +3553,7 @@ body.remote-mode #serverModeBtn {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   color: var(--text);
-  padding: 6px 10px;
+  padding: var(--sp-6) var(--sp-10);
   font-size: var(--fs-lg);
   font-weight: var(--fw-semibold);
   outline: none;
@@ -3549,14 +3572,14 @@ body.remote-mode #serverModeBtn {
 .friend-head-badges {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-6);
   flex-wrap: wrap;
 }
 
 .friend-presence {
   font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  padding: 3px 10px;
+  padding: var(--sp-3) var(--sp-10);
   border-radius: var(--radius-pill);
   border: 1px solid var(--border);
   white-space: nowrap;
@@ -3578,20 +3601,20 @@ body.remote-mode #serverModeBtn {
 }
 
 .friend-meta {
-  margin: 8px 0 0;
+  margin: var(--sp-8) 0 0;
   font-size: var(--fs-sm);
 }
 
 .friend-allows {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
+  gap: var(--sp-6);
+  margin-top: var(--sp-8);
 }
 
 .friend-badge {
   font-size: var(--fs-xs);
-  padding: 2px 8px;
+  padding: var(--sp-2) var(--sp-8);
   border-radius: var(--radius-pill);
   border: 1px solid var(--border);
   white-space: nowrap;
@@ -3620,11 +3643,11 @@ body.remote-mode #serverModeBtn {
 }
 
 .friend-error {
-  margin: 8px 0 0;
+  margin: var(--sp-8) 0 0;
 }
 
 .friend-perms {
-  margin-top: 10px;
+  margin-top: var(--sp-10);
   font-size: var(--fs-md);
 }
 
@@ -3637,16 +3660,16 @@ body.remote-mode #serverModeBtn {
 .friend-options-row {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
-  gap: 8px;
-  margin-top: 10px;
+  gap: var(--sp-8);
+  margin-top: var(--sp-10);
 }
 
 .friend-perm {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
+  gap: var(--sp-8);
+  padding: var(--sp-6) var(--sp-10);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--panel);
@@ -3659,7 +3682,7 @@ body.remote-mode #serverModeBtn {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   color: var(--text);
-  padding: 4px 8px;
+  padding: var(--sp-4) var(--sp-8);
   font-size: var(--fs-md);
   outline: none;
 }
@@ -3667,13 +3690,13 @@ body.remote-mode #serverModeBtn {
 .friend-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 12px;
+  gap: var(--sp-6);
+  margin-top: var(--sp-12);
 }
 
 .friend-panel {
-  margin-top: 12px;
-  padding: 10px 12px;
+  margin-top: var(--sp-12);
+  padding: var(--sp-10) var(--sp-12);
   border: 1px dashed var(--border);
   border-radius: var(--radius-xl);
   font-size: var(--fs-md);
@@ -3681,21 +3704,21 @@ body.remote-mode #serverModeBtn {
 
 .friend-source-list {
   margin: 0;
-  padding-left: 18px;
+  padding-left: var(--sp-18);
 }
 
 .friend-source-list li {
-  margin-bottom: 4px;
+  margin-bottom: var(--sp-4);
 }
 
 .friend-source-list .friend-badge {
-  margin-left: 6px;
+  margin-left: var(--sp-6);
 }
 
 .friend-collect-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
-  gap: 8px;
+  gap: var(--sp-8);
 }
 
 .friend-collect-grid input {
@@ -3703,7 +3726,7 @@ body.remote-mode #serverModeBtn {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   color: var(--text);
-  padding: 8px 10px;
+  padding: var(--sp-8) var(--sp-10);
   font-size: var(--fs-md);
   outline: none;
 }
@@ -3714,15 +3737,15 @@ body.remote-mode #serverModeBtn {
 
 .friend-collect-actions {
   display: flex;
-  gap: 6px;
-  margin-top: 10px;
+  gap: var(--sp-6);
+  margin-top: var(--sp-10);
 }
 
 .friend-advanced {
-  margin-top: 16px;
+  margin-top: var(--sp-16);
   border: 1px solid var(--border);
   border-radius: var(--radius-2xl);
-  padding: 12px 14px;
+  padding: var(--sp-12) var(--sp-14);
   background: var(--panel);
 }
 
@@ -3734,7 +3757,7 @@ body.remote-mode #serverModeBtn {
 }
 
 .friend-advanced[open] > summary {
-  margin-bottom: 12px;
+  margin-bottom: var(--sp-12);
 }
 
 .friend-advanced .settings-card {
@@ -3743,9 +3766,9 @@ body.remote-mode #serverModeBtn {
 
 .nav-badge {
   display: inline-block;
-  margin-left: 6px;
+  margin-left: var(--sp-6);
   min-width: 18px;
-  padding: 0 5px;
+  padding: 0 var(--sp-5);
   border-radius: var(--radius-pill);
   background: var(--danger);
   color: #fff;
