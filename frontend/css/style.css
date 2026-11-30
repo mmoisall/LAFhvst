@@ -3086,6 +3086,12 @@ body.remote-mode #serverModeBtn {
   transition: width 0.3s ease;
 }
 
+.peer-progress-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
 .peer-report-card {
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -3166,6 +3172,7 @@ body.remote-mode #serverModeBtn {
 
 .peer-errors ul,
 .peer-conflicts ul,
+.peer-samples ul,
 .peer-unmatched-list {
   margin: 6px 0 0;
   padding-left: 18px;
@@ -3173,6 +3180,11 @@ body.remote-mode #serverModeBtn {
 
 .peer-errors {
   color: var(--danger);
+}
+
+.peer-samples {
+  margin-top: 4px;
+  font-size: 12px;
 }
 
 .peer-unmatched {
@@ -3438,7 +3450,8 @@ body.remote-mode #serverModeBtn {
   border-color: var(--success);
 }
 
-.friend-presence-offline {
+.friend-presence-offline,
+.friend-presence-token {
   color: var(--danger);
   border-color: var(--danger);
 }

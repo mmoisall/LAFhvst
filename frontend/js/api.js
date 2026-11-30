@@ -730,14 +730,25 @@
     friendSources: function (id) {
       return request("/api/friends/" + encodeId(id) + "/sources");
     },
-    friendGaps: function (id) {
-      return request("/api/friends/" + encodeId(id) + "/gaps");
+    friendGaps: function (id, sites) {
+      var query = (sites || [])
+        .filter(function (key) {
+          return Boolean(key);
+        })
+        .map(function (key) {
+          return "sites=" + encodeURIComponent(key);
+        })
+        .join("&");
+      return request("/api/friends/" + encodeId(id) + "/gaps" + (query ? "?" + query : ""));
     },
     friendSync: function (id, payload) {
       return request("/api/friends/" + encodeId(id) + "/sync", {
         method: "POST",
         body: payload || { dry_run: false }
       });
+    },
+    friendSyncStop: function () {
+      return request("/api/friends/sync/stop", { method: "POST", body: {} });
     },
     friendRequestCollect: function (id, payload) {
       return request("/api/friends/" + encodeId(id) + "/request", { method: "POST", body: payload || {} });

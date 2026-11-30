@@ -14,7 +14,7 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -167,6 +167,8 @@ DEFAULT_SETTINGS = {
     "peerNodes": [],
     "peerVerify": True,
     "peerOverwrite": False,
+    "peerConflict": "",
+    "peerAdoptRemote": False,
     "peerAutoSync": False,
     "peerAutoSyncHours": 6,
     "peerSyncAlt": True,
@@ -371,6 +373,8 @@ class PeerConfigPayload(BaseModel):
     nodes: list[PeerNodePayload] | None = None
     verify: bool | None = None
     overwrite: bool | None = None
+    conflict: str | None = None
+    adopt: bool | None = None
     auto_sync: bool | None = None
     auto_sync_hours: float | None = None
     sync_alt: bool | None = None
@@ -380,6 +384,8 @@ class PeerSyncPayload(BaseModel):
     node_id: str | None = None
     dry_run: bool = False
     overwrite: bool | None = None
+    conflict: str | None = None
+    adopt: bool | None = None
     sites: list[str] | None = None
 
 
@@ -428,6 +434,8 @@ class FriendUpdatePayload(BaseModel):
 class FriendSyncPayload(BaseModel):
     dry_run: bool = False
     overwrite: bool | None = None
+    conflict: str | None = None
+    adopt: bool | None = None
     pull: bool | None = None
     push: bool | None = None
     sites: list[str] | None = None
@@ -450,6 +458,8 @@ class FriendSettingsPayload(BaseModel):
     auto_sync: bool | None = None
     verify: bool | None = None
     overwrite: bool | None = None
+    conflict: str | None = None
+    adopt: bool | None = None
     sync_alt: bool | None = None
     name: str | None = None
     node_url: str | None = None
@@ -656,6 +666,7 @@ _REMOTE_TOKEN_AUTH_PATHS = {
     ("GET", "/api/peer/manifest"),
     ("GET", "/api/peer/file"),
     ("POST", "/api/peer/file"),
+    ("GET", "/api/peer/resume"),
     ("POST", "/api/friend/request"),
     ("POST", "/api/friend/accept"),
     ("POST", "/api/friend/remove"),
@@ -4200,6 +4211,8 @@ def _peer_config_payload(request: Request) -> dict:
         "nodes": peers,
         "verify": bool(SETTINGS.get("peerVerify", True)),
         "overwrite": bool(SETTINGS.get("peerOverwrite", False)),
+        "conflict": _sync_conflict(),
+        "adopt": _sync_adopt(),
         "auto_sync": bool(SETTINGS.get("peerAutoSync", False)),
         "auto_sync_hours": float(SETTINGS.get("peerAutoSyncHours") or 6),
         "sync_alt": bool(SETTINGS.get("peerSyncAlt", True)),
@@ -4244,12 +4257,18 @@ def _peer_after_source(site: str, key: str, directory: str, entry: dict) -> None
         pass
 
 
-def _peer_run_sync(nodes: list[dict], options: dict, progress) -> dict:
+def _peer_run_sync(nodes: list[dict], options: dict, progress, should_stop=None) -> dict:
     reports = []
     for node in nodes:
+        if should_stop is not None and should_stop():
+            break
         reports.append(
             peer_sync.sync_peer(
-                node, options, progress=progress, on_source_done=_peer_after_source
+                node,
+                options,
+                progress=progress,
+                on_source_done=_peer_after_source,
+                should_stop=should_stop,
             )
         )
     moment = datetime.now().isoformat(timespec="seconds")
@@ -4259,7 +4278,9 @@ def _peer_run_sync(nodes: list[dict], options: dict, progress) -> dict:
         peer_id = str((report.get("peer") or {}).get("id") or "")
         if peer_id.startswith("friend:"):
             try:
-                _touch_friend_synced(peer_id.split(":", 1)[1])
+                friend_id = peer_id.split(":", 1)[1]
+                _touch_friend_synced(friend_id)
+                _store_friend_report(friend_id, report)
             except Exception:
                 pass
     summary = {"at": moment, "reports": reports}
@@ -4275,9 +4296,18 @@ def _peer_start_sync(nodes: list[dict], options: dict) -> dict:
         return {"ok": False, "error": "활성화된 피어가 없습니다."}
     options = dict(options or {})
     options.setdefault("verify", bool(SETTINGS.get("peerVerify", True)))
-    if options.get("overwrite") is None:
-        options["overwrite"] = bool(SETTINGS.get("peerOverwrite", False))
+    if not str(options.get("conflict") or "").strip():
+        legacy = options.get("overwrite")
+        options["conflict"] = (
+            _sync_conflict()
+            if legacy is None
+            else peer_sync.normalize_conflict(None, bool(legacy))
+        )
+    options.pop("overwrite", None)
+    if options.get("adopt") is None:
+        options["adopt"] = _sync_adopt()
     _PEER_STATE["running"] = True
+    _PEER_STATE["stop_requested"] = False
     _PEER_STATE["progress"] = {"phase": "starting", "message": "동기화 준비", "done": 0, "total": len(selected)}
 
     def progress(event: dict) -> None:
@@ -4285,11 +4315,18 @@ def _peer_start_sync(nodes: list[dict], options: dict) -> dict:
 
     async def runner() -> None:
         try:
-            await asyncio.to_thread(_peer_run_sync, selected, options, progress)
+            await asyncio.to_thread(
+                _peer_run_sync,
+                selected,
+                options,
+                progress,
+                lambda: bool(_PEER_STATE.get("stop_requested")),
+            )
         except Exception as exc:  # pragma: no cover - 방어적
             _PEER_STATE["report"] = {"at": datetime.now().isoformat(timespec="seconds"), "error": str(exc)}
         finally:
             _PEER_STATE["running"] = False
+            _PEER_STATE["stop_requested"] = False
             _PEER_STATE["progress"] = {"phase": "idle", "message": ""}
 
     asyncio.create_task(runner())
@@ -4347,6 +4384,7 @@ def peer_sources(request: Request) -> dict:
                 "site": item["site"],
                 "key": item["key"],
                 "name": item["name"],
+                "url": item.get("url") or "",
                 "exists": bool(item.get("exists")),
             }
             for item in items
@@ -4389,7 +4427,7 @@ def peer_file(
     if path is None or not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="파일을 찾을 수 없습니다.")
     size = os.path.getsize(path)
-    sha1 = peer_sync.sha1_file(path)
+    sha1 = peer_sync.sha1_file_cached(path)
     return FileResponse(
         path,
         media_type="application/octet-stream",
@@ -4418,6 +4456,31 @@ def _peer_remove_quiet(path: str) -> None:
         pass
 
 
+@app.get("/api/peer/resume")
+def peer_resume(
+    request: Request,
+    site: str = Query(...),
+    key: str = Query(""),
+    rel: str = Query(...),
+    size: int = Query(0),
+    sha1: str = Query(""),
+) -> dict:
+    """이어 올리기 상태: 상대가 이미 받아 둔 바이트 수를 알려준다."""
+    caller = _peer_auth(request)
+    _require_permission(caller, "allow_upload")
+    target = _peer_receive_target(site, key, rel)
+    want = int(size or 0)
+    if want and os.path.isfile(target) and os.path.getsize(target) == want:
+        if not sha1 or peer_sync.sha1_file_cached(target) == str(sha1).strip().lower():
+            return {"ok": True, "offset": want, "done": True}
+    part = peer_sync.upload_part_path(target, sha1)
+    have = os.path.getsize(part) if os.path.isfile(part) else 0
+    if want and have > want:
+        # 부분 파일이 원본보다 크다 = 다른 내용이거나 깨졌다.
+        have = 0
+    return {"ok": True, "offset": have, "done": False}
+
+
 @app.post("/api/peer/file", status_code=201)
 async def peer_receive(
     request: Request,
@@ -4426,6 +4489,7 @@ async def peer_receive(
     rel: str = Query(...),
     sha1: str = Query(""),
     size: int = Query(0),
+    offset: int = Query(0),
 ) -> dict:
     caller = _peer_auth(request)
     _require_permission(caller, "allow_upload")
@@ -4433,11 +4497,19 @@ async def peer_receive(
     parent = os.path.dirname(target)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    temp = target + ".part." + uuid.uuid4().hex[:8]
+    temp = peer_sync.upload_part_path(target, sha1)
+    start = 0
     digest = hashlib.sha1()
-    written = 0
+    if offset:
+        have = os.path.getsize(temp) if os.path.isfile(temp) else 0
+        if have != int(offset):
+            raise HTTPException(
+                status_code=409, detail="이어 올리기 위치 불일치(%s != %s)" % (have, offset)
+            )
+        start = peer_sync._seed_digest(digest, temp)
+    written = start
     try:
-        with open(temp, "wb") as handle:
+        with open(temp, "ab" if start else "wb") as handle:
             async for chunk in request.stream():
                 if not chunk:
                     continue
@@ -4445,7 +4517,7 @@ async def peer_receive(
                 digest.update(chunk)
                 written += len(chunk)
     except Exception as exc:
-        _peer_remove_quiet(temp)
+        # 남은 부분은 지우지 않는다 — 다음 시도에서 이어 올린다(PART_MAX_AGE 후 정리).
         raise HTTPException(status_code=500, detail="수신 실패: %s" % exc)
     if size and int(size) != written:
         _peer_remove_quiet(temp)
@@ -4459,7 +4531,7 @@ async def peer_receive(
     except OSError as exc:
         _peer_remove_quiet(temp)
         raise HTTPException(status_code=500, detail="저장 실패: %s" % exc)
-    return {"ok": True, "rel": rel, "size": written, "sha1": actual}
+    return {"ok": True, "rel": rel, "size": written, "sha1": actual, "resumed": bool(start)}
 
 
 # ---- 로컬 설정/실행 API (loopback 전용) -----------------------------------
@@ -4487,7 +4559,11 @@ def peer_config_save(request: Request, payload: PeerConfigPayload) -> dict:
     if payload.verify is not None:
         updates["peerVerify"] = bool(payload.verify)
     if payload.overwrite is not None:
-        updates["peerOverwrite"] = bool(payload.overwrite)
+        updates.update(_conflict_updates("pull" if payload.overwrite else "skip"))
+    if payload.conflict is not None and str(payload.conflict).strip():
+        updates.update(_conflict_updates(payload.conflict))
+    if payload.adopt is not None:
+        updates["peerAdoptRemote"] = bool(payload.adopt)
     if payload.auto_sync is not None:
         updates["peerAutoSync"] = bool(payload.auto_sync)
     if payload.auto_sync_hours is not None:
@@ -4539,12 +4615,19 @@ async def peer_sync_run(request: Request, payload: PeerSyncPayload) -> dict:
         nodes = [node]
     else:
         nodes = list(SETTINGS.get("peerNodes") or [])
-    options = {"overwrite": payload.overwrite, "sites": payload.sites}
+    options = {
+        "conflict": payload.conflict,
+        "adopt": payload.adopt,
+        "sites": payload.sites,
+    }
+    if not str(options.get("conflict") or "").strip() and payload.overwrite is not None:
+        options["conflict"] = peer_sync.normalize_conflict(None, bool(payload.overwrite))
     if payload.dry_run:
         options["dry_run"] = True
-        options["overwrite"] = bool(
-            payload.overwrite if payload.overwrite is not None else SETTINGS.get("peerOverwrite")
-        )
+        if not str(options.get("conflict") or "").strip():
+            options["conflict"] = _sync_conflict()
+        if options.get("adopt") is None:
+            options["adopt"] = _sync_adopt()
         reports = await asyncio.to_thread(_peer_preview, nodes, options)
         return {"ok": True, "dry_run": True, "reports": reports}
     result = _peer_start_sync(nodes, options)
@@ -4567,6 +4650,7 @@ def peer_status(request: Request) -> dict:
     _require_local_client(request)
     return {
         "running": bool(_PEER_STATE.get("running")),
+        "stopping": bool(_PEER_STATE.get("stop_requested")),
         "progress": _PEER_STATE.get("progress") or {},
         "report": _PEER_STATE.get("report"),
         "last_sync_at": SETTINGS.get("peerLastSyncAt") or "",
@@ -4594,9 +4678,27 @@ def _friend_row(friend_id) -> "models.Friend | None":
         session.close()
 
 
+def _friend_next_sync(friend) -> str:
+    """다음 자동 동기화 예정 시각(자동 동기화가 꺼져 있으면 빈 문자열)."""
+    if not SETTINGS.get("friendAutoSync", False):
+        return ""
+    options = friends.normalize_options(models._load_json(friend.options))
+    if not options.get("auto_sync"):
+        return ""
+    last = models._naive(friend.last_sync_at)
+    hours = max(0.25, float(options.get("auto_hours") or 6))
+    if last is None:
+        return datetime.now().isoformat(timespec="seconds")
+    return (last + timedelta(hours=hours)).isoformat(timespec="seconds")
+
+
 def _friend_local_dict(friend) -> dict:
     """로컬 UI 전용(토큰 포함)."""
-    return friends.friend_to_dict(friend, _FRIEND_STATE["presence"].get(friend.id))
+    data = friends.friend_to_dict(friend, _FRIEND_STATE["presence"].get(friend.id))
+    data["last_report"] = _friend_report(friend.id)
+    data["next_auto_sync"] = _friend_next_sync(friend)
+    data["gaps_sites"] = _friend_gaps_sites(friend.id)
+    return data
 
 
 def _friend_node(friend) -> dict:
@@ -4616,6 +4718,7 @@ def _friend_call_dict(friend) -> dict:
 def _peer_state_payload() -> dict:
     return {
         "running": bool(_PEER_STATE.get("running")),
+        "stopping": bool(_PEER_STATE.get("stop_requested")),
         "progress": _PEER_STATE.get("progress") or {},
         "report": _PEER_STATE.get("report"),
         "last_sync_at": SETTINGS.get("peerLastSyncAt") or "",
@@ -4635,6 +4738,68 @@ def _touch_friend_synced(friend_id) -> None:
         session.close()
 
 
+_FRIEND_REPORT_KEY = "friendReport:%d"
+
+
+def _store_friend_report(friend_id, report: dict) -> None:
+    """친구 동기화 결과 요약을 남긴다(친구 카드에서 최근 결과를 보여주기 위함).
+
+    전체 보고서는 크기가 커서 설정에 넣지 않고, 사람이 판단할 숫자만 요약한다.
+    """
+    totals = (report or {}).get("totals") or {}
+    errors = (report or {}).get("errors") or []
+    key = _FRIEND_REPORT_KEY % int(friend_id)
+    summary = {
+        "at": datetime.now().isoformat(timespec="seconds"),
+        "ok": bool((report or {}).get("ok")),
+        "pull": int(totals.get("pull") or 0),
+        "push": int(totals.get("push") or 0),
+        "conflicts": int(totals.get("conflicts") or 0),
+        "resumed": int(totals.get("resumed") or 0),
+        "skipped": int(totals.get("skipped") or 0),
+        "cancelled": bool((report or {}).get("cancelled")),
+        "cleaned": int(totals.get("cleaned") or 0),
+        "bytes": int(totals.get("bytes") or 0),
+        "errors": len(errors),
+        "error": str(errors[0])[:200] if errors else "",
+        "adopted": len((report or {}).get("adopted") or []),
+        "adopt_disabled": str((report or {}).get("adopt_disabled") or ""),
+    }
+    SETTINGS[key] = summary
+    try:
+        models.update_app_settings({key: summary})
+    except Exception:
+        pass
+
+
+def _friend_report(friend_id) -> dict | None:
+    value = SETTINGS.get(_FRIEND_REPORT_KEY % int(friend_id))
+    return value if isinstance(value, dict) and value else None
+
+
+_FRIEND_GAPS_KEY = "friendGaps:%d"
+
+
+def _friend_gaps_sites(friend_id) -> list[str]:
+    """마지막으로 비교한 소스 필터(빈 목록 = 전체 소스)."""
+    value = SETTINGS.get(_FRIEND_GAPS_KEY % int(friend_id))
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if str(item).strip()]
+
+
+def _store_friend_gaps(friend_id, sites) -> None:
+    key = _FRIEND_GAPS_KEY % int(friend_id)
+    value = [str(item) for item in (sites or []) if str(item).strip()]
+    if SETTINGS.get(key) == value:
+        return
+    SETTINGS[key] = value
+    try:
+        models.update_app_settings({key: value})
+    except Exception:
+        pass
+
+
 def _caller_label(caller: dict) -> str:
     if caller.get("role") == "owner":
         return "소유자"
@@ -4651,7 +4816,15 @@ def _refresh_friend_presence(friend_id) -> dict:
     if friend is None:
         return {}
     payload = _friend_call_dict(friend)
-    entry: dict = {"online": False, "hidden": False, "error": None, "status": {}, "allows": {}, "node": {}}
+    entry: dict = {
+        "online": False,
+        "hidden": False,
+        "error": None,
+        "status": {},
+        "allows": {},
+        "node": {},
+        "token_invalid": False,
+    }
     try:
         data = friends.fetch_status(payload)
         entry["online"] = True
@@ -4664,6 +4837,9 @@ def _refresh_friend_presence(friend_id) -> dict:
         status = getattr(exc, "status", None)
         entry["online"] = status in (401, 403)
         entry["hidden"] = status in (401, 403)
+        # 401 은 상대가 내 토큰을 더 이상 모른다는 뜻(토큰 재발급·친구 삭제)이다.
+        # "공유를 껐다"와 구분해야 사용자가 재초대라는 조치를 할 수 있다.
+        entry["token_invalid"] = status == 401
         entry["error"] = str(exc)
     except Exception as exc:  # pragma: no cover - 방어적
         entry["error"] = str(exc)
@@ -4753,6 +4929,34 @@ async def _friend_scheduler_tick() -> None:
         await _friend_start_sync(friend_id, {}, auto=True)
 
 
+def _sync_verify() -> bool:
+    return bool(SETTINGS.get("peerVerify", True))
+
+
+def _sync_conflict(value=None) -> str:
+    """충돌 처리 정책(``skip``/``pull``/``push``).
+
+    명시 값이 없으면 전역 설정을 따르고, ``peerConflict`` 가 없는 예전 설정은
+    ``peerOverwrite`` 플래그로 해석한다.
+    """
+    if value is not None and str(value).strip():
+        return peer_sync.normalize_conflict(value)
+    stored = str(SETTINGS.get("peerConflict") or "").strip()
+    if stored:
+        return peer_sync.normalize_conflict(stored)
+    return peer_sync.normalize_conflict(None, bool(SETTINGS.get("peerOverwrite", False)))
+
+
+def _conflict_updates(value) -> dict:
+    """정책 저장 시 예전 ``peerOverwrite`` 플래그도 함께 맞춘다."""
+    policy = peer_sync.normalize_conflict(value, bool(SETTINGS.get("peerOverwrite", False)))
+    return {"peerConflict": policy, "peerOverwrite": policy == "pull"}
+
+
+def _sync_adopt() -> bool:
+    return bool(SETTINGS.get("peerAdoptRemote", False))
+
+
 def _friend_sync_flags(friend_id) -> dict:
     """친구의 접속 상태/권한으로부터 동기화 방향을 결정한다."""
     presence = _FRIEND_STATE["presence"].get(friend_id) or {}
@@ -4763,10 +4967,18 @@ def _friend_sync_flags(friend_id) -> dict:
         "online": online,
         "hidden": hidden,
         "allows": allows,
+        "token_invalid": bool(presence.get("token_invalid")),
         "pull": bool(allows.get("share_files")),
         "push": bool(allows.get("allow_upload")),
         "error": presence.get("error"),
     }
+
+
+def _friend_unreachable_text(flags: dict) -> str:
+    """친구에게 닿지 못한 이유를 사용자가 조치할 수 있는 문장으로 만든다."""
+    if flags.get("token_invalid"):
+        return "친구가 내 토큰을 인식하지 못합니다. 다시 초대/수락해 주세요."
+    return "상대 접속 상태를 확인할 수 없습니다. " + (flags.get("error") or "")
 
 
 async def _friend_start_sync(friend_id: int, payload: dict, auto: bool = False) -> dict:
@@ -4778,10 +4990,7 @@ async def _friend_start_sync(friend_id: int, payload: dict, auto: bool = False) 
     await _presence_now(friend_id)
     flags = _friend_sync_flags(friend_id)
     if not flags["online"] or flags["hidden"]:
-        return {
-            "ok": False,
-            "error": "상대 접속 상태를 확인할 수 없습니다. " + (flags.get("error") or ""),
-        }
+        return {"ok": False, "error": _friend_unreachable_text(flags)}
     pull = payload.get("pull")
     push = payload.get("push")
     if pull is None:
@@ -4791,11 +5000,17 @@ async def _friend_start_sync(friend_id: int, payload: dict, auto: bool = False) 
     if not pull and not push:
         return {"ok": False, "error": "상대가 자료 공유를 허용하지 않았습니다."}
     options = {
+        "conflict": payload.get("conflict"),
+        "adopt": payload.get("adopt"),
         "overwrite": payload.get("overwrite"),
         "sites": payload.get("sites"),
         "pull": bool(pull),
         "push": bool(push),
     }
+    if auto:
+        # 자동 동기화는 내 소스 목록을 바꾸지 않는다(소스 편입은 수동 실행 전용).
+        options["adopt"] = False
+        options["auto"] = True
     result = _peer_start_sync([_friend_node(friend)], options)
     if not result.get("ok"):
         return result
@@ -4820,6 +5035,28 @@ async def friend_request_incoming(payload: FriendRequestPayload) -> dict:
     try:
         if friends.find_friend_by_node(session, node.node_id) is not None:
             return {"ok": True, "status": "already_friends", "node": _peer_node_info()}
+        retried = (
+            session.execute(
+                select(models.FriendRequest).where(
+                    models.FriendRequest.direction == "in",
+                    models.FriendRequest.status == "pending",
+                    models.FriendRequest.node_id == node.node_id,
+                    models.FriendRequest.secret == str(payload.secret),
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if retried is not None:
+            # 응답이 유실돼 같은 요청이 다시 온 경우: 초대는 이미 소모됐지만 결과는
+            # 그대로 pending 이다. 새 요청을 만들지 않고 같은 요청을 돌려준다.
+            return {
+                "ok": True,
+                "status": "pending",
+                "request_id": retried.id,
+                "node": _peer_node_info(),
+                "retry": True,
+            }
         invites = friends.load_invites(SETTINGS)
         match = None
         for item in invites:
@@ -4899,7 +5136,27 @@ async def friend_accept_incoming(payload: FriendAcceptPayload) -> dict:
             .first()
         )
         if row is None:
-            raise HTTPException(status_code=403, detail="요청 토큰이 유효하지 않습니다.")
+            done = (
+                session.execute(
+                    select(models.FriendRequest).where(
+                        models.FriendRequest.direction == "out",
+                        models.FriendRequest.status == "accepted",
+                        models.FriendRequest.request_token == token,
+                    )
+                )
+                .scalars()
+                .first()
+            )
+            if done is None:
+                raise HTTPException(status_code=403, detail="요청 토큰이 유효하지 않습니다.")
+            # 응답이 유실돼 같은 수락 통보가 다시 온 경우: 이미 성립한 친구를 알려준다.
+            return {
+                "ok": True,
+                "friend_id": done.friend_id,
+                "node": _peer_node_info(),
+                "existing": True,
+                "retry": True,
+            }
         existing = friends.find_friend_by_node(session, node.node_id)
         if existing is not None:
             existing.url = url
@@ -5079,7 +5336,11 @@ def friends_settings(request: Request, payload: FriendSettingsPayload) -> dict:
     if payload.verify is not None:
         updates["peerVerify"] = bool(payload.verify)
     if payload.overwrite is not None:
-        updates["peerOverwrite"] = bool(payload.overwrite)
+        updates.update(_conflict_updates("pull" if payload.overwrite else "skip"))
+    if payload.conflict is not None and str(payload.conflict).strip():
+        updates.update(_conflict_updates(payload.conflict))
+    if payload.adopt is not None:
+        updates["peerAdoptRemote"] = bool(payload.adopt)
     if payload.sync_alt is not None:
         updates["peerSyncAlt"] = bool(payload.sync_alt)
     if payload.name is not None and payload.name.strip():
@@ -5097,6 +5358,8 @@ def friends_settings(request: Request, payload: FriendSettingsPayload) -> dict:
             "auto_sync": bool(SETTINGS.get("friendAutoSync", False)),
             "verify": bool(SETTINGS.get("peerVerify", True)),
             "overwrite": bool(SETTINGS.get("peerOverwrite", False)),
+            "conflict": _sync_conflict(),
+            "adopt": _sync_adopt(),
             "sync_alt": bool(SETTINGS.get("peerSyncAlt", True)),
             "node_url": str(SETTINGS.get("peerNodeUrl") or ""),
             "name": _peer_node_name(),
@@ -5144,6 +5407,8 @@ def friends_overview(request: Request) -> dict:
             "auto_sync": bool(SETTINGS.get("friendAutoSync", False)),
             "verify": bool(SETTINGS.get("peerVerify", True)),
             "overwrite": bool(SETTINGS.get("peerOverwrite", False)),
+            "conflict": _sync_conflict(),
+            "adopt": _sync_adopt(),
             "sync_alt": bool(SETTINGS.get("peerSyncAlt", True)),
             "node_url": str(SETTINGS.get("peerNodeUrl") or ""),
         },
@@ -5431,30 +5696,59 @@ async def friends_sources(request: Request, friend_id: int) -> dict:
         return {
             "ok": False,
             "hidden": status in (401, 403),
+            "token_invalid": status == 401,
             "error": str(exc),
             "sources": [],
         }
-    return {"ok": True, "hidden": False, "error": None, "sources": sources}
+    return {"ok": True, "hidden": False, "token_invalid": False, "error": None, "sources": sources}
 
 
 @app.get("/api/friends/{friend_id}/gaps")
-async def friends_gaps(request: Request, friend_id: int) -> dict:
+async def friends_gaps(
+    request: Request, friend_id: int, sites: list[str] = Query(default=[])
+) -> dict:
     _require_local_client(request)
     friend = await asyncio.to_thread(_friend_row, friend_id)
     if friend is None:
         raise HTTPException(status_code=404, detail="친구를 찾을 수 없습니다.")
+    # 마지막으로 고른 소스 필터를 기억해 다음에 패널을 열 때 그대로 쓴다.
+    await asyncio.to_thread(_store_friend_gaps, friend_id, sites)
     if not friend.their_token:
         return {"ok": False, "hidden": False, "error": "친구 토큰이 없습니다.", "report": None}
     await _presence_now(friend_id)
     flags = _friend_sync_flags(friend_id)
     if not flags["online"] or flags["hidden"]:
-        return {"ok": False, "hidden": flags["hidden"], "error": flags.get("error") or "접속 상태를 확인할 수 없습니다.", "report": None}
-    options = {"dry_run": True, "pull": flags["pull"], "push": flags["push"]}
+        return {
+            "ok": False,
+            "hidden": flags["hidden"],
+            "token_invalid": flags["token_invalid"],
+            "error": _friend_unreachable_text(flags),
+            "report": None,
+        }
+    options = {
+        "dry_run": True,
+        "pull": flags["pull"],
+        "push": flags["push"],
+        "verify": _sync_verify(),
+        "conflict": _sync_conflict(),
+        "adopt": _sync_adopt(),
+        "sites": sites or None,
+    }
     try:
         report = await asyncio.to_thread(peer_sync.sync_peer, _friend_node(friend), options)
     except peer_sync.PeerError as exc:
         return {"ok": False, "hidden": False, "error": str(exc), "report": None}
     return {"ok": report.get("ok", False), "hidden": False, "error": None, "report": report, "flags": flags}
+
+
+@app.post("/api/friends/sync/stop")
+def friends_sync_stop(request: Request) -> dict:
+    """실행 중인 동기화에 중지 요청을 남긴다 — 진행 중인 파일을 마저 보낸 뒤 멈춘다."""
+    _require_local_client(request)
+    if not _PEER_STATE.get("running"):
+        return {"ok": False, "stopping": False, "error": "실행 중인 동기화가 없습니다."}
+    _PEER_STATE["stop_requested"] = True
+    return {"ok": True, "stopping": True}
 
 
 @app.post("/api/friends/{friend_id}/sync")
@@ -5464,28 +5758,44 @@ async def friends_sync(request: Request, friend_id: int, payload: FriendSyncPayl
     if friend is None:
         raise HTTPException(status_code=404, detail="친구를 찾을 수 없습니다.")
     options = {
+        "conflict": payload.conflict,
+        "adopt": payload.adopt,
         "overwrite": payload.overwrite,
         "sites": payload.sites,
         "pull": payload.pull,
         "push": payload.push,
     }
+    if not str(options.get("conflict") or "").strip() and payload.overwrite is not None:
+        options["conflict"] = peer_sync.normalize_conflict(None, bool(payload.overwrite))
+    if options.get("adopt") is None:
+        options["adopt"] = _sync_adopt()
     if payload.dry_run:
         options["dry_run"] = True
+        options["verify"] = _sync_verify()
+        if not str(options.get("conflict") or "").strip():
+            options["conflict"] = _sync_conflict()
         await _presence_now(friend_id)
         flags = _friend_sync_flags(friend_id)
         if not flags["online"] or flags["hidden"]:
-            return {"ok": False, "error": flags.get("error") or "접속 상태를 확인할 수 없습니다.", "reports": []}
+            return {
+                "ok": False,
+                "token_invalid": flags["token_invalid"],
+                "error": _friend_unreachable_text(flags),
+                "reports": [],
+            }
         if options["pull"] is None:
             options["pull"] = flags["pull"]
         if options["push"] is None:
             options["push"] = flags["push"]
+        options.pop("overwrite", None)
         try:
             report = await asyncio.to_thread(peer_sync.sync_peer, _friend_node(friend), options)
         except peer_sync.PeerError as exc:
             return {"ok": False, "error": str(exc), "reports": []}
         return {"ok": True, "dry_run": True, "reports": [report], "flags": flags}
     result = await _friend_start_sync(friend_id, {
-        "overwrite": options["overwrite"],
+        "conflict": options["conflict"],
+        "adopt": options["adopt"],
         "sites": options["sites"],
         "pull": options["pull"],
         "push": options["push"],
