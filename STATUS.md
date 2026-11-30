@@ -85,6 +85,13 @@
   - `26cc020` (v10) border-radius 97줄 → --radius-xs/sm/md/lg/xl/2xl/3xl/4xl/pill/full 토큰 + 캐시 v77·sw v16
   - `a5eee1f` (v11) z-index 19줄 → --z-0..--z-9999 레이어 토큰 + 캐시 v78·sw v17
   - 검증: `node --check` JS 통과, CSS brace 균형(559/559·8/8), 18080 로컬 스모크 — 전 리소스 10개 200 + index ?v=78 x21(v77 잔여 0) + 신규 토큰 정의/사용 확인 + sw shell-v17. 미커밋 0.
+- 2026-11-30 19:57 KST — 개선안 v12~v16 반영 (속도 정책 2배: 검증 자유 수행). style.css 잔여 수치 리터럴 스케일 토큰화 — 타이포/간격/크기까지 하드코딩 0건.
+  - `ecfe149` (v12) font-size 124곳·font-weight 37곳·letter-spacing 13곳·line-height 5곳 → --fs-3xs..4xl/display, --fw-*, --ls-*, --lh-* 토큰 + 캐시 v79·sw v18
+  - `2f6f910` (v13) margin/padding/gap 계열 300+ 라인 px → --sp-1..--sp-120 토큰(복합값·calc 내부 포함) + 캐시 v80·sw v19
+  - `9460ef2` (v14) border 계열 101곳·opacity 16곳·backdrop blur 6곳 → --bw-thin/thick/accent/heavy, --op-*, --blur-* 토큰 + 캐시 v81·sw v20
+  - `edec8c4` (v15) width/height/min/max 69곳·top/left/right/bottom 14곳·flex 내 px 9곳 → --sz-*, --pos-* 토큰 + 캐시 v82·sw v21
+  - `4442692` (v16) transform 9곳(키프레임 rotate 포함, text-transform 제외) → --tf-lift/shift/none-x/center-y/offset/spin 토큰 + 캐시 v83·sw v22
+  - 검증: `node --check` JS 통과, CSS brace 균형(559/559·8/8), 18080 로컬 스모크 — 전 리소스 200 + index ?v=83 x21(구버전 잔여 0) + 신규 토큰 정의/사용 확인 + sw shell-v22. 미커밋 0.
 
 ## 점검이력 (7h)
 - 2026-11-13 07:30 재확인 — settings/diag 200, pid 29828. pool 3회 샘플 `in_use 1→2→3→2→2`, 세션 나이 ≤3.2s, `slow 0` → 장기 점유/누수 없음. 원인은 UI 폴링(`/api/settings`·`/api/watcher/status`·`/api/watcher/events?since=2`)이 `server.out`에 연속 기록됨. 스케줄러 0/8, 큐 0, gallery-dl 0. `server.err` 4줄 유지. 조치 없음.
