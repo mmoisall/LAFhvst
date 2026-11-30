@@ -324,6 +324,63 @@ async function main() {
   ok(toasts[toasts.length - 1].kind === "info" && toasts[toasts.length - 1].message.indexOf("Ctrl+C") >= 0,
      "수동 복사 안내: " + JSON.stringify(toasts[toasts.length - 1]));
 
+  // ⑨ 기기 이름 변경: UA 로 추정한 이름("iPhone · Safari")은 같은 기종이 둘이면 구분되지 않는다.
+  statusPayload = () => baseStatus({
+    enabled: true,
+    running: true,
+    transport: "relay",
+    url: "http://relay.example.com/h/HOSTID1234567890",
+    devices: [{ id: 9, name: "iPhone · Safari", role: "control", last_seen_at: null, last_ip: "" }],
+    pair: null
+  });
+  await globalThis.RemotePanel.refresh();
+  const deviceList = byId("remoteDeviceList");
+  ok(deviceList.innerHTML.indexOf('data-rename="9"') >= 0,
+     "기기 행에 이름 변경 버튼: " + deviceList.innerHTML);
+  ok(deviceList.innerHTML.indexOf("이름 변경") >= 0, "이름 변경 라벨");
+
+  const renameCalls = [];
+  globalThis.API.remoteRenameDevice = (id, name) => {
+    renameCalls.push([id, name]);
+    return Promise.resolve({ ok: true, device: { id: Number(id), name: name } });
+  };
+  globalThis.prompt = () => "거실 아이폰";
+  const renameButton = {
+    _handler: null,
+    addEventListener(name, handler) {
+      this._handler = handler;
+    },
+    getAttribute(name) {
+      return name === "data-rename" ? "9" : "";
+    }
+  };
+  deviceList.querySelectorAll = (selector) => (selector === "[data-rename]" ? [renameButton] : []);
+  statusCalls = 0;
+  await globalThis.RemotePanel.refresh();
+  ok(typeof renameButton._handler === "function", "이름 변경 핸들러 바인딩");
+  renameButton._handler();
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  ok(renameCalls.length === 1 && renameCalls[0][0] === "9" && renameCalls[0][1] === "거실 아이폰",
+     "이름 변경 API 호출: " + JSON.stringify(renameCalls));
+  ok(statusCalls >= 1, "이름 변경 후 기기 목록 재조회: " + statusCalls);
+
+  // ⑩ 원격 기기(폰) 화면에서는 자기 자신을 지울 수 없다 — 두 버튼 모두 숨긴다.
+  statusPayload = () => baseStatus({
+    enabled: true,
+    running: true,
+    transport: "relay",
+    url: "http://relay.example.com/h/HOSTID1234567890",
+    device: { id: 9, name: "폰", role: "control" },
+    devices: [{ id: 9, name: "폰", role: "control", last_seen_at: null, last_ip: "" }],
+    pair: null
+  });
+  await globalThis.RemotePanel.refresh();
+  ok(deviceList.innerHTML.indexOf("data-rename") < 0,
+     "원격 기기 모드에는 이름 변경 버튼 없음: " + deviceList.innerHTML);
+  ok(deviceList.innerHTML.indexOf("data-revoke") < 0, "원격 기기 모드에는 회수 버튼 없음");
+
   console.log("FAILURES: " + (failures.length ? failures.join(", ") : "none") + " (" + passed + " passed)");
   process.exitCode = failures.length ? 1 : 0;
 }

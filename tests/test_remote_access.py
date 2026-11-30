@@ -406,3 +406,110 @@ def test_other_destructive_endpoints_are_guarded(local_client, remote_client, pa
     claimed = pair_device(local_client, remote_client)
     response = remote_client.post(path, json={}, headers=auth(claimed["device_token"]))
     assert response.status_code == 403
+
+
+# --- 감사 로그: 원격 변경 작업(설계 §8) ------------------------------------
+def _audit_rows() -> list[dict]:
+    """`scope="remote"` 감사 기록(최신순)."""
+    from sqlalchemy import select
+
+    from core import database, models
+
+    session = database.get_session()
+    try:
+        rows = (
+            session.execute(
+                select(models.GdlErrorLog)
+                .where(models.GdlErrorLog.scope == "remote")
+                .order_by(models.GdlErrorLog.id.desc())
+            )
+            .scalars()
+            .all()
+        )
+        return [
+            {"message": row.message or "", "level": row.level or "", "scope": row.scope or ""}
+            for row in rows
+        ]
+    finally:
+        session.close()
+
+
+def test_remote_mutation_is_audited(local_client, remote_client):
+    """원격 기기가 일으킨 변경은 "누가 했는지" 가 로그에 남아야 한다."""
+    claimed = pair_device(local_client, remote_client, name="감사폰")
+    response = remote_client.post(
+        "/api/folders", json={"name": "감사 검증"}, headers=auth(claimed["device_token"])
+    )
+    assert response.status_code == 201, response.text
+    rows = [row for row in _audit_rows() if "POST /api/folders" in row["message"]]
+    assert rows, "원격 변경 작업이 감사 로그에 없습니다."
+    assert "감사폰" in rows[0]["message"]
+    assert "201" in rows[0]["message"]
+    assert rows[0]["level"] == "INFO"
+
+
+def test_remote_read_is_not_audited(local_client, remote_client):
+    """조회(GET)까지 남기면 감사 로그가 폴링으로 뒤덮인다."""
+    claimed = pair_device(local_client, remote_client)
+    before = len(_audit_rows())
+    assert remote_client.get(
+        "/api/settings", headers=auth(claimed["device_token"])
+    ).status_code == 200
+    assert len(_audit_rows()) == before
+
+
+def test_denied_remote_mutation_is_audited(local_client, remote_client):
+    """거부된 파괴적 시도야말로 기록이 필요하다(권한 부족 403)."""
+    claimed = pair_device(local_client, remote_client, name="거부폰")
+    response = remote_client.post(
+        "/api/explorer/batch-delete", json={"items": []}, headers=auth(claimed["device_token"])
+    )
+    assert response.status_code == 403
+    rows = [row for row in _audit_rows() if "batch-delete" in row["message"]]
+    assert rows, "거부된 원격 시도가 기록되지 않았습니다."
+    assert "403" in rows[0]["message"]
+    assert rows[0]["level"] == "WARN"
+
+
+# --- 기기 이름 변경 -------------------------------------------------------
+def test_rename_device_from_desktop(local_client, remote_client):
+    claimed = pair_device(local_client, remote_client)
+    device_id = claimed["device"]["id"]
+    response = local_client.patch(
+        "/api/remote/devices/%d" % device_id, json={"name": "거실 아이폰"}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["device"]["name"] == "거실 아이폰"
+    listed = [device["name"] for device in local_client.get("/api/remote/status").json()["devices"]]
+    assert "거실 아이폰" in listed
+
+
+def test_rename_is_rejected_for_remote_device(local_client, remote_client):
+    claimed = pair_device(local_client, remote_client)
+    response = remote_client.patch(
+        "/api/remote/devices/%d" % claimed["device"]["id"],
+        json={"name": "폰에서 바꾸기"},
+        headers=auth(claimed["device_token"]),
+    )
+    assert response.status_code == 403
+
+
+def test_rename_validates_name_and_target(local_client, remote_client):
+    claimed = pair_device(local_client, remote_client)
+    device_id = claimed["device"]["id"]
+    assert local_client.patch(
+        "/api/remote/devices/%d" % device_id, json={"name": "   "}
+    ).status_code == 422
+    assert local_client.patch(
+        "/api/remote/devices/999999", json={"name": "없는 기기"}
+    ).status_code == 404
+    assert remote_access.rename(device_id, "  ") is None
+
+
+def test_rename_keeps_revoked_device_untouched(local_client, remote_client):
+    claimed = pair_device(local_client, remote_client)
+    device_id = claimed["device"]["id"]
+    assert local_client.delete("/api/remote/devices/%d" % device_id).status_code == 200
+    assert local_client.patch(
+        "/api/remote/devices/%d" % device_id, json={"name": "회수된 기기"}
+    ).status_code == 404

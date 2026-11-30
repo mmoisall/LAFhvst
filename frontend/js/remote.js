@@ -49,17 +49,25 @@
       return;
     }
     host.innerHTML = devices.map(function (device) {
-      var revoke = isRemoteDevice()
+      var actions = isRemoteDevice()
         ? ""
-        : '<button class="btn danger" type="button" data-revoke="' + device.id + '">회수</button>';
+        : '<div class="remote-device-actions">' +
+            '<button class="btn" type="button" data-rename="' + device.id + '">이름 변경</button>' +
+            '<button class="btn danger" type="button" data-revoke="' + device.id + '">회수</button>' +
+          '</div>';
       return '<div class="remote-device">' +
         '<div><b>' + escapeHtml(device.name) + '</b>' +
         '<span class="muted"> · ' + escapeHtml(device.role) + '</span></div>' +
         '<div class="muted">마지막 접속 ' + escapeHtml(fmtTime(device.last_seen_at)) +
         (device.last_ip ? ' · ' + escapeHtml(device.last_ip) : "") + '</div>' +
-        revoke +
+        actions +
         '</div>';
     }).join("");
+    Array.prototype.forEach.call(host.querySelectorAll("[data-rename]"), function (button) {
+      button.addEventListener("click", function () {
+        renameDevice(button.getAttribute("data-rename"));
+      });
+    });
     Array.prototype.forEach.call(host.querySelectorAll("[data-revoke]"), function (button) {
       button.addEventListener("click", function () {
         revokeDevice(button.getAttribute("data-revoke"));
@@ -297,6 +305,30 @@
         }
       }
       toast("자동 복사가 막혀 있습니다. 선택된 링크를 Ctrl+C 로 복사하세요.", "info");
+    });
+  }
+
+  function renameDevice(id) {
+    var devices = (state.status && state.status.devices) || [];
+    var current = "";
+    devices.forEach(function (device) {
+      if (String(device.id) === String(id)) {
+        current = device.name || "";
+      }
+    });
+    var next = window.prompt("이 기기의 이름 (기기 목록에서 구분하는 데 씁니다)", current);
+    if (next === null) {
+      return;
+    }
+    next = next.trim();
+    if (!next || next === current) {
+      return;
+    }
+    withTimeout(window.API.remoteRenameDevice(id, next), "기기 이름 변경").then(function () {
+      toast("기기 이름을 바꿨습니다.", "success");
+      refresh();
+    }).catch(function (error) {
+      toast(error.message || "기기 이름 변경 실패", "error");
     });
   }
 

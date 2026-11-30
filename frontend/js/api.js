@@ -364,6 +364,9 @@
     remoteRevokeDevice: function (id) {
       return request("/api/remote/devices/" + encodeId(id), { method: "DELETE" });
     },
+    remoteRenameDevice: function (id, name) {
+      return request("/api/remote/devices/" + encodeId(id), { method: "PATCH", body: { name: name } });
+    },
     remoteRevokeAllDevices: function () {
       return request("/api/remote/devices", { method: "DELETE" });
     },
