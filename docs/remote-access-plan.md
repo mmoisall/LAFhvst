@@ -84,6 +84,8 @@
 
 30. **보안 헤더 · 오프라인 셸 · 홈 화면 추가**: ① §8 의 "referrer/frame/cache" 항목을 실제로 넣었다 — 모든 응답에 `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `/api/*` 응답 기본값은 `Cache-Control: no-store`(썸네일처럼 자체 캐시 정책을 이미 정한 응답은 `setdefault` 로 보존). 회귀 테스트 `test_shell_sends_security_headers`, `test_api_responses_are_not_stored`. ② 서비스 워커의 탐색 폴백이 **무조건 `index.html`** 이어서, 설치된 앱을 `pair.html` 로 열면 오프라인에서 대시보드가 뜨고 등록 안내가 사라졌다 → 요청 URL → 스코프 루트 → `index.html` 순으로 폴백하고 셸 캐시를 `v7` 로 올렸다. `tests/sw_offline.test.js`(CacheStorage/fetch 스텁, 9검사). ③ "홈 화면에 추가하면 앱처럼" 이라고 **문구만** 있고 설치 유도가 없었다 → `frontend/js/install.js` 로 `beforeinstallprompt` 를 잡아 버튼 하나를 띄우고(클릭 제스처 안에서 `prompt()`), iOS 는 공유시트 안내, standalone 이면 아무것도 표시하지 않는다. `tests/install_prompt.test.js`(24검사), `test_install_script_is_served`(서빙·로드 확인). 검증: `pytest tests` 130 · `pytest relay/tests` 44 · node 8종(pair_paste 41·base_path 9·sse 13·ui 15·pairing_link 14·e2e 54·sw_offline 9·install_prompt 24) · 연동 러너 44/44 exit 0.
 
+31. **페어링 실패 사유 구분 + QR 스캔 품질**: ① `/api/pair/claim` 이 레이트리밋으로 **거부된** 시도에도 `401 "토큰이 유효하지 않거나 만료"` 를 돌려줘, 폰 화면이 멀쩡한 링크를 두고 "QR 재발급"을 권했다. `remote_access.retry_after()`/`attempt_count()`(상태를 바꾸지 않는 조회)를 추가해, 거부된 시도는 `429` + `Retry-After` + WARN 로그(IP·60초 스로틀)로 답하고 **받아들여진 실패는 그대로 401** 로 둔다(호출 전후 창 카운터 비교로 판별 — 거부와 무효 토큰을 섞지 않는다). E2E 경로는 복호화 전에 먼저 차단해 CPU 를 쓰지 않는다. `pair.html` 은 429 에서 링크 재발급 대신 **재시도 버튼**(메모리의 같은 토큰 재사용)을 띄운다. 회귀 테스트: `test_pair_claim_is_rate_limited`(6번째가 429, 다른 IP 는 200 = 토큰 미소모), `test_retry_after_reports_remaining_window`, `test_retry_after_covers_lockout`, `tests/pair_paste.test.js` ⑬. ② QR PNG 가 `scale=6`·여백 2모듈 고정인데 패널은 180px 로 표시해, 짧은 링크는 뭉개져 확대되고 긴 E2E 링크(공개키 포함)는 모듈이 3px 미만으로 눌렸으며 **여백이 QR 규격 최소 4모듈 미만**이었다 → 심볼 크기에서 배율을 계산해 표시 폭의 2배(≈360px)에 맞추고, 여백을 4모듈로 올리고, `image-rendering: pixelated` 로 스무딩을 끈다. 회귀 테스트 `test_qr_png_keeps_spec_quiet_zone`, `test_qr_png_scale_follows_link_length`(같은 링크 = 같은 PNG). ③ QR 생성이 실패하면(segno 미설치 503, 링크 만료 404) 패널에 깨진 이미지 아이콘만 남았다 → `remote.js` 가 `onerror` 에서 이미지를 숨기고 "링크를 복사해 붙여넣으세요" 안내로 대체한다(`tests/ui_remote_panel.test.js` ⑥). 검증: `pytest tests` 134 · node 8종(pair_paste 49·ui 21·base_path 9·sse 13·pairing_link 14·e2e 54·sw_offline 9·install_prompt 24) · `py_compile`/`node --check` 통과. 셸 자산이 바뀌어 `SHELL_CACHE` `v7→v8`, 자산 쿼리 `?v=65`.
+
 ---
 
 ## 1. 목표 / 비목표
@@ -342,7 +344,7 @@ WS 바이너리 프레임 = 1바이트 타입 + 4바이트 스트림 ID + 페이
 ## 8. 보안 요구사항 체크리스트
 
 - [ ] 무인증 인터넷 노출 금지: `remoteEnabled=true` + 유효 기기 0개 → 원격 API 전체 503(loopback 예외).
-- [ ] 페어링 토큰 5분 TTL·1회용·해시 저장·실패 사유 비구분·IP 레이트리밋.
+- [x] 페어링 토큰 5분 TTL·1회용·해시 저장·실패 사유 비구분·IP 레이트리밋. (편차 31: 토큰 유효성에 대한 사유는 여전히 한 가지 401 문구로만 응답한다 — 구분하는 것은 "이 IP 가 창/잠금에 걸렸다" 뿐이고 토큰 존재 여부는 드러나지 않는다. 레이트리밋·잠금은 `test_pair_claim_is_rate_limited`, `test_retry_after_*`)
 - [x] 기기 토큰 `compare_digest` 비교(`core/remote_access.py`), 회수 즉시 401(`test_revoked_device_401`).
 - [x] 로그인/페어링 토큰이 URL 쿼리가 아니라 **fragment**로만 이동, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `/api/*` `Cache-Control: no-store`. (편차 29·30: 토큰은 읽은 즉시 주소에서 제거하고, 세 헤더는 서버 미들웨어가 모든 응답에 부여한다 — `test_shell_sends_security_headers`, `test_api_responses_are_not_stored`)
 - [ ] 원격 기본 스코프 control, `manage`는 명시적 옵트인(기본 off).
