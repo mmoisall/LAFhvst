@@ -44,6 +44,7 @@ var SHELL_ASSETS = [
   "js/pairing.js",
   "js/app.js",
   "js/remote.js",
+  "js/install.js",
   "js/nav.js",
   "manifest.webmanifest",
   "icons/icon-192.png"

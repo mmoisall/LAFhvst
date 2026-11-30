@@ -15,6 +15,13 @@
   <link rel="stylesheet" href="css/style.css?v=64">
 </head>
 <body>
+  <div id="installBanner" class="install-banner hidden" role="region" aria-label="홈 화면 추가 안내">
+    <p id="installText">홈 화면에 추가하면 앱처럼 전체 화면으로 열 수 있습니다.</p>
+    <div class="install-actions">
+      <button id="installAddBtn" class="btn primary btn-sm hidden" type="button">홈 화면에 추가</button>
+      <button id="installDismissBtn" class="btn btn-sm" type="button">닫기</button>
+    </div>
+  </div>
   <main class="app">
     <section id="view-home" class="tab-panel active">
       <header class="panel-header home-header">
@@ -1071,6 +1078,7 @@
   <script src="js/home.js?v=64"></script>
   <script src="js/update.js?v=64"></script>
   <script src="js/remote.js?v=64"></script>
+  <script src="js/install.js?v=64"></script>
   <script src="js/app.js?v=64"></script>
   <script>
     // PWA: 보안 컨텍스트(https/localhost)에서만 등록된다.

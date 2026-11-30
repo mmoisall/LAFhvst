@@ -2929,3 +2929,36 @@ body.remote-mode .nav-btn[data-tab="rules"],
 body.remote-mode #serverModeBtn {
   display: none !important;
 }
+
+/* 홈 화면 추가(A2HS) 안내 — 폰 브라우저 탭으로 열었을 때만 노출된다(js/install.js).
+   주소창을 대신할 자리에 붙여 화면을 밀어내지 않는다. */
+.install-banner {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  padding-top: calc(10px + env(safe-area-inset-top, 0px));
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--text);
+}
+
+.install-banner p {
+  margin: 0;
+  flex: 1 1 auto;
+}
+
+.install-banner.hidden {
+  display: none;
+}
+
+.install-actions {
+  display: flex;
+  gap: 8px;
+  flex: 0 0 auto;
+}
