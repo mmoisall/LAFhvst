@@ -72,6 +72,9 @@
   - `b525574` 모달·라이트박스 --bg-backdrop, .btn:hover --border-strong, 행 hover --row-hover 등 토큰화 + 캐시 v71
   - `7ff42c8` 비-dark 전용 호버 마이크로 인터랙션(위젯 리프트·버튼·DB카드) — `[data-theme]:not([data-theme=dark])` 스코프 + 캐시 v72
   - `3c7c184` 테마 스와치 키보드 내비(화살표/Home/End)·lafhvst:themechange 이벤트 + 캐시 v73
+- 2026-11-30 10:11 KST — 개선안 v7 반영 (절감 모드: 검증 1회 묶음). 상태색 시맨틱 토큰화.
+  - `1ff7e82` style.css 상태색 하드코딩 25곳 → --success/warn/danger-soft/border/soft-text/strong 토큰 + --progress-gradient (dark는 fallback이라 100% 동일), 비-dark 5테마에 테마별 상태색 정의 + 캐시 v74·sw v13
+  - 검증: `node --check` JS 통과, CSS brace 균형(559/559·8/8), 18080 로컬 스모크 1회 — 전 리소스 200 + v74·신규 토큰 확인. 미커밋 0.
   - 검증: `node --check` 전체 JS 통과, CSS brace 균형(559/559·8/8), 18080 로컬 스모크 전 페이지 200 + 토큰/버전 참조 확인. 미커밋 0.
 
 ## 점검이력 (7h)
