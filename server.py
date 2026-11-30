@@ -587,6 +587,30 @@ async def static_cache_control(request: Request, call_next):
     return response
 
 
+# 원격 배포에서는 이 앱이 외부 사이트(릴레이 `/h/<host_id>/`)로 열린다.
+# - 페어링 링크 토큰이 해시에 있어도 referrer 로 릴레이/외부 서버 로그에 남지 않게 한다
+#   (해시는 referrer 에 실리지 않지만, 경로·쿼리가 새는 경로를 미리 없앤다).
+# - 릴레이·외부 페이지가 앱을 iframe 으로 감싸 클릭재킹하는 것을 막는다.
+_SECURITY_HEADERS = {
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """모든 응답에 보안 헤더를 붙인다(설계: docs/remote-access-plan.md §8)."""
+    response = await call_next(request)
+    for name, value in _SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    # API 응답은 기기 토큰 권한 판정 결과(기기 목록·설정)를 담는다.
+    # 썸네일처럼 자체 캐시 헤더를 이미 정한 응답은 그대로 둔다.
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
 @app.middleware("http")
 async def remote_guard(request: Request, call_next):
     request.state.remote_device = None

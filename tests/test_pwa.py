@@ -99,6 +99,27 @@ def test_pair_page_scripts_are_in_shell_cache(local_client):
     assert not missing, "셸 캐시에 없는 자산: %s" % missing
 
 
+def test_shell_sends_security_headers(local_client):
+    """원격(릴레이)으로 열리는 화면은 referrer·iframe 노출을 막아야 한다.
+
+    `Referrer-Policy: no-referrer` 가 없으면 릴레이/외부 서버 로그에 접속 경로가 남고,
+    `X-Frame-Options: DENY` 가 없으면 외부 페이지가 앱을 iframe 으로 감쌀 수 있다.
+    """
+    for path in ("/", "/pair.html"):
+        response = local_client.get(path)
+        assert response.status_code == 200, path
+        assert response.headers.get("referrer-policy") == "no-referrer", (path, response.headers)
+        assert response.headers.get("x-frame-options") == "DENY", (path, response.headers)
+        assert response.headers.get("x-content-type-options") == "nosniff", (path, response.headers)
+
+
+def test_api_responses_are_not_stored(local_client):
+    """API 응답은 캐시되면 안 된다(기기 토큰 권한 결과·설정이 프록시에 남는다)."""
+    response = local_client.get("/api/version")
+    assert response.status_code == 200
+    assert response.headers.get("cache-control") == "no-store", response.headers
+
+
 def test_shell_cache_name_is_versioned(local_client):
     """셸 캐시 이름에는 버전이 있어야 한다.
 
