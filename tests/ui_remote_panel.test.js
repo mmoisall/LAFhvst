@@ -2,6 +2,8 @@
  *
  * 검증: ① 정상 상태 렌더(카드 텍스트/QR/기기 목록) ② 요청이 영구 대기하면 타임아웃 메시지로 바뀐다
  *       (증상: "상태 확인 중…" 에서 멈춤) ③ 켜기 버튼이 진행 상황/실패를 표시한다.
+ *       ④ 만료된 페어링 링크는 스스로 재조회해 새 링크로 갱신된다(막다른 길 제거)
+ *       ⑤ "기기 모두 회수" 버튼이 전체 회수 API 를 호출한다.
  *
  * 실행: node tests/ui_remote_panel.test.js
  */
@@ -52,6 +54,12 @@ function makeElement(id) {
       }
     },
     addEventListener() {},
+    focus() {
+      this._focused = true;
+    },
+    select() {
+      this._selected = true;
+    },
     removeAttribute(name) {
       if (name === "src") {
         this.src = "";
@@ -75,11 +83,19 @@ function byId(id) {
 }
 
 const timers = [];
+let execCalls = [];
+let execResult = true;
+let toasts = [];
+const navigatorStub = {};
 globalThis.document = {
   body: makeElement("body"),
   getElementById: (id) => (elements[id] === undefined ? null : elements[id]),
   querySelectorAll: () => [],
-  activeElement: null
+  activeElement: null,
+  execCommand(command) {
+    execCalls.push(command);
+    return execResult;
+  }
 };
 globalThis.window = globalThis;
 globalThis.setTimeout = (fn, ms) => {
@@ -90,34 +106,50 @@ globalThis.clearTimeout = () => {};
 globalThis.setInterval = () => 1;
 globalThis.clearInterval = () => {};
 globalThis.confirm = () => true;
-globalThis.Toast = { show: () => {} };
+// navigator 는 Node 에서 읽기 전용 전역이라 defineProperty 로 갈아 끼운다.
+Object.defineProperty(globalThis, "navigator", {
+  value: navigatorStub,
+  writable: true,
+  configurable: true
+});
+globalThis.Toast = { show: (message, kind) => { toasts.push({ message, kind }); } };
 
 // 필요한 요소를 미리 만들어 둔다(remote.js 는 byId 로만 접근).
 ["remoteStateText", "remoteToggleBtn", "remoteRotateBtn", "remoteCopyLinkBtn",
- "remoteQrImg", "remoteLinkText", "remoteUrlText", "remoteRelayUrlInput",
- "remoteDeviceList", "remoteLocalActions", "remotePairMeta", "view-settings"].forEach(byId);
+ "remoteRevokeAllBtn", "remoteQrImg", "remoteLinkText", "remoteUrlText",
+ "remoteRelayUrlInput", "remoteDeviceList", "remoteLocalActions", "remotePairMeta",
+ "remoteQrFallback", "view-settings"].forEach(byId);
 
 // --- API 스텁 --------------------------------------------------------------
 let mode = "ok";
 let enableCalled = 0;
+let statusCalls = 0;
+let revokeAllCalled = 0;
 const pending = () => new Promise(() => {}); // 영구 대기(차단/프록시 시나리오)
+
+function baseStatus(extra) {
+  return Object.assign({
+    enabled: false,
+    running: false,
+    transport: "none",
+    url: "",
+    error: "",
+    relay_url: "",
+    host_id: "HOSTID1234567890",
+    allow_destructive: false,
+    device: null,
+    devices: [],
+    pair: null
+  }, extra || {});
+}
+
+let statusPayload = () => baseStatus();
+
 globalThis.API = {
-  remoteStatus: () =>
-    mode === "hang"
-      ? pending()
-      : Promise.resolve({
-          enabled: false,
-          running: false,
-          transport: "none",
-          url: "",
-          error: "",
-          relay_url: "",
-          host_id: "HOSTID1234567890",
-          allow_destructive: false,
-          device: null,
-          devices: [],
-          pair: null
-        }),
+  remoteStatus: () => {
+    statusCalls += 1;
+    return mode === "hang" ? pending() : Promise.resolve(statusPayload());
+  },
   remoteEnable: () => {
     enableCalled += 1;
     return mode === "hang" ? pending() : Promise.resolve({ ok: true, pair: null, state: {} });
@@ -125,8 +157,12 @@ globalThis.API = {
   remoteDisable: () => (mode === "hang" ? pending() : Promise.resolve({ ok: true })),
   remoteRotate: () => (mode === "hang" ? pending() : Promise.resolve({ ok: true, pair: null })),
   remoteRevokeDevice: () => Promise.resolve({ ok: true }),
+  remoteRevokeAllDevices: () => {
+    revokeAllCalled += 1;
+    return Promise.resolve({ ok: true, revoked: 1 });
+  },
   saveSettings: () => (mode === "hang" ? pending() : Promise.resolve({})),
-  remoteQrUrl: () => "http://127.0.0.1/qr.png"
+  remoteQrUrl: (expiresAt) => "http://127.0.0.1/qr.png?e=" + (expiresAt || "now")
 };
 
 require(path.join(REPO, "frontend", "js", "remote.js"));
@@ -180,6 +216,113 @@ async function main() {
   ok(enableCalled >= 1, "정상 경로에서 enable 호출됨: " + enableCalled);
   ok(byId("remoteStateText").textContent.indexOf("꺼져") >= 0,
      "재조회로 상태 텍스트 갱신: " + byId("remoteStateText").textContent);
+
+  // ⑤ 만료된 링크 → 스스로 상태를 다시 조회해 새 링크/QR 로 갱신한다.
+  const freshExpiry = Math.floor(Date.now() / 1000) + 300;
+  let pairCalls = 0;
+  const device = { id: 7, name: "폰", role: "control", last_seen_at: null, last_ip: "" };
+  statusPayload = () => {
+    pairCalls += 1;
+    const expired = pairCalls === 1;
+    return baseStatus({
+      enabled: true,
+      running: true,
+      transport: "relay",
+      url: "http://relay.example.com/h/HOSTID1234567890",
+      devices: [device],
+      pair: expired
+        ? { link: "http://relay.example.com/h/H/pair.html#t=old", expires_at: Math.floor(Date.now() / 1000) - 5, expires_in: 0 }
+        : { link: "http://relay.example.com/h/H/pair.html#t=new", expires_at: freshExpiry, expires_in: 300 }
+    });
+  };
+  statusCalls = 0;
+  await globalThis.RemotePanel.refresh();
+  ok(byId("remoteLinkText").value.indexOf("t=new") >= 0,
+     "만료 후 새 링크로 갱신: " + byId("remoteLinkText").value);
+  ok(byId("remotePairMeta").textContent.indexOf("링크 유효 시간") >= 0,
+     "만료 후 카운트다운 복귀: " + byId("remotePairMeta").textContent);
+  ok(byId("remoteQrImg").src.indexOf("e=" + freshExpiry) >= 0,
+     "QR 주소가 새 만료 시각으로 갱신: " + byId("remoteQrImg").src);
+  ok(statusCalls >= 2, "만료 시 상태 재조회 발생: " + statusCalls);
+
+  // ⑥ QR 생성 실패(segno 미설치 503 / 링크 만료 404) → 깨진 이미지 대신 안내 + 링크 복사 유도
+  const qrImg = byId("remoteQrImg");
+  const qrFallback = byId("remoteQrFallback");
+  ok(typeof qrImg.onerror === "function", "QR 로드 실패 핸들러 바인딩");
+  qrImg.onerror();
+  ok(qrImg.classList._set.has("hidden"), "QR 실패 시 이미지 숨김");
+  ok(!qrFallback.classList._set.has("hidden"), "QR 실패 시 안내 노출");
+  ok(typeof qrImg.onload === "function", "QR 로드 성공 핸들러 바인딩");
+  qrImg.onload();
+  ok(qrFallback.classList._set.has("hidden"), "QR 성공 시 안내 숨김");
+  const indexHtml = fs.readFileSync(path.join(REPO, "frontend", "index.html"), "utf8");
+  ok(/id="remoteQrFallback"/.test(indexHtml) && indexHtml.indexOf("링크를 복사") >= 0,
+     "index.html 에 QR 실패 안내 요소·문구 존재");
+
+  // ⑦ "기기 모두 회수" 버튼 → 전체 회수 API 1회 호출
+  elements.remoteRevokeAllBtn.addEventListener = function (name, handler) {
+    this._handler = handler;
+  };
+  globalThis.RemotePanel.init();
+  ok(typeof elements.remoteRevokeAllBtn._handler === "function", "전체 회수 핸들러 바인딩");
+  elements.remoteRevokeAllBtn._handler();
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  ok(revokeAllCalled === 1, "전체 회수 API 호출: " + revokeAllCalled);
+
+  // ⑧ "링크 복사": 클립보드 API 가 없는 http LAN 접속에서도 실제로 복사한다.
+  elements.remoteCopyLinkBtn.addEventListener = function (name, handler) {
+    this._handler = handler;
+  };
+  globalThis.RemotePanel.init();
+  ok(typeof elements.remoteCopyLinkBtn._handler === "function", "링크 복사 핸들러 바인딩");
+  const linkBox = byId("remoteLinkText");
+
+  // (a) 클립보드 API 가 있으면 그것을 쓴다.
+  let clipboardText = "";
+  navigatorStub.clipboard = {
+    writeText: (text) => {
+      clipboardText = text;
+      return Promise.resolve();
+    }
+  };
+  execCalls = [];
+  toasts = [];
+  elements.remoteCopyLinkBtn._handler();
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  ok(clipboardText.indexOf("t=new") >= 0, "클립보드 API 로 링크 복사: " + clipboardText);
+  ok(execCalls.length === 0, "클립보드 API 가 있으면 execCommand 미사용");
+  ok(toasts.length > 0 && toasts[toasts.length - 1].kind === "success", "복사 성공 안내");
+
+  // (b) 클립보드 API 가 없으면(비보안 컨텍스트) execCommand 로 복사한다.
+  delete navigatorStub.clipboard;
+  execCalls = [];
+  execResult = true;
+  linkBox._selected = false;
+  toasts = [];
+  elements.remoteCopyLinkBtn._handler();
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  ok(execCalls.indexOf("copy") >= 0, "execCommand('copy') 폴백 호출: " + JSON.stringify(execCalls));
+  ok(linkBox._selected === true, "복사 전 링크 입력란 선택");
+  ok(toasts[toasts.length - 1].kind === "success", "폴백 복사 성공 안내");
+
+  // (c) 둘 다 막히면 링크를 선택해 두고 직접 복사하도록 안내한다(prompt 창 대신).
+  execCalls = [];
+  execResult = false;
+  linkBox._selected = false;
+  toasts = [];
+  elements.remoteCopyLinkBtn._handler();
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  ok(linkBox._selected === true, "수동 복사용 링크 선택");
+  ok(toasts[toasts.length - 1].kind === "info" && toasts[toasts.length - 1].message.indexOf("Ctrl+C") >= 0,
+     "수동 복사 안내: " + JSON.stringify(toasts[toasts.length - 1]));
 
   console.log("FAILURES: " + (failures.length ? failures.join(", ") : "none") + " (" + passed + " passed)");
   process.exitCode = failures.length ? 1 : 0;

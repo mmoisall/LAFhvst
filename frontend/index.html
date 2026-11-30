@@ -12,9 +12,16 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="LAFhvst">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=72">
+  <link rel="stylesheet" href="css/style.css?v=73">
 </head>
 <body>
+  <div id="installBanner" class="install-banner hidden" role="region" aria-label="홈 화면 추가 안내">
+    <p id="installText">홈 화면에 추가하면 앱처럼 전체 화면으로 열 수 있습니다.</p>
+    <div class="install-actions">
+      <button id="installAddBtn" class="btn primary btn-sm hidden" type="button">홈 화면에 추가</button>
+      <button id="installDismissBtn" class="btn btn-sm" type="button">닫기</button>
+    </div>
+  </div>
   <main class="app">
     <section id="view-home" class="tab-panel active">
       <header class="panel-header home-header">
@@ -410,9 +417,13 @@
             <button id="remoteToggleBtn" class="btn primary" type="button">원격 접속 켜기</button>
             <button id="remoteRotateBtn" class="btn" type="button">QR 재발급</button>
             <button id="remoteCopyLinkBtn" class="btn" type="button">링크 복사</button>
+            <button id="remoteRevokeAllBtn" class="btn danger" type="button">기기 모두 회수</button>
           </div>
           <div class="remote-pair">
             <img id="remoteQrImg" class="remote-qr hidden" alt="페어링 QR 코드">
+            <p id="remoteQrFallback" class="remote-qr-fallback hidden">
+              QR을 만들 수 없습니다.<br>아래 링크를 복사해 폰에서 붙여넣으세요.
+            </p>
             <div class="remote-pair-info">
               <p class="muted" id="remotePairMeta">활성 페어링 링크 없음</p>
               <p class="muted">공개 주소 <span id="remoteUrlText">-</span></p>
@@ -1346,13 +1357,13 @@
 
   <script src="js/vendor/Sortable.min.js?v=66"></script>
   <script src="js/e2e.js?v=66"></script>
-  <script src="js/api.js?v=69"></script>
+  <script src="js/api.js?v=70"></script>
   <script src="js/sites.js?v=66"></script>
   <script src="js/help.js?v=66"></script>
   <script src="js/urlsync.js?v=66"></script>
   <script src="js/nav.js?v=66"></script>
   <script src="js/modals.js?v=67"></script>
-  <script src="js/db.js?v=69"></script>
+  <script src="js/db.js?v=70"></script>
   <script src="js/profiles.js?v=66"></script>
   <script src="js/rules.js?v=66"></script>
   <script src="js/watcher.js?v=66"></script>
@@ -1361,15 +1372,23 @@
   <script src="js/peer.js?v=73"></script>
   <script src="js/home.js?v=69"></script>
   <script src="js/update.js?v=66"></script>
-  <script src="js/remote.js?v=66"></script>
+  <script src="js/remote.js?v=67"></script>
+  <script src="js/install.js?v=66"></script>
   <script src="js/app.js?v=69"></script>
   <script>
     // PWA: 보안 컨텍스트(https/localhost)에서만 등록된다.
-    if ("serviceWorker" in navigator) {
-      window.addEventListener("load", function () {
-        navigator.serviceWorker.register("/sw.js").catch(function () {});
-      });
-    }
+    // 릴레이 서브패스(`/h/<host_id>/`)에서는 그 하위에서 등록해 스코프를 맞춘다.
+    (function () {
+      var base = (window.location.pathname || "/")
+        .replace(/\/index\.html$/, "/")
+        .replace(/\/+$/, "");
+      window.LAF_BASE = base;
+      if ("serviceWorker" in navigator) {
+        window.addEventListener("load", function () {
+          navigator.serviceWorker.register((base || "") + "/sw.js").catch(function () {});
+        });
+      }
+    })();
   </script>
 </body>
 </html>

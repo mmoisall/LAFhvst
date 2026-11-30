@@ -1,7 +1,9 @@
 (function (window, document) {
   "use strict";
 
-  var state = { status: null, refreshTimer: null, countdownTimer: null };
+  var state = { status: null, refreshTimer: null, countdownTimer: null, qrKey: "", expiryRefreshAt: 0 };
+  // 만료된 링크를 다시 받아오는 최소 간격(1초 타이머가 매초 요청하지 않게).
+  var EXPIRY_REFRESH_MS = 10000;
 
   function byId(id) {
     return document.getElementById(id);
@@ -77,7 +79,8 @@
     }
     var left = Math.max(0, Math.round(pair.expires_at - Date.now() / 1000));
     if (left <= 0) {
-      el.textContent = "페어링 링크 만료됨 · QR 재발급 필요";
+      el.textContent = "페어링 링크 만료됨 · 새 링크를 발급하는 중…";
+      refreshExpiredLink();
       return;
     }
     var minutes = Math.floor(left / 60);
@@ -93,6 +96,7 @@
     var stateText = byId("remoteStateText");
     var toggleBtn = byId("remoteToggleBtn");
     var qr = byId("remoteQrImg");
+    var qrFallback = byId("remoteQrFallback");
     var linkBox = byId("remoteLinkText");
     var urlText = byId("remoteUrlText");
     var relayInput = byId("remoteRelayUrlInput");
@@ -129,12 +133,32 @@
       linkBox.value = status.pair ? status.pair.link : "";
     }
     if (qr) {
+      // QR 생성이 실패하면(segno 미설치 503, 링크 만료 404) 깨진 이미지 대신 안내를 띄운다.
+      qr.onerror = function () {
+        qr.classList.add("hidden");
+        if (qrFallback) {
+          qrFallback.classList.remove("hidden");
+        }
+      };
+      qr.onload = function () {
+        if (qrFallback) {
+          qrFallback.classList.add("hidden");
+        }
+      };
       if (status.pair) {
-        qr.src = window.API.remoteQrUrl();
+        var qrKey = window.API.remoteQrUrl(status.pair.expires_at);
+        if (state.qrKey !== qrKey) {
+          state.qrKey = qrKey;
+          qr.src = qrKey;
+        }
         qr.classList.remove("hidden");
       } else {
+        state.qrKey = "";
         qr.removeAttribute("src");
         qr.classList.add("hidden");
+        if (qrFallback) {
+          qrFallback.classList.add("hidden");
+        }
       }
     }
     renderCountdown();
@@ -172,6 +196,20 @@
       .catch(function (error) {
         setStateText(error.message || "원격 접속 상태를 불러오지 못했습니다.");
       });
+  }
+
+  function refreshExpiredLink() {
+    // 원격 접속이 켜져 있으면 서버가 상태 조회 때 만료된 링크를 자동 재발급한다.
+    // (설정 화면이 "만료됨" 에서 멈춰 기기를 추가할 수 없는 막다른 길을 없앤다.)
+    if (!state.status || !state.status.enabled) {
+      return;
+    }
+    var now = Date.now();
+    if (now - state.expiryRefreshAt < EXPIRY_REFRESH_MS) {
+      return;
+    }
+    state.expiryRefreshAt = now;
+    refresh();
   }
 
   function applyResult(payload) {
@@ -215,22 +253,51 @@
     });
   }
 
+  /**
+   * 링크를 클립보드로 복사한다. 데스크톱 앱은 보통 `http://192.168.x.x`(보안 컨텍스트 아님)
+   * 로 열려 `navigator.clipboard` 가 없다 → 예전에는 prompt 창에 링크를 띄우는 것뿐이라
+   * 실질적으로 복사가 되지 않았다. execCommand('copy') 로 실제 복사를 시도한다.
+   */
+  function copyText(text) {
+    if (window.navigator && window.navigator.clipboard && window.navigator.clipboard.writeText) {
+      return window.navigator.clipboard.writeText(text);
+    }
+    var box = byId("remoteLinkText");
+    if (box && document.execCommand) {
+      try {
+        box.focus();
+        box.select();
+        if (document.execCommand("copy")) {
+          return Promise.resolve("execCommand");
+        }
+      } catch (error) {
+        /* 아래 폴백으로 넘어간다 */
+      }
+    }
+    return Promise.reject(new Error("clipboard-unavailable"));
+  }
+
   function copyLink() {
     var pair = state.status && state.status.pair;
     if (!pair) {
       toast("활성 페어링 링크가 없습니다.", "error");
       return;
     }
-    var text = pair.link;
-    if (window.navigator.clipboard && window.navigator.clipboard.writeText) {
-      window.navigator.clipboard.writeText(text).then(function () {
-        toast("페어링 링크를 복사했습니다.", "success");
-      }).catch(function () {
-        window.prompt("페어링 링크", text);
-      });
-      return;
-    }
-    window.prompt("페어링 링크", text);
+    copyText(pair.link).then(function () {
+      toast("페어링 링크를 복사했습니다.", "success");
+    }, function () {
+      // 자동 복사가 막혀 있으면 링크를 선택해 두고 직접 복사하도록 안내한다.
+      var box = byId("remoteLinkText");
+      if (box) {
+        try {
+          box.focus();
+          box.select();
+        } catch (error) {
+          /* 선택 실패는 무시 */
+        }
+      }
+      toast("자동 복사가 막혀 있습니다. 선택된 링크를 Ctrl+C 로 복사하세요.", "info");
+    });
   }
 
   function revokeDevice(id) {
@@ -242,6 +309,23 @@
       refresh();
     }).catch(function (error) {
       toast(error.message || "기기 회수 실패", "error");
+    });
+  }
+
+  function revokeAllDevices() {
+    var count = (state.status && state.status.devices ? state.status.devices.length : 0);
+    if (!count) {
+      toast("회수할 기기가 없습니다.", "info");
+      return;
+    }
+    if (!window.confirm("등록된 기기 " + count + "대의 원격 접속을 모두 회수할까요?\n회수된 기기는 다시 페어링해야 합니다.")) {
+      return;
+    }
+    withTimeout(window.API.remoteRevokeAllDevices(), "전체 회수").then(function (payload) {
+      toast((payload && payload.revoked ? payload.revoked : count) + "대를 회수했습니다.", "success");
+      refresh();
+    }).catch(function (error) {
+      toast(error.message || "전체 회수 실패", "error");
     });
   }
 
@@ -262,6 +346,10 @@
     var copyBtn = byId("remoteCopyLinkBtn");
     if (copyBtn) {
       copyBtn.addEventListener("click", copyLink);
+    }
+    var revokeAllBtn = byId("remoteRevokeAllBtn");
+    if (revokeAllBtn) {
+      revokeAllBtn.addEventListener("click", revokeAllDevices);
     }
     refresh();
     state.countdownTimer = window.setInterval(renderCountdown, 1000);

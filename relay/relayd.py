@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import time
 from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi import FastAPI, Request, WebSocket
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.requests import ClientDisconnect
 
 from . import mux
@@ -60,9 +61,133 @@ HOP_BY_HOP = frozenset(
 
 METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"]
 
+# ── 호스트당 레이트리밋 ──────────────────────────────────────────────────
+# 토큰 버킷: 분당 `RATE_LIMIT_PER_MINUTE` 만큼 보충하고 최대 `RATE_BURST` 까지 쌓는다.
+# 폰의 폴링(4~20초)·SSE·썸네일 요청을 흡수하면서, 한 호스트(또는 탈취된 기기 토큰)가
+# 릴레이 egress 를 독점하는 것은 막는다. 상태는 메모리(재시작 시 초기화) — 계획 §5.6 (c).
+RATE_LIMIT_PER_MINUTE = int(os.environ.get("LAF_RELAY_RATE_PER_MINUTE", 600))
+RATE_BURST = int(os.environ.get("LAF_RELAY_RATE_BURST", 60))
+RATE_BUCKET_MAX = 4096
+
+
+class HostRateLimiter:
+    """`host_id` 별 토큰 버킷. 온라인 세션이 있는 호스트에만 적용한다."""
+
+    def __init__(self) -> None:
+        self._buckets: dict[str, tuple[float, float]] = {}
+        self.limited = 0
+
+    def reset(self) -> None:
+        self._buckets.clear()
+        self.limited = 0
+
+    def take(self, key: str) -> float:
+        """토큰 1개 소비. 거부되면 다음 허용까지 남은 초(>=1)를, 통과하면 0 을 돌려준다."""
+        rate = max(1, RATE_LIMIT_PER_MINUTE) / 60.0
+        burst = float(max(1, RATE_BURST))
+        now = time.monotonic()
+        tokens, stamp = self._buckets.pop(key, (burst, now))
+        tokens = min(burst, tokens + (now - stamp) * rate)
+        if tokens < 1.0:
+            self._buckets[key] = (tokens, now)
+            self.limited += 1
+            return float(max(1, math.ceil((1.0 - tokens) / rate)))
+        self._buckets[key] = (tokens - 1.0, now)
+        if len(self._buckets) > RATE_BUCKET_MAX:
+            self._prune(now)
+        return 0.0
+
+    def _prune(self, now: float) -> None:
+        """오래 손대지 않은 버킷을 버려 메모리 상한을 지킨다(임의 host_id 폭주 대비)."""
+        for key, (_tokens, stamp) in list(self._buckets.items()):
+            if now - stamp > 60.0:
+                self._buckets.pop(key, None)
+
+
+# ── 호스트당 일일 전송량 상한 ────────────────────────────────────────────
+# 레이트리밋은 순간 폭주만 막는다. 앱이 (버그로) 커다란 응답을 계속 받으면 분당
+# 600회 × 수 MB 로 하루 트래픽 요금이 폭발하므로, 호스트별 UTC 하루 누적 egress
+# (에이전트→폰 응답 본문 바이트)에 상한을 둔다. 평소 사용(400px 축소본·PWA 캐시)
+# 은 기본값에 한참 못 미치고, 사고가 나면 여기서 끊긴다. 0 이면 비활성.
+DAILY_CAP_BYTES = int(os.environ.get("LAF_RELAY_DAILY_CAP_MB", 1024)) * 1024 * 1024
+DAILY_CAP_HOST_MAX = 4096
+
+
+class DailyTransferCap:
+    """`host_id` 별 UTC 하루 누적 egress 바이트. 상한을 넘으면 새 요청을 거절한다."""
+
+    def __init__(self) -> None:
+        self._day = self._today()
+        self._used: dict[str, int] = {}
+        self.blocked = 0  # 상한 소진으로 거절한 요청 수
+        self.truncated = 0  # 상한에 걸려 중간에 끊은 스트림 수
+
+    @staticmethod
+    def _today() -> int:
+        return int(time.time() // 86400)
+
+    def reset(self) -> None:
+        self._day = self._today()
+        self._used.clear()
+        self.blocked = 0
+        self.truncated = 0
+
+    def _roll(self) -> None:
+        """UTC 날짜가 바뀌면 누적치를 비운다(자정에 자동 해제)."""
+        day = self._today()
+        if day != self._day:
+            self._day = day
+            self._used.clear()
+
+    def used(self, key: str) -> int:
+        self._roll()
+        return self._used.get(key, 0)
+
+    def exhausted(self, key: str) -> bool:
+        """이미 상한을 다 썼는지 — 새 요청을 받지 않는다."""
+        if DAILY_CAP_BYTES <= 0:
+            return False
+        return self.used(key) >= DAILY_CAP_BYTES
+
+    def charge(self, key: str, size: int) -> int:
+        """`size` 바이트 중 예산 안에서 허용되는 양을 돌려주고 누적한다."""
+        if DAILY_CAP_BYTES <= 0:
+            return size
+        self._roll()
+        used = self._used.get(key, 0)
+        allowed = min(size, max(0, DAILY_CAP_BYTES - used))
+        if allowed:
+            self._used[key] = used + allowed
+            if len(self._used) > DAILY_CAP_HOST_MAX:
+                self._prune()
+        return allowed
+
+    def _prune(self) -> None:
+        """가장 많이 쓴 호스트만 남긴다(임의 host_id 로 메모리가 늘지 않게)."""
+        keep = DAILY_CAP_HOST_MAX // 2
+        self._used = dict(sorted(self._used.items(), key=lambda kv: kv[1], reverse=True)[:keep])
+
+    @staticmethod
+    def retry_after() -> int:
+        """다음 UTC 자정까지 남은 초(최소 1)."""
+        return max(1, 86400 - int(time.time() % 86400))
+
+    def snapshot(self) -> dict[str, Any]:
+        self._roll()
+        return {
+            "cap_bytes": DAILY_CAP_BYTES,
+            "used_bytes": sum(self._used.values()),
+            "hosts": len(self._used),
+            "blocked": self.blocked,
+            "truncated": self.truncated,
+        }
+
+
 app = FastAPI(title="LAFhvst relay", docs_url=None, redoc_url=None, openapi_url=None)
 registry = Registry()
 hub = SessionHub(registry)
+limiter = HostRateLimiter()
+transfer_cap = DailyTransferCap()
 
 
 # ── 유틸 ────────────────────────────────────────────────────────────────
@@ -135,7 +260,14 @@ def _log_line(
 async def healthz() -> dict[str, Any]:
     """protocol.md §7 — 인증 없음, 본문 없음."""
     hosts, sessions, streams = hub.counts()
-    return {"ok": True, "hosts": hosts, "sessions": sessions, "streams": streams}
+    return {
+        "ok": True,
+        "hosts": hosts,
+        "sessions": sessions,
+        "streams": streams,
+        "rate_limited": limiter.limited,
+        "transfer": transfer_cap.snapshot(),
+    }
 
 
 # ── 에이전트 WS ─────────────────────────────────────────────────────────
@@ -153,9 +285,31 @@ async def proxy_http(host_id: str, request: Request, rest: str = "") -> Response
     if not is_valid_host_id(host_id):
         log.info("invalid host id path=%s", request.url.path)
         return JSONResponse({"detail": "invalid host id"}, status_code=404)
+    if not rest and not request.url.path.endswith("/"):
+        # 서브패스의 기준 URL 은 `/h/<host_id>/` 이다. 슬래시 없이 열면 앱의 상대 경로
+        # (`js/api.js`)가 `/h/js/api.js` 로 풀려 404 가 되므로 표준 리다이렉트로 맞춘다.
+        query = "?" + request.url.query if request.url.query else ""
+        return RedirectResponse(url=f"/h/{host_id}/{query}", status_code=308)
     session = hub.get(host_id)
     if session is None:
         return JSONResponse({"detail": "host offline"}, status_code=503)
+    wait = limiter.take(host_id)
+    if wait:
+        log.info("rate limited host=%s retry=%.0fs", host_id, wait)
+        return JSONResponse(
+            {"detail": "rate limited"},
+            status_code=429,
+            headers={"Retry-After": str(int(wait))},
+        )
+    if transfer_cap.exhausted(host_id):
+        # 일일 상한 소진 — UTC 자정까지 이 호스트는 응답하지 않는다(요금 폭발 방지).
+        transfer_cap.blocked += 1
+        log.info("daily transfer cap reached host=%s used=%d", host_id, transfer_cap.used(host_id))
+        return JSONResponse(
+            {"detail": "daily transfer cap reached"},
+            status_code=429,
+            headers={"Retry-After": str(transfer_cap.retry_after())},
+        )
     try:
         stream = session.open_stream()
     except TooManyStreams:
@@ -296,7 +450,19 @@ async def _iter_response(
         while True:
             kind, data = await stream.queue.get()
             if kind == "body":
-                size += len(data)
+                allowed = transfer_cap.charge(host_id, len(data))
+                if allowed < len(data):
+                    # 예산을 넘겼다 — 남은 만큼만 보내고 스트림을 끊는다(헤더는 이미 나갔다).
+                    if allowed:
+                        size += allowed
+                        yield data[:allowed]
+                    transfer_cap.truncated += 1
+                    log.warning(
+                        "daily transfer cap hit host=%s stream=%d bytes=%d", host_id, stream.id, size
+                    )
+                    session.cancel_soon(stream.id, "cap")
+                    break
+                size += allowed
                 yield data
             elif kind == "end":
                 finished = True

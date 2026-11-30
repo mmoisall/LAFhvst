@@ -5,6 +5,7 @@
 """
 
 import os
+import socket
 import sys
 import tempfile
 from pathlib import Path
@@ -63,6 +64,40 @@ def local_client():
 def remote_client():
     """같은 네트워크의 다른 기기(=원격) 클라이언트."""
     return TestClient(server.app, client=REMOTE_CLIENT)
+
+
+def free_port() -> int:
+    """임의의 빈 로컬 포트."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _port_free(port: int) -> bool:
+    try:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolated_ports():
+    """실제 앱이 17363(원격 리스너 17364)으로 떠 있어도 테스트가 충돌하지 않게 포트를 옮긴다.
+
+    E2E 내부 홉은 `SERVER_PORT + 1` 로 고정돼 있으므로 두 포트를 함께 비어 있는 것으로
+    잡는다. 고정 포트를 그대로 쓰면 개발 중 실행된 앱과 바인딩이 충돌(WinError 10048)해
+    E2E 테스트가 401/503 으로 무너진다.
+    """
+    while True:
+        base = free_port()
+        if _port_free(base + 1):
+            break
+    original = server.SERVER_PORT
+    server.SERVER_PORT = base
+    yield
+    server.SERVER_PORT = original
 
 
 def enable_remote(client) -> dict:

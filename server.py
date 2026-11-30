@@ -197,10 +197,33 @@ _e2e_counters: dict[int, int] = {}
 _e2e_counter_lock = threading.Lock()
 
 
-def _sse_message(event: str, data) -> bytes:
+def _sse_message(event: str, data, event_id: int | None = None) -> bytes:
+    prefix = "" if event_id is None else "id: %d\n" % int(event_id)
     return (
-        "event: " + event + "\ndata: " + json.dumps(data, ensure_ascii=False, default=str) + "\n\n"
+        prefix
+        + "event: "
+        + event
+        + "\ndata: "
+        + json.dumps(data, ensure_ascii=False, default=str)
+        + "\n\n"
     ).encode("utf-8")
+
+
+def _sse_resume_seq(request: Request) -> int:
+    """재연결 시 이어받을 시퀀스. 브라우저/클라이언트가 보낸 `Last-Event-ID` 를 쓴다.
+
+    이 값이 없으면 0 부터(버퍼에 남은 기록 전부) 보낸다 — 새로 접속한 화면이 과거 이벤트를
+    한 번 받아 상태를 맞추게 하기 위해서다. 재연결에서는 중복 전송을 막는다.
+    """
+    raw = ""
+    try:
+        raw = request.headers.get("last-event-id") or ""
+    except Exception:  # 헤더가 없는 대역(테스트 스텁 등)
+        return 0
+    try:
+        return max(0, int(str(raw).strip() or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 _tasks: set = set()
@@ -757,6 +780,30 @@ async def static_cache_control(request: Request, call_next):
     return response
 
 
+# 원격 배포에서는 이 앱이 외부 사이트(릴레이 `/h/<host_id>/`)로 열린다.
+# - 페어링 링크 토큰이 해시에 있어도 referrer 로 릴레이/외부 서버 로그에 남지 않게 한다
+#   (해시는 referrer 에 실리지 않지만, 경로·쿼리가 새는 경로를 미리 없앤다).
+# - 릴레이·외부 페이지가 앱을 iframe 으로 감싸 클릭재킹하는 것을 막는다.
+_SECURITY_HEADERS = {
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """모든 응답에 보안 헤더를 붙인다(설계: docs/remote-access-plan.md §8)."""
+    response = await call_next(request)
+    for name, value in _SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    # API 응답은 기기 토큰 권한 판정 결과(기기 목록·설정)를 담는다.
+    # 썸네일처럼 자체 캐시 헤더를 이미 정한 응답은 그대로 둔다.
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
 @app.middleware("http")
 async def remote_guard(request: Request, call_next):
     request.state.remote_device = None
@@ -889,6 +936,21 @@ def _remote_pair_payload() -> dict | None:
         "expires_at": state["expires_at"],
         "expires_in": state["expires_in"],
     }
+
+
+def _remote_ensure_pair_link() -> None:
+    """원격 접속이 켜져 있는 동안 페어링 링크가 항상 살아 있게 한다.
+
+    활성 토큰은 5분이면 만료된다. 재발급을 사용자 클릭에만 맡기면 데스크톱 화면이
+    만료됨 상태로 남아, 나중에 기기를 추가하려는 사용자가 이유를 알 수 없는 막다른 길에
+    빠진다. 데스크톱(loopback)에서 상태를 조회할 때 만료된 경우에만 새로 발급한다
+    (활성 토큰은 건드리지 않으므로 진행 중인 스캔을 방해하지 않는다).
+    """
+    if not SETTINGS.get("remoteEnabled"):
+        return
+    if remote_access.pair_state().get("active"):
+        return
+    remote_access.issue_pair_token()
 
 
 async def _remote_start_transport() -> dict:
@@ -1037,6 +1099,54 @@ def _e2e_keys():
     return private, public_text
 
 
+_pair_limit_log: dict[str, float] = {}
+
+
+def _pair_rate_limited(request: Request) -> None:
+    """페어링 시도가 레이트리밋에 걸렸으면 `429` + `Retry-After` 로 알린다.
+
+    `/api/pair/claim` 은 토큰 만료(401)와 시도 과다(429)를 구분해야 폰 화면이
+    "QR 재발급"을 권할지 "잠시 대기"를 권할지 정할 수 있다.
+    """
+    client_host = request.client.host if request.client else ""
+    wait = remote_access.retry_after(client_host)
+    if wait <= 0:
+        return
+    now = time.time()
+    if len(_pair_limit_log) > 512:  # 위조 IP 로 무한히 커지지 않게
+        _pair_limit_log.clear()
+    if now - _pair_limit_log.get(client_host, 0.0) > 60.0:
+        _pair_limit_log[client_host] = now
+        error_logger.log(
+            "WARN",
+            "remote",
+            "페어링 시도가 너무 많아 차단했습니다. · %s (%d초 대기)" % (client_host or "-", wait),
+            scope="remote",
+        )
+    raise HTTPException(
+        status_code=429,
+        detail="페어링 시도가 너무 많습니다. %d초 후 다시 시도하세요." % wait,
+        headers={"Retry-After": str(wait)},
+    )
+
+
+def _pair_claim(request: Request, pair_token: str, *, name: str = "",
+                user_agent: str = "", public_key: str | None = None):
+    """`remote_access.claim` 을 호출하되, 거부된 시도는 `429` 로 구분해 알린다."""
+    client_host = request.client.host if request.client else ""
+    before = remote_access.attempt_count(client_host)
+    result = remote_access.claim(
+        pair_token,
+        name=name,
+        ip=client_host,
+        user_agent=user_agent,
+        public_key=public_key,
+    )
+    if result is None and remote_access.attempt_count(client_host) <= before:
+        _pair_rate_limited(request)  # 시도 자체가 거부됨 — 토큰 문제가 아니다
+    return result
+
+
 def _pair_claim_e2e(payload: "PairClaimPayload", request: Request) -> dict:
     """E2E v2 페어링: 요청/응답 모두 페어링 토큰에서 파생한 키로 암호화한다."""
     if not remote_crypto.AVAILABLE:
@@ -1055,10 +1165,10 @@ def _pair_claim_e2e(payload: "PairClaimPayload", request: Request) -> dict:
     except Exception:
         remote_access.record_failure(client_host)
         raise HTTPException(status_code=401, detail="페어링 봉투를 복호화할 수 없습니다.")
-    result = remote_access.claim(
+    result = _pair_claim(
+        request,
         inner["token"],
         name=inner["name"],
-        ip=client_host,
         user_agent=request.headers.get("user-agent") or "",
         public_key=phone_public,
     )
@@ -1208,6 +1318,7 @@ def remote_status(request: Request) -> dict:
         "pair": None,
     }
     if device is None:  # 기기 목록/페어링 정보는 데스크톱에서만 본다
+        _remote_ensure_pair_link()
         payload["devices"] = remote_access.list_devices()
         payload["pair"] = _remote_pair_payload()
     else:
@@ -1262,6 +1373,46 @@ def remote_revoke_device(device_id: int, request: Request) -> dict:
     return {"ok": revoked}
 
 
+@app.delete("/api/remote/devices")
+def remote_revoke_all_devices(request: Request) -> dict:
+    """등록된 원격 기기를 한 번에 회수한다(분실·기기 교체 시)."""
+    _require_local_client(request)
+    revoked = remote_access.revoke_all()
+    if revoked:
+        error_logger.log(
+            "INFO", "remote", "원격 기기를 모두 회수했습니다. · %d대" % revoked, scope="remote"
+        )
+    return {"ok": True, "revoked": revoked}
+
+
+QR_QUIET_ZONE_MODULES = 4    # QR 규격 최소 여백. 2 로 두면 폰 스캔이 흔들린다.
+QR_TARGET_PIXELS = 360       # 패널 표시 폭(180px)의 2배 — 고해상도 폰에서도 모듈이 뭉개지지 않게.
+QR_MIN_SCALE = 4
+QR_MAX_SCALE = 16
+
+
+def _remote_qr_png(link: str) -> tuple[bytes, dict]:
+    """페어링 링크를 QR PNG 로 만든다. 모듈(픽셀) 크기는 링크 길이에 맞춰 정한다.
+
+    링크는 E2E 공개키가 붙으면 길어져 심볼 버전이 올라간다. 픽셀 크기를 고정하면
+    긴 링크에서 모듈이 1~2px 로 눌려 스캔이 안 되고, 짧은 링크는 흐릿하게 확대되므로
+    표시 폭의 2배에 가깝게 스케일을 계산한다.
+    """
+    import segno
+
+    qr = segno.make(link, error="m")
+    modules = qr.symbol_size(scale=1, border=QR_QUIET_ZONE_MODULES)[0]
+    scale = max(QR_MIN_SCALE, min(QR_MAX_SCALE, int(round(QR_TARGET_PIXELS / modules))))
+    buffer = io.BytesIO()
+    qr.save(buffer, kind="png", scale=scale, border=QR_QUIET_ZONE_MODULES)
+    return buffer.getvalue(), {
+        "scale": scale,
+        "border": QR_QUIET_ZONE_MODULES,
+        "modules": modules,
+        "size": modules * scale,
+    }
+
+
 @app.get("/api/remote/qr.png")
 def remote_qr(request: Request) -> Response:
     _require_local_client(request)
@@ -1269,13 +1420,11 @@ def remote_qr(request: Request) -> Response:
     if payload is None:
         raise HTTPException(status_code=404, detail="활성 페어링 링크가 없습니다.")
     try:
-        import segno
-    except Exception:
+        data, _meta = _remote_qr_png(payload["link"])
+    except ImportError:
         raise HTTPException(status_code=503, detail="segno 패키지가 필요합니다.")
-    buffer = io.BytesIO()
-    segno.make(payload["link"], error="m").save(buffer, kind="png", scale=6, border=2)
     return Response(
-        buffer.getvalue(),
+        data,
         media_type="image/png",
         headers={"Cache-Control": "no-store"},
     )
@@ -1285,13 +1434,14 @@ def remote_qr(request: Request) -> Response:
 def pair_claim(payload: PairClaimPayload, request: Request) -> dict:
     if not SETTINGS.get("remoteEnabled"):
         raise HTTPException(status_code=403, detail="원격 접속이 꺼져 있습니다.")
+    _pair_rate_limited(request)  # 복호화 전에 차단 — CPU 를 쓰지 않는다
     if int(payload.v or 1) >= 2 and payload.enc:
         return _pair_claim_e2e(payload, request)
     client_host = request.client.host if request.client else ""
-    result = remote_access.claim(
+    result = _pair_claim(
+        request,
         payload.t,
         name=payload.name,
-        ip=client_host,
         user_agent=request.headers.get("user-agent") or "",
     )
     if result is None:
@@ -1517,17 +1667,21 @@ async def api_events(request: Request) -> Response:
 
     - 하트비트를 `SSE_HEARTBEAT_SECONDS` 마다 보낸다(릴레이/프록시의 무진행 타임아웃 60초보다 짧게).
     - 동시 연결 수를 `SSE_MAX_CLIENTS` 로 제한한다(로컬 앱 보호).
+    - 감시 이벤트에는 `id:`(시퀀스)를 붙이고, 재연결 시 `Last-Event-ID` 로 이어받는다
+      (끊겼다 붙어도 같은 이벤트가 두 번 오지 않고, 그 사이 이벤트도 유실되지 않는다).
     """
     _require_scope(request, "view")
     global _sse_clients
     if _sse_clients >= SSE_MAX_CLIENTS:
         raise HTTPException(status_code=503, detail="이벤트 스트림 연결이 너무 많습니다.")
 
+    resume_seq = _sse_resume_seq(request)
+
     async def stream():
         global _sse_clients
         _sse_clients += 1
         last_dashboard = ""
-        last_seq = 0
+        last_seq = resume_seq
         last_sent = time.time()
         try:
             yield b": connected\n\n"
@@ -1551,7 +1705,7 @@ async def api_events(request: Request) -> Response:
                         sent = True
                 for event in browser_watcher.events_since(last_seq):
                     last_seq = max(last_seq, int(event.get("seq") or 0))
-                    yield _sse_message("watcher", event)
+                    yield _sse_message("watcher", event, event_id=last_seq)
                     sent = True
                 if sent:
                     last_sent = time.time()

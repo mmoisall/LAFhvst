@@ -72,6 +72,7 @@ REASON_STATUS: dict[str, int] = {
     "replaced": 502,
     "closed": 502,
     "client_gone": 499,
+    "cap": 429,
 }
 REASON_DETAIL: dict[str, str] = {
     "too_large": "request body too large",
@@ -80,6 +81,7 @@ REASON_DETAIL: dict[str, str] = {
     "timeout": "upstream timeout",
     "backpressure": "upstream backpressure",
     "client_gone": "client disconnect",
+    "cap": "daily transfer cap reached",
 }
 AGENT_REASONS = {"too_large", "timeout", "error", "cancelled"}
 

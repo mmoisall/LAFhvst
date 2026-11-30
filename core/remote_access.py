@@ -96,6 +96,41 @@ def _device_dict(row: models.RemoteDevice) -> dict:
     }
 
 
+def device_label_from_agent(user_agent: str) -> str:
+    """User-Agent 로 기기 이름을 만든다.
+
+    페어링 링크의 `n` 은 호스트 이름(LAFhvst)이라, 폰이 자기 이름을 보내지 않으면
+    기기 목록이 전부 같은 이름이 되어 **어느 기기를 회수할지 고를 수 없다**.
+    """
+    ua = (user_agent or "").lower()
+    if not ua:
+        return ""
+    platform = ""
+    if "iphone" in ua or "ipod" in ua:
+        platform = "iPhone"
+    elif "ipad" in ua:
+        platform = "iPad"
+    elif "android" in ua:
+        platform = "Android"
+    elif "windows" in ua:
+        platform = "Windows"
+    elif "macintosh" in ua or "mac os" in ua:
+        platform = "Mac"
+    elif "linux" in ua:
+        platform = "Linux"
+    browser = ""
+    for needle, label in (
+        ("edg/", "Edge"),
+        ("firefox", "Firefox"),
+        ("chrome", "Chrome"),
+        ("safari", "Safari"),
+    ):
+        if needle in ua:
+            browser = label
+            break
+    return " · ".join(part for part in (platform, browser) if part)
+
+
 class RemoteAccess:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -167,6 +202,35 @@ class RemoteAccess:
         self._claims[ip] = attempts
         return True
 
+    def retry_after(self, ip: str) -> int:
+        """지금 이 IP 가 페어링을 시도할 수 있는지 확인한다(상태를 바꾸지 않는다).
+
+        막혀 있으면 다음 시도까지 남은 초, 가능하면 0. 호출측이 `429` + `Retry-After`
+        로 응답해 "토큰이 만료됐다"와 "너무 많이 시도했다"를 구분할 수 있게 한다.
+        """
+        key = valid_ip_literal(ip) or (ip or "")[:64]
+        now = time.time()
+        with self._lock:
+            until = self._lockout.get(key, 0.0)
+            if until > now:
+                return max(1, int(round(until - now)))
+            attempts = [t for t in self._claims.get(key, []) if now - t < CLAIM_WINDOW_SECONDS]
+            if len(attempts) >= CLAIM_MAX_PER_WINDOW:
+                oldest = min(attempts)
+                return max(1, int(round(oldest + CLAIM_WINDOW_SECONDS - now)))
+        return 0
+
+    def attempt_count(self, ip: str) -> int:
+        """창 안의 최근 시도 횟수(상태를 바꾸지 않는다).
+
+        `claim` 이 이번 시도를 받아줬는지(카운터가 늘었는지) 판별하는 데 쓴다 —
+        거부된 시도를 "토큰 만료"로 잘못 안내하지 않기 위해서다.
+        """
+        key = valid_ip_literal(ip) or (ip or "")[:64]
+        now = time.time()
+        with self._lock:
+            return len([t for t in self._claims.get(key, []) if now - t < CLAIM_WINDOW_SECONDS])
+
     def _note_failure(self, ip: str) -> None:
         """호출자가 self._lock 을 보유한 상태에서만 호출한다."""
         now = time.time()
@@ -212,7 +276,9 @@ class RemoteAccess:
         session = _session()
         try:
             row = models.RemoteDevice(
-                name=(name or "").strip()[:120] or "원격 기기",
+                name=(name or "").strip()[:120]
+                or device_label_from_agent(user_agent)
+                or "원격 기기",
                 token_hash=digest(token),
                 role=DEFAULT_DEVICE_ROLE,
                 public_key=(public_key or None),
@@ -363,5 +429,7 @@ device_count = _access.device_count
 revoke = _access.revoke
 revoke_all = _access.revoke_all
 record_failure = _access.record_failure
+retry_after = _access.retry_after
+attempt_count = _access.attempt_count
 e2e_device = _access.e2e_device
 accept_counter = _access.accept_counter

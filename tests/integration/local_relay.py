@@ -64,7 +64,7 @@ def check_true(label: str, value) -> None:
     check(label, bool(value), True)
 
 
-def call(host_port, method, path, *, token=None, body=None, retries=1):
+def call(host_port, method, path, *, token=None, body=None, retries=1, capture_headers=None):
     """keep-alive 연결을 재사용해 JSON 요청을 보낸다(간헐 RST 대비 1회 재시도)."""
     for attempt in range(retries + 1):
         conn = _conns.get(host_port)
@@ -81,6 +81,8 @@ def call(host_port, method, path, *, token=None, body=None, retries=1):
         try:
             conn.request(method, path, body=data, headers=headers)
             response = conn.getresponse()
+            if capture_headers is not None:
+                capture_headers.update({k.lower(): v for k, v in response.getheaders()})
             return response.status, response.read()
         except Exception:
             try:
@@ -277,6 +279,14 @@ def run_checks(server_module, relay_base: str, host: str) -> dict:
     check("pair.html via relay", _s, 200)
     if _s != 200:
         print("    body: %r" % _b[:200])
+    # 서브패스 기준 URL: 앱 셸은 상대 경로만 써야 한다(절대 경로는 릴레이 루트로 나가 404).
+    check_true("pair.html uses relative assets", b'src="js/pairing.js' in _b)
+    check_true("pair.html uses relative manifest", b'href="manifest.webmanifest"' in _b)
+    # 슬래시 없는 `/h/<host_id>` 는 기준 URL(`/h/<host_id>/`)로 리다이렉트된다.
+    check("bare subpath redirect", call(relay, "GET", prefix)[0], 308)
+    _s, _b = call(relay, "GET", prefix + "/js/api.js")
+    check("api.js via relay subpath", _s, 200)
+    check_true("api.js is the app script", b"window.API" in _b)
     _s, _b = call(relay, "GET", prefix + "/api/version")
     check("api/version via relay", _s, 200)
     if _s != 200:
@@ -388,7 +398,62 @@ def run_checks(server_module, relay_base: str, host: str) -> dict:
     finally:
         receiver.close()
 
-    print("[7] 기기 회수 / 원격 접속 끄기")
+    print("[7] 릴레이 일일 전송량 상한")
+    # 실제 릴레이를 통과시키며 상한을 재현한다. 상한은 모듈 전역이라 다른 항목에 영향이
+    # 없도록 이 블록 안에서만 낮췄다가 되돌린다(운영 기본값은 1024 MiB/일).
+    from relay import relayd
+
+    previous_cap = relayd.DAILY_CAP_BYTES
+    relayd.transfer_cap.reset()
+    relayd.DAILY_CAP_BYTES = 8  # /api/version 본문보다 작게 → 첫 응답에서 예산 소진
+    try:
+        status_code, raw = call(relay, "GET", prefix + "/api/version", token=device_token)
+        check("cap: 헤더는 그대로 200", status_code, 200)
+        check_true("cap: 본문이 예산에서 절단됨(%d bytes)" % len(raw), 0 < len(raw) <= 8)
+        check(
+            "cap: 예산 소진 후 429",
+            call(relay, "GET", prefix + "/api/version", token=device_token)[0],
+            429,
+        )
+        health = json.loads(call(relay, "GET", "/healthz")[1])
+        transfer = health.get("transfer") or {}
+        check("cap: healthz blocked", transfer.get("blocked"), 1)
+        check("cap: healthz used_bytes", transfer.get("used_bytes"), 8)
+    finally:
+        relayd.DAILY_CAP_BYTES = previous_cap
+        relayd.transfer_cap.reset()
+
+    print("[8] 페어링 시도 과다(429) 구분")
+    # 레이트리밋은 401(토큰 만료)과 구분돼야 폰 화면이 "QR 재발급"이 아니라 "잠시 후 재시도"를
+    # 안내한다. 앞선 단계들이 같은 IP 로 이미 시도했으므로 창을 비우고 시작한다.
+    from core import remote_access as access
+
+    access.reset_limits()
+    fresh_pair = json.loads(call(app, "POST", "/api/remote/rotate", body={})[1])["pair"]
+    fresh_token = fresh_pair["link"].split("#t=")[1].split("&")[0]
+    allowed = [
+        call(relay, "POST", prefix + "/api/pair/claim", body={"t": "wrong"})[0]
+        for _ in range(access.CLAIM_MAX_PER_WINDOW)
+    ]
+    check("rate: 창 안의 실패는 401(재발급 안내)", set(allowed), {401})
+    headers: dict = {}
+    blocked, raw = call(
+        relay, "POST", prefix + "/api/pair/claim", body={"t": "wrong"}, capture_headers=headers
+    )
+    check("rate: 초과분은 429", blocked, 429)
+    check_true(
+        "rate: Retry-After 전달(%r)" % headers.get("retry-after"),
+        int(headers.get("retry-after") or 0) >= 1,
+    )
+    check_true("rate: 사유 문구", "너무 많" in raw.decode("utf-8", "ignore"))
+    access.reset_limits()  # 차단이 다음 단계나 정상 페어링을 막지 않는다
+    check(
+        "rate: 차단 후에도 새 링크로 등록(토큰 미소모)",
+        call(relay, "POST", prefix + "/api/pair/claim", body={"t": fresh_token, "name": "차단 후 폰"})[0],
+        200,
+    )
+
+    print("[9] 기기 회수 / 원격 접속 끄기")
     check("revoke v1 device", call(app, "DELETE", "/api/remote/devices/%d" % json.loads(
         call(app, "GET", "/api/remote/status")[1]
     )["devices"][0]["id"])[0], 200)

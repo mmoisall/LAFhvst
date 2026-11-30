@@ -20,6 +20,18 @@
     e621: "var(--site-e621)"
   };
 
+  // 앱이 서브패스(릴레이 `/h/<host_id>/`)에 마운트돼도 API 경로가 맞도록 base 를 역산한다.
+  var BASE_URL = (function () {
+    var script = document.currentScript;
+    if (script && script.src) {
+      var index = script.src.indexOf("/js/recommend.js");
+      if (index > 0) {
+        return script.src.slice(0, index);
+      }
+    }
+    return window.location.origin;
+  })();
+
   function byId(id) {
     return document.getElementById(id);
   }
@@ -282,7 +294,7 @@
       config.headers = { "Content-Type": "application/json" };
       config.body = JSON.stringify(options.body);
     }
-    return fetch(window.location.origin + path, config).then(function (response) {
+    return fetch(BASE_URL + path, config).then(function (response) {
       return response.json().catch(function () {
         return {};
       }).then(function (data) {

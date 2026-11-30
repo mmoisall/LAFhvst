@@ -92,6 +92,42 @@ def _token_hashes() -> list[str]:
         session.close()
 
 
+def test_pair_claim_names_device_from_user_agent(local_client, remote_client):
+    """폰이 이름을 보내지 않으면 UA 로 이름을 지어 기기 목록에서 구분할 수 있게 한다."""
+    payload = enable_remote(local_client)
+    token = pair_token_from_link(payload["pair"]["link"])
+    iphone = {
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+        "Version/17.0 Mobile/15E148 Safari/604.1"
+    }
+    claimed = remote_client.post("/api/pair/claim", json={"t": token}, headers=iphone)
+    assert claimed.status_code == 200
+    assert claimed.json()["device"]["name"] == "iPhone · Safari"
+    devices = local_client.get("/api/remote/status").json()["devices"]
+    assert [device["name"] for device in devices] == ["iPhone · Safari"]
+
+    # 기기가 준 이름이 있으면 그 이름을 그대로 쓴다(사용자 지정 이름 보존).
+    rotated = local_client.post("/api/remote/rotate").json()
+    other = TestClient(server.app, client=("198.51.100.5", 51235))
+    named = other.post(
+        "/api/pair/claim", json={"t": pair_token_from_link(rotated["pair"]["link"]), "name": "내 폰"}
+    )
+    assert named.status_code == 200
+    assert named.json()["device"]["name"] == "내 폰"
+
+
+def test_device_label_from_agent():
+    assert remote_access.device_label_from_agent(
+        "Mozilla/5.0 (Linux; Android 14) Chrome/120.0 Mobile Safari/537.36"
+    ) == "Android · Chrome"
+    assert remote_access.device_label_from_agent(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/120.0"
+    ) == "Windows · Edge"
+    assert remote_access.device_label_from_agent("Mozilla/5.0 (iPad; CPU OS 17_0) Safari/604.1") == "iPad · Safari"
+    assert remote_access.device_label_from_agent("") == ""
+    assert remote_access.device_label_from_agent("curl/8.4") == ""  # 판별 불가 → 호출측 기본값
+
+
 def test_expired_pair_token_rejected(local_client, remote_client):
     enable_remote(local_client)
     remote_access.issue_pair_token(ttl=-1)  # 즉시 만료
@@ -105,12 +141,41 @@ def test_pair_claim_is_rate_limited(local_client, remote_client):
     payload = enable_remote(local_client)
     token = pair_token_from_link(payload["pair"]["link"])
     for _ in range(remote_access.CLAIM_MAX_PER_WINDOW):
+        # 창 안에서 허용된 시도는 토큰 문제이므로 401(재발급 안내) 이다.
         assert remote_client.post("/api/pair/claim", json={"t": "wrong"}).status_code == 401
-    # 같은 IP 는 창이 지날 때까지 차단된다(유효 토큰도 거부).
-    assert remote_client.post("/api/pair/claim", json={"t": token}).status_code == 401
+    # 같은 IP 는 창이 지날 때까지 차단된다(유효 토큰도 거부). 이때는 "만료"가 아니라
+    # "시도 과다"이므로 429 + Retry-After 로 알려야 폰 화면이 QR 재발급을 권하지 않는다.
+    blocked = remote_client.post("/api/pair/claim", json={"t": token})
+    assert blocked.status_code == 429
+    assert int(blocked.headers["Retry-After"]) >= 1
+    assert "너무 많" in blocked.json()["detail"]
     # 다른 IP 에서는 여전히 유효하다(토큰이 소모되지 않았음).
     other = TestClient(server.app, client=("198.51.100.4", 51234))
     assert other.post("/api/pair/claim", json={"t": token}).status_code == 200
+
+
+def test_retry_after_reports_remaining_window(local_client):
+    remote_access.reset_limits()
+    ip = "198.51.100.77"
+    assert remote_access.retry_after(ip) == 0
+    for _ in range(remote_access.CLAIM_MAX_PER_WINDOW - 1):
+        remote_access.claim("wrong", ip=ip)
+    assert remote_access.retry_after(ip) == 0  # 창 안에 아직 한 번 더 시도할 수 있다
+    remote_access.claim("wrong", ip=ip)  # 창의 마지막 시도
+    wait = remote_access.retry_after(ip)
+    assert 1 <= wait <= int(remote_access.CLAIM_WINDOW_SECONDS)
+
+
+def test_retry_after_covers_lockout(local_client):
+    remote_access.reset_limits()
+    ip = "198.51.100.78"
+    for _ in range(remote_access.CLAIM_MAX_FAILURES):
+        remote_access.record_failure(ip)
+    wait = remote_access.retry_after(ip)
+    assert int(remote_access.CLAIM_LOCKOUT_SECONDS) - 2 <= wait <= int(
+        remote_access.CLAIM_LOCKOUT_SECONDS
+    )
+    assert remote_access.retry_after("198.51.100.79") == 0  # 다른 IP 는 영향 없음
 
 
 # --- 회수 ----------------------------------------------------------------
@@ -185,6 +250,111 @@ def test_qr_png_is_png(local_client):
 
 def test_qr_requires_active_pair_link(local_client):
     assert local_client.get("/api/remote/qr.png").status_code == 404
+
+
+def _png_size(data: bytes) -> tuple[int, int]:
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    width = int.from_bytes(data[16:20], "big")
+    height = int.from_bytes(data[20:24], "big")
+    return width, height
+
+
+def test_qr_png_keeps_spec_quiet_zone(local_client):
+    """QR 규격은 심볼 주위 여백(quiet zone) 4모듈을 요구한다 — 2모듈은 스캔이 흔들린다."""
+    assert server.QR_QUIET_ZONE_MODULES >= 4
+    enable_remote(local_client)
+    link = local_client.get("/api/remote/status").json()["pair"]["link"]
+    data, meta = server._remote_qr_png(link)
+    assert meta["border"] == server.QR_QUIET_ZONE_MODULES
+    assert meta["size"] == meta["modules"] * meta["scale"]
+    assert _png_size(data) == (meta["size"], meta["size"])
+    # 표시 폭(180px)의 2배 근처 — 모듈이 1~2px 로 눌리지 않는다.
+    assert 300 <= meta["size"] <= 600
+    assert meta["scale"] >= server.QR_MIN_SCALE
+
+
+def test_qr_png_scale_follows_link_length(local_client):
+    """E2E 공개키가 붙어 링크가 길어져도 모듈 크기(픽셀)는 유지된다."""
+    short, short_meta = server._remote_qr_png("http://192.168.0.10:17363/pair.html#t=abc")
+    long_link = "http://192.168.0.10:17363/pair.html#t=" + ("A" * 120) + "&pk=" + ("B" * 88)
+    long, long_meta = server._remote_qr_png(long_link)
+    assert short_meta["modules"] < long_meta["modules"]
+    assert long_meta["scale"] < short_meta["scale"]  # 긴 링크는 더 작은 배율
+    assert long_meta["scale"] >= server.QR_MIN_SCALE
+    px_per_module = long_meta["size"] / long_meta["modules"]
+    assert px_per_module >= 4  # 모듈당 4px 이상 — 스캔 가능한 하한
+    assert short != long
+    assert server._remote_qr_png(long_link)[0] == long  # 같은 링크는 같은 PNG
+
+
+def test_status_reissues_expired_pair_link(local_client):
+    """원격이 켜져 있으면 만료된 링크를 상태 조회 때 자동 재발급한다(막다른 길 제거)."""
+    enable_remote(local_client)
+    remote_access.issue_pair_token(ttl=-1)  # 즉시 만료
+    assert remote_access.pair_state()["active"] is False
+
+    payload = local_client.get("/api/remote/status").json()
+    assert payload["pair"] is not None
+    assert payload["pair"]["expires_in"] > 0
+    assert payload["pair"]["link"].startswith("http")
+    assert remote_access.pair_state()["active"] is True
+
+
+def test_status_keeps_active_pair_link(local_client):
+    """활성 링크는 건드리지 않는다(진행 중인 QR 스캔이 깨지지 않게)."""
+    enable_remote(local_client)
+    first = local_client.get("/api/remote/status").json()["pair"]["link"]
+    second = local_client.get("/api/remote/status").json()["pair"]["link"]
+    assert first == second
+
+
+def test_status_does_not_reissue_when_remote_disabled(local_client):
+    enable_remote(local_client)
+    local_client.post("/api/remote/disable")
+    payload = local_client.get("/api/remote/status").json()
+    assert payload["pair"] is None
+    assert remote_access.pair_state()["active"] is False
+
+
+def test_qr_is_available_again_after_expiry(local_client, remote_client):
+    """링크가 만료돼도 데스크톱 화면을 다시 열면 QR 이 살아 있다."""
+    payload = enable_remote(local_client)
+    token = pair_token_from_link(payload["pair"]["link"])
+    remote_access.issue_pair_token(ttl=-1)
+    assert local_client.get("/api/remote/qr.png").status_code == 404
+
+    local_client.get("/api/remote/status")  # 화면 갱신
+    assert local_client.get("/api/remote/qr.png").status_code == 200
+    fresh = pair_token_from_link(local_client.get("/api/remote/status").json()["pair"]["link"])
+    assert fresh != token
+    assert remote_client.post("/api/pair/claim", json={"t": token}).status_code == 401
+    assert remote_client.post("/api/pair/claim", json={"t": fresh, "name": "폰"}).status_code == 200
+
+
+def test_revoke_all_devices_drops_every_token(local_client, remote_client):
+    first = pair_device(local_client, remote_client, name="폰1")
+    rotated = local_client.post("/api/remote/rotate").json()
+    other = TestClient(server.app, client=("198.51.100.9", 51236))
+    claimed = other.post(
+        "/api/pair/claim",
+        json={"t": pair_token_from_link(rotated["pair"]["link"]), "name": "폰2"},
+    )
+    assert claimed.status_code == 200, claimed.text
+    assert len(remote_access.list_devices()) == 2
+
+    response = local_client.delete("/api/remote/devices")
+    assert response.status_code == 200
+    assert response.json()["revoked"] == 2
+    for token in (first["device_token"], claimed.json()["device_token"]):
+        assert remote_client.get("/api/settings", headers=auth(token)).status_code == 401
+
+
+def test_revoke_all_requires_desktop(local_client, remote_client):
+    claimed = pair_device(local_client, remote_client)
+    response = remote_client.delete(
+        "/api/remote/devices", headers=auth(claimed["device_token"])
+    )
+    assert response.status_code == 403
 
 
 # --- 릴레이 전용 리스너(M2) ----------------------------------------------
