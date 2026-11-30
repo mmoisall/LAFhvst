@@ -984,6 +984,65 @@ def test_sync_peer_completes_handshake_with_stub(stub_server):
     assert report["totals"]["pull"] == 0 and report["totals"]["push"] == 0
 
 
+def _cancellable_pairs(tmp_path):
+    return [
+        (
+            {"site": "twitter", "key": "k1", "name": "k1", "directory": str(tmp_path)},
+            {"site": "twitter", "key": "k1", "name": "k1"},
+        )
+    ]
+
+
+def test_sync_peer_stops_at_boundary_when_asked(stub_server, tmp_path, monkeypatch):
+    """중지 요청이 있으면 파일 전송을 시작하지 않고 소스 경계에서 멈춘다."""
+    url, httpd = stub_server
+    httpd.manifest_files = [{"rel": "a.jpg", "kind": "media", "size": 3}]
+
+    class _Session:
+        def close(self):
+            pass
+
+    pairs = _cancellable_pairs(tmp_path)
+    monkeypatch.setattr(peer_sync, "get_session", lambda: _Session())
+    monkeypatch.setattr(peer_sync, "local_sources", lambda session: [])
+    monkeypatch.setattr(peer_sync, "match_sources", lambda local, remote: (pairs, [], []))
+
+    report = peer_sync.sync_peer(
+        {"id": 7, "name": "stub", "url": url, "token": OWNER_TOKEN},
+        {"pull": True, "push": False, "timeout": 5.0},
+        should_stop=lambda: True,
+    )
+
+    assert report["cancelled"] is True
+    assert report["cancel_note"]
+    assert report["totals"]["pull"] == 0
+    assert httpd.hits == 0  # 파일을 하나도 내려받지 않았다
+
+
+def test_sync_peer_runs_normally_without_stop_request(stub_server, tmp_path, monkeypatch):
+    url, httpd = stub_server
+    httpd.manifest_files = [{"rel": "a.jpg", "kind": "media", "size": 3}]
+
+    class _Session:
+        def close(self):
+            pass
+
+    pairs = _cancellable_pairs(tmp_path)
+    monkeypatch.setattr(peer_sync, "get_session", lambda: _Session())
+    monkeypatch.setattr(peer_sync, "local_sources", lambda session: [])
+    monkeypatch.setattr(peer_sync, "match_sources", lambda local, remote: (pairs, [], []))
+
+    report = peer_sync.sync_peer(
+        {"id": 7, "name": "stub", "url": url, "token": OWNER_TOKEN},
+        {"pull": True, "push": False, "timeout": 5.0},
+        should_stop=lambda: False,
+    )
+
+    assert not report.get("cancelled")
+    assert report["totals"]["pull"] == 1
+    assert (tmp_path / "a.jpg").read_bytes() == b"payload-data"
+
+
 def test_sync_peer_unreachable_returns_error_report():
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
@@ -1312,7 +1371,7 @@ def _mark_online(friend_id: int) -> None:
 def _capture_sync(monkeypatch):
     captured: dict = {}
 
-    def fake_sync(peer, options=None, progress=None, on_source_done=None):
+    def fake_sync(peer, options=None, progress=None, on_source_done=None, should_stop=None):
         captured.clear()
         captured.update(options or {})
         captured["peer"] = peer
@@ -1885,7 +1944,7 @@ def test_store_friend_report_summarizes_and_exposes_it(local_client, friend_row)
 
 
 def test_peer_run_sync_stores_friend_report(monkeypatch, friend_row):
-    def fake_sync(peer, options=None, progress=None, on_source_done=None):
+    def fake_sync(peer, options=None, progress=None, on_source_done=None, should_stop=None):
         return {
             "ok": True,
             "peer": {"id": peer.get("id")},
@@ -1905,3 +1964,54 @@ def test_peer_run_sync_stores_friend_report(monkeypatch, friend_row):
     assert report["pull"] == 2
     assert report["resumed"] == 2
     assert report["ok"] is True
+# ---------------------------------------------------------------- 동기화 중지
+def test_stop_endpoint_sets_flag_only_while_running(local_client):
+    server._PEER_STATE["running"] = False
+    server._PEER_STATE["stop_requested"] = False
+    try:
+        idle = local_client.post("/api/friends/sync/stop").json()
+        assert idle["ok"] is False and idle["stopping"] is False
+
+        server._PEER_STATE["running"] = True
+        started = local_client.post("/api/friends/sync/stop").json()
+        assert started["ok"] is True and started["stopping"] is True
+        assert server._PEER_STATE["stop_requested"] is True
+
+        status = local_client.get("/api/friends/status").json()
+        assert status["sync"]["stopping"] is True
+        assert status["sync"]["running"] is True
+    finally:
+        server._PEER_STATE["running"] = False
+        server._PEER_STATE["stop_requested"] = False
+
+
+def test_peer_run_sync_honours_stop_between_nodes(monkeypatch):
+    seen = []
+
+    def fake_sync(peer, options=None, progress=None, on_source_done=None, should_stop=None):
+        seen.append(peer.get("id"))
+        return {"ok": True, "peer": {"id": peer.get("id")}, "sources": [], "totals": {}, "errors": []}
+
+    monkeypatch.setattr(peer_sync, "sync_peer", fake_sync)
+    monkeypatch.setattr(server, "_peer_after_source", None)
+    calls = {"n": 0}
+
+    def stop():
+        calls["n"] += 1
+        return calls["n"] > 1  # 첫 소스는 처리, 두 번째에서 중지
+
+    server._peer_run_sync([{"id": 1}, {"id": 2}], {}, None, should_stop=stop)
+    assert seen == [1]
+
+
+# ---------------------------------------------------------------- 공백 필터 기억
+def test_friend_gaps_filter_is_remembered(local_client, friend_row):
+    server._store_friend_gaps(friend_row, ["twitter:k1"])
+    assert server._friend_gaps_sites(friend_row) == ["twitter:k1"]
+
+    body = local_client.get("/api/friends").json()
+    item = [row for row in body["friends"] if row["id"] == friend_row][0]
+    assert item["gaps_sites"] == ["twitter:k1"]
+
+    server._store_friend_gaps(friend_row, [])
+    assert server._friend_gaps_sites(friend_row) == []

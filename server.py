@@ -4257,12 +4257,18 @@ def _peer_after_source(site: str, key: str, directory: str, entry: dict) -> None
         pass
 
 
-def _peer_run_sync(nodes: list[dict], options: dict, progress) -> dict:
+def _peer_run_sync(nodes: list[dict], options: dict, progress, should_stop=None) -> dict:
     reports = []
     for node in nodes:
+        if should_stop is not None and should_stop():
+            break
         reports.append(
             peer_sync.sync_peer(
-                node, options, progress=progress, on_source_done=_peer_after_source
+                node,
+                options,
+                progress=progress,
+                on_source_done=_peer_after_source,
+                should_stop=should_stop,
             )
         )
     moment = datetime.now().isoformat(timespec="seconds")
@@ -4301,6 +4307,7 @@ def _peer_start_sync(nodes: list[dict], options: dict) -> dict:
     if options.get("adopt") is None:
         options["adopt"] = _sync_adopt()
     _PEER_STATE["running"] = True
+    _PEER_STATE["stop_requested"] = False
     _PEER_STATE["progress"] = {"phase": "starting", "message": "동기화 준비", "done": 0, "total": len(selected)}
 
     def progress(event: dict) -> None:
@@ -4308,11 +4315,18 @@ def _peer_start_sync(nodes: list[dict], options: dict) -> dict:
 
     async def runner() -> None:
         try:
-            await asyncio.to_thread(_peer_run_sync, selected, options, progress)
+            await asyncio.to_thread(
+                _peer_run_sync,
+                selected,
+                options,
+                progress,
+                lambda: bool(_PEER_STATE.get("stop_requested")),
+            )
         except Exception as exc:  # pragma: no cover - 방어적
             _PEER_STATE["report"] = {"at": datetime.now().isoformat(timespec="seconds"), "error": str(exc)}
         finally:
             _PEER_STATE["running"] = False
+            _PEER_STATE["stop_requested"] = False
             _PEER_STATE["progress"] = {"phase": "idle", "message": ""}
 
     asyncio.create_task(runner())
@@ -4636,6 +4650,7 @@ def peer_status(request: Request) -> dict:
     _require_local_client(request)
     return {
         "running": bool(_PEER_STATE.get("running")),
+        "stopping": bool(_PEER_STATE.get("stop_requested")),
         "progress": _PEER_STATE.get("progress") or {},
         "report": _PEER_STATE.get("report"),
         "last_sync_at": SETTINGS.get("peerLastSyncAt") or "",
@@ -4682,6 +4697,7 @@ def _friend_local_dict(friend) -> dict:
     data = friends.friend_to_dict(friend, _FRIEND_STATE["presence"].get(friend.id))
     data["last_report"] = _friend_report(friend.id)
     data["next_auto_sync"] = _friend_next_sync(friend)
+    data["gaps_sites"] = _friend_gaps_sites(friend.id)
     return data
 
 
@@ -4702,6 +4718,7 @@ def _friend_call_dict(friend) -> dict:
 def _peer_state_payload() -> dict:
     return {
         "running": bool(_PEER_STATE.get("running")),
+        "stopping": bool(_PEER_STATE.get("stop_requested")),
         "progress": _PEER_STATE.get("progress") or {},
         "report": _PEER_STATE.get("report"),
         "last_sync_at": SETTINGS.get("peerLastSyncAt") or "",
@@ -4740,6 +4757,7 @@ def _store_friend_report(friend_id, report: dict) -> None:
         "conflicts": int(totals.get("conflicts") or 0),
         "resumed": int(totals.get("resumed") or 0),
         "skipped": int(totals.get("skipped") or 0),
+        "cancelled": bool((report or {}).get("cancelled")),
         "cleaned": int(totals.get("cleaned") or 0),
         "bytes": int(totals.get("bytes") or 0),
         "errors": len(errors),
@@ -4757,6 +4775,29 @@ def _store_friend_report(friend_id, report: dict) -> None:
 def _friend_report(friend_id) -> dict | None:
     value = SETTINGS.get(_FRIEND_REPORT_KEY % int(friend_id))
     return value if isinstance(value, dict) and value else None
+
+
+_FRIEND_GAPS_KEY = "friendGaps:%d"
+
+
+def _friend_gaps_sites(friend_id) -> list[str]:
+    """마지막으로 비교한 소스 필터(빈 목록 = 전체 소스)."""
+    value = SETTINGS.get(_FRIEND_GAPS_KEY % int(friend_id))
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if str(item).strip()]
+
+
+def _store_friend_gaps(friend_id, sites) -> None:
+    key = _FRIEND_GAPS_KEY % int(friend_id)
+    value = [str(item) for item in (sites or []) if str(item).strip()]
+    if SETTINGS.get(key) == value:
+        return
+    SETTINGS[key] = value
+    try:
+        models.update_app_settings({key: value})
+    except Exception:
+        pass
 
 
 def _caller_label(caller: dict) -> str:
@@ -5670,6 +5711,8 @@ async def friends_gaps(
     friend = await asyncio.to_thread(_friend_row, friend_id)
     if friend is None:
         raise HTTPException(status_code=404, detail="친구를 찾을 수 없습니다.")
+    # 마지막으로 고른 소스 필터를 기억해 다음에 패널을 열 때 그대로 쓴다.
+    await asyncio.to_thread(_store_friend_gaps, friend_id, sites)
     if not friend.their_token:
         return {"ok": False, "hidden": False, "error": "친구 토큰이 없습니다.", "report": None}
     await _presence_now(friend_id)
@@ -5696,6 +5739,16 @@ async def friends_gaps(
     except peer_sync.PeerError as exc:
         return {"ok": False, "hidden": False, "error": str(exc), "report": None}
     return {"ok": report.get("ok", False), "hidden": False, "error": None, "report": report, "flags": flags}
+
+
+@app.post("/api/friends/sync/stop")
+def friends_sync_stop(request: Request) -> dict:
+    """실행 중인 동기화에 중지 요청을 남긴다 — 진행 중인 파일을 마저 보낸 뒤 멈춘다."""
+    _require_local_client(request)
+    if not _PEER_STATE.get("running"):
+        return {"ok": False, "stopping": False, "error": "실행 중인 동기화가 없습니다."}
+    _PEER_STATE["stop_requested"] = True
+    return {"ok": True, "stopping": True}
 
 
 @app.post("/api/friends/{friend_id}/sync")

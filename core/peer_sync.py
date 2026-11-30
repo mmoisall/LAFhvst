@@ -923,13 +923,22 @@ def _error_text(exc) -> str:
     return text[:MAX_ERROR_TEXT]
 
 
-def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_done=None) -> dict:
+def sync_peer(
+    peer: dict,
+    options: dict | None = None,
+    progress=None,
+    on_source_done=None,
+    should_stop=None,
+) -> dict:
     """피어 한 대와 양방향 동기화를 수행한다(블로킹, to_thread 로 호출).
 
     options: ``verify``(기본 True), ``overwrite``(충돌 시 원격 우선, 기본 False),
     ``conflict``(``skip``/``pull``/``push``), ``adopt``(상대에게만 있는 소스 생성),
     ``auto``(주기 실행 — 이때 ``adopt`` 는 무시된다), ``dry_run``(계획만 계산),
     ``timeout``(초), ``sites``(``"site:key"`` 목록 필터).
+
+    ``should_stop`` 이 참을 돌려주면 소스/파일 경계에서 멈춘다(진행 중인 파일 전송은
+    끝까지 보내고 다음 경계에서 중단 — 전송 도중 끊어 반쪽 파일을 남기지 않는다).
     """
     options = options or {}
     verify = bool(options.get("verify", True))
@@ -1082,7 +1091,19 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
     )
 
     total_pairs = len(pairs)
+
+    def stopping() -> bool:
+        if should_stop is None:
+            return False
+        try:
+            return bool(should_stop())
+        except Exception:  # 중지 판정이 실패해도 동기화는 계속한다.
+            return False
+
     for index, (local_item, remote_item) in enumerate(pairs):
+        if stopping():
+            report["cancelled"] = True
+            break
         site = str(local_item.get("site") or "").strip()
         key = str(local_item.get("key") or "")
         name = local_item.get("name") or remote_item.get("name") or ""
@@ -1100,6 +1121,7 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
             "resumed": 0,
             "cleaned": 0,
             "skipped": 0,
+            "skipped_samples": [],
             "same": 0,
             "bytes": 0,
             "errors": [],
@@ -1142,6 +1164,9 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
             entry["bytes"] = sum(item["size"] for item in planned_pull + planned_push)
         elif plan is not None:
             for step, item in enumerate(planned_pull, start=1):
+                if stopping():
+                    report["cancelled"] = True
+                    break
                 dest = safe_join(directory, item["rel"])
                 if dest is None:
                     entry["errors"].append("잘못된 경로: " + item["rel"])
@@ -1167,6 +1192,9 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
                     entry["errors"].append(_error_text(exc))
 
             for step, item in enumerate(planned_push, start=1):
+                if stopping():
+                    report["cancelled"] = True
+                    break
                 src = safe_join(directory, item["rel"])
                 if src is None:
                     entry["errors"].append("잘못된 경로: " + item["rel"])
@@ -1180,6 +1208,10 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
                     if result.get("skipped"):
                         # 상대가 이미 같은 파일을 온전히 갖고 있다(매니페스트만 낡음).
                         entry["skipped"] += 1
+                        if len(entry["skipped_samples"]) < SAMPLE_LIMIT:
+                            entry["skipped_samples"].append(
+                                {"rel": item["rel"], "kind": item.get("kind"), "size": item.get("size")}
+                            )
                         continue
                     entry["push"] += 1
                     entry["bytes"] += int(result.get("size") or 0)
@@ -1209,6 +1241,10 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
 
     report["ok"] = report["totals"]["errors"] == 0
     report["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-    _emit(progress, phase="done", message="동기화 완료", done=total_pairs, total=total_pairs)
+    if report.get("cancelled"):
+        report["cancel_note"] = "사용자 요청으로 중지했습니다(남은 소스·파일은 건너뜀)."
+        _emit(progress, phase="done", message="동기화 중지", done=0, total=total_pairs)
+    else:
+        _emit(progress, phase="done", message="동기화 완료", done=total_pairs, total=total_pairs)
     client.close()
     return report

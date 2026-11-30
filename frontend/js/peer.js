@@ -819,7 +819,10 @@
     if (report.errors) {
       bits.push("오류 " + fmtNumber(report.errors));
     }
-    var text = (report.ok === false ? "최근 동기화 실패" : "최근 동기화") +
+    var head = report.ok === false
+      ? "최근 동기화 실패"
+      : (report.cancelled ? "최근 동기화 중지" : "최근 동기화");
+    var text = head +
       (bits.length ? " " + bits.join(" · ") : " (변경 없음)");
     if (report.error) {
       text += " — " + report.error;
@@ -1123,7 +1126,8 @@
       closePanel(id, "gaps");
       return;
     }
-    loadGaps(id, (entry && entry.sites) || []);
+    var friend = findFriend(id) || {};
+    loadGaps(id, (entry && entry.sites) || friend.gaps_sites || []);
   }
 
   function startFriendSync(id) {
@@ -1252,6 +1256,12 @@
     }
     var running = Boolean(sync && sync.running);
     box.classList.toggle("hidden", !running);
+    var stopBtn = byId("friendStopBtn");
+    if (stopBtn) {
+      stopBtn.classList.toggle("hidden", !running);
+      stopBtn.disabled = Boolean(sync && sync.stopping);
+      stopBtn.textContent = sync && sync.stopping ? "중지 중…" : "동기화 중지";
+    }
     if (!running) {
       return;
     }
@@ -1396,11 +1406,31 @@
     var peer = report.peer || {};
     var badgeHtml = report.dry_run
       ? '<span class="peer-badge preview">미리보기</span>'
-      : '<span class="peer-badge ' + (report.ok ? "ok" : "err") + '">' +
-        (report.ok ? "성공" : "오류") + "</span>";
+      : report.cancelled
+        ? '<span class="peer-badge preview">중지됨</span>'
+        : '<span class="peer-badge ' + (report.ok ? "ok" : "err") + '">' +
+          (report.ok ? "성공" : "오류") + "</span>";
     var times = "시작 " + escapeHtml(fmtTime(report.started_at)) +
       (report.finished_at ? " · 종료 " + escapeHtml(fmtTime(report.finished_at)) : "");
     var sources = report.sources || [];
+    // 상대가 이미 갖고 있어 건너뛴 파일(매니페스트만 낡았던 경우)을 접어서 보여준다.
+    var skippedRows = [];
+    sources.forEach(function (source) {
+      (source.skipped_samples || []).forEach(function (sample) {
+        skippedRows.push(
+          String(source.site || "") + (source.key ? ":" + source.key : "") + " / " +
+          String((sample && sample.rel) || "") +
+          ((sample && sample.size) ? " · " + fmtBytes(sample.size) : "")
+        );
+      });
+    });
+    var skippedHtml = skippedRows.length
+      ? '<details class="peer-unmatched"><summary>건너뛴 파일 ' +
+        fmtNumber(report.totals && report.totals.skipped) + "</summary><ul>" +
+        skippedRows.map(function (line) {
+          return "<li>" + escapeHtml(line) + "</li>";
+        }).join("") + "</ul></details>"
+      : "";
     var tableHtml = sources.length
       ? '<div class="peer-src-wrap"><table class="peer-src-table"><thead><tr>' +
         "<th>소스</th><th>당김</th><th>밀어줌</th><th>충돌</th><th>동일</th><th>용량</th><th>오류</th>" +
@@ -1426,6 +1456,9 @@
         (report.conflict_note ? " · " + report.conflict_note : "") +
         (report.adopt_disabled ? " · " + report.adopt_disabled : "")
       : (report.adopt_disabled || "");
+    if (report.cancel_note) {
+      policyText = (policyText ? policyText + " · " : "") + report.cancel_note;
+    }
 
     return '<article class="peer-report-card">' +
       '<header class="peer-report-head"><div><b>' +
@@ -1438,6 +1471,7 @@
       (policyText ? '<p class="muted">' + escapeHtml(policyText) + "</p>" : "") +
       errorsHtml +
       adoptedHtml +
+      skippedHtml +
       tableHtml +
       '<details class="peer-unmatched"><summary>한쪽에만 있는 소스 (로컬 ' +
         fmtNumber((report.unmatched_local || []).length) + " · 원격 " +
@@ -2197,6 +2231,23 @@
     if (save) {
       save.addEventListener("click", saveFriendOptions);
     }
+    var stop = byId("friendStopBtn");
+    if (stop) {
+      stop.addEventListener("click", stopFriendSync);
+    }
+  }
+
+  function stopFriendSync() {
+    window.API.friendSyncStop().then(function (result) {
+      if (result && result.ok) {
+        showToast("중지 요청을 보냈습니다. 진행 중인 파일을 마저 보낸 뒤 멈춥니다.", "info");
+      } else {
+        showToast((result && result.error) || "중지할 동기화가 없습니다.", "info");
+      }
+      return loadStatus();
+    }).catch(function (error) {
+      showToast(error.message || "중지 요청 실패", "error");
+    });
   }
 
   function bindAdvanced() {

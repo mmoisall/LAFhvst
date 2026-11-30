@@ -3086,6 +3086,12 @@ body.remote-mode #serverModeBtn {
   transition: width 0.3s ease;
 }
 
+.peer-progress-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
 .peer-report-card {
   border: 1px solid var(--border);
   border-radius: 12px;

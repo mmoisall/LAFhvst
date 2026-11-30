@@ -747,6 +747,9 @@
         body: payload || { dry_run: false }
       });
     },
+    friendSyncStop: function () {
+      return request("/api/friends/sync/stop", { method: "POST", body: {} });
+    },
     friendRequestCollect: function (id, payload) {
       return request("/api/friends/" + encodeId(id) + "/request", { method: "POST", body: payload || {} });
     },

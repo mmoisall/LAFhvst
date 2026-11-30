@@ -85,6 +85,13 @@
   - 검증(1회 묶음): `pytest tests` **288 passed**(신규 4건: 큰 파일 사전 프로브 재개, 이미 온전한 파일 건너뛰기, 작은 파일 프로브 생략, 미지원 피어 1회만 프로브), `py_compile`(server/main/scheduler/core.peer_sync), `node --check frontend/js/peer.js`·`sw.js` 통과. 자산 `peer.js?v=72`, 셸 캐시 `lafhvst-shell-v9`. **17363 반영은 다음 통제 재시작 시**, 운영 서버와 `data\` 미접촉.
   - 작업 중 실수 기록: `Set-Content -NoNewline` 로 `frontend/index.html`·`sw.js` 줄바꿈이 뭉개져 HEAD 판본으로 되돌린 뒤 해당 2건만 `edit` 로 다시 적용했다(잃은 작업 없음).
   - 다음 후보: 업로드 이어 올리기 진행률/속도 표시, 건너뛴 파일 목록을 보고서 카드에 접어서 보여주기, `/gaps` 필터를 서버에 저장(친구별 기억), 동기화 중 취소 버튼.
+- [x] 2026-11-30 16:20 **peer/친구 동기화 완성도 3건(4차)** (담당: peer 에이전트, 브랜치 `build-hvst-peer-metadata-gap-filler`). 위 "다음 후보" 중 3건 처리.
+  - **① 동기화 중지(취소)**: `sync_peer(..., should_stop=)` 가 소스·파일 경계에서 멈춘다 — 진행 중인 파일 전송은 끝까지 보내고 다음 경계에서 중단하므로 반쪽 파일을 남기지 않는다. `POST /api/friends/sync/stop` 이 실행 중일 때만 `stop_requested` 를 세우고(`/api/friends/status` 의 `sync.stopping` 으로 노출), `_peer_start_sync` 가 시작·종료 시 플래그를 초기화한다. 보고서에는 `cancelled`/`cancel_note` 가 실리고 진행 박스에는 "중지 중…" 으로 비활성화되는 `동기화 중지` 버튼이 새로 붙는다. 여러 피어를 순차 처리할 때는 노드 사이에서도 멈춘다.
+  - **② 건너뛴 파일 목록**: 사전 프로브로 "이미 상대에 있음" 판정된 파일을 소스별 `skipped_samples`(최대 20)로 남기고, 보고서 카드에 "건너뛴 파일 N" 접이식 목록(소스:키 / 경로 · 용량)으로 표시한다. 친구 카드 요약에도 `건너뜀 N` 이 들어간다.
+  - **③ `/gaps` 필터 기억**: 미리보기에서 고른 소스 필터를 `friendGaps:<id>` 로 저장(설정 테이블, 재기동 후 유지)하고 `/api/friends` 의 각 친구에 `gaps_sites` 로 실어, 패널을 다시 열면 마지막 선택 그대로 비교한다.
+  - 검증(1회 묶음): `pytest tests` **293 passed**(신규 5건: 중지 요청 시 경계 정지·정상 진행, stop 엔드포인트 플래그/상태 노출, 피어 사이 중지, `gaps_sites` 기억), `py_compile`, `node --check frontend/js/peer.js`·`api.js`·`sw.js` 통과. 자산 `api.js?v=69`·`peer.js?v=73`, 셸 캐시 `lafhvst-shell-v10`.
+  - 기존 테스트의 `fake_sync` 스텁이 새 `should_stop` 인자를 받도록 시그니처를 맞췄다(테스트 코드만 수정, 동작 변화 없음).
+  - 다음 후보: 업로드 방향 진행률(전송 바이트 기준) 표시, 중지 후 재개 지점 안내 문구, `/api/peer/sync` 수동 모드에도 중지 버튼 연결, 소스별 마지막 성공 시각 기록.
 
 ## 점검이력 (7h)
 - 2026-11-30 08:25 — **오류 로그 카테고리 분류 보강 + 레거시 백필** (사용자 지시: 완성도 향상, 2~3건). 진단: open 로그 9,055건이 category='' 로 기록됨 — `models.mark_source_failure` 가 원시 행을 category/scope/fingerprint 없이 insert하는 것이 원인. 조치: ① `mark_source_failure` 가 level/scope('source')/category/fingerprint/last_at 을 채우도록 수정(server `_db_mark_failure` 가 `classify_category` 결과 전달), ② `classify_category` 에 실측 미분류 패턴 반영(403 Forbidden→auth, age-restricted→auth, Cloudflare challenge·451→network, 'could not be found'→not_found, 파일명 내 큰 숫자의 상태코드 오판 방지), ③ `tools/backfill_log_categories.py`(멱등) 실행으로 레거시 12,436행 일괄 재분류 — 빈 카테고리 0건, open 분포 run 14,149/network 5,566/auth 2,947/short_rate 404/not_found 276. 신규 `tests/test_error_logger.py` 26건 추가 → `pytest` **218 passed**. 서버 무중단(settings/live 200). 코드 반영은 다음 14:00 통제 재시작 시(그 전 새 실패 행은 백필 스크립트 재실행으로 커버, 멱등).
