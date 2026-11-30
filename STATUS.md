@@ -80,6 +80,12 @@
   - `450e98c` style.css 잔여 하드코딩 18곳 → --override-soft/soft-faint/border/ring/gradient, --inherited-lite-soft/border, --discord/soft/border, --muted, --faint, --resizer, --table-line, --chip-border, --panel-glass, --qr-bg 토큰 (dark는 fallback이라 100% 동일, style.css 내 raw 컬러 0건), 비-dark 5테마에 테마별 16종 정의(terminal 그린 모노톤·neon 퍼플 글로우) + 캐시 v75·sw v14
   - 검증: `node --check` 전체 JS 통과, CSS brace 균형(559/559·8/8), 18080 로컬 스모크 1회 — index 200 + ?v=75 확인(v74 잔여 0) + 전 리소스 200 + 신규 토큰/사용 확인. 미커밋 0.
 
+- 2026-11-30 14:00 KST — 개선안 v9~v11 반영 (속도 정책 2배: 검증 자유 수행). 모션·모서리 반경·z-index 스케일 토큰화 — style.css 내 하드코딩 리터럴 0건.
+  - `f893447` (v9) transition/animation 18줄 → --dur-fast/med/base/slow/slower/spin/flash, --ease/--ease-linear 토큰 (:root 정의=현행값이라 dark 100% 동일) + 캐시 v76·sw v15
+  - `26cc020` (v10) border-radius 97줄 → --radius-xs/sm/md/lg/xl/2xl/3xl/4xl/pill/full 토큰 + 캐시 v77·sw v16
+  - `a5eee1f` (v11) z-index 19줄 → --z-0..--z-9999 레이어 토큰 + 캐시 v78·sw v17
+  - 검증: `node --check` JS 통과, CSS brace 균형(559/559·8/8), 18080 로컬 스모크 — 전 리소스 10개 200 + index ?v=78 x21(v77 잔여 0) + 신규 토큰 정의/사용 확인 + sw shell-v17. 미커밋 0.
+
 ## 점검이력 (7h)
 - 2026-11-13 07:30 재확인 — settings/diag 200, pid 29828. pool 3회 샘플 `in_use 1→2→3→2→2`, 세션 나이 ≤3.2s, `slow 0` → 장기 점유/누수 없음. 원인은 UI 폴링(`/api/settings`·`/api/watcher/status`·`/api/watcher/events?since=2`)이 `server.out`에 연속 기록됨. 스케줄러 0/8, 큐 0, gallery-dl 0. `server.err` 4줄 유지. 조치 없음.
 - 2026-11-13 07:00 #39 — settings/diag 200. **pool**: `checkout 13,289,035 == checkin 13,289,035`, `in_use 0`, `slow 0`, `open_connections []` → 누수 0. 스케줄러 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 4줄(기동만, reset 0), `server.out` 500 0. `gallery-dl_error.log` 1.45MB. 디스크 C 679G·D 538G. 코드 변경 없음.
