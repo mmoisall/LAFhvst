@@ -807,7 +807,7 @@
       bits.push("충돌 " + fmtNumber(report.conflicts));
     }
     if (report.resumed) {
-      bits.push("이어받기 " + fmtNumber(report.resumed));
+      bits.push("이어전송 " + fmtNumber(report.resumed));
     }
     if (report.errors) {
       bits.push("오류 " + fmtNumber(report.errors));
@@ -851,6 +851,9 @@
       }
       if (friend.last_report) {
         parts.push(friendReportText(friend.last_report));
+      }
+      if (friend.next_auto_sync) {
+        parts.push("다음 자동 동기화 " + fmtTime(friend.next_auto_sync));
       }
       row.meta.textContent = parts.length ? parts.join(" · ") : "확인 기록이 없습니다.";
     }
@@ -1006,17 +1009,50 @@
     return [];
   }
 
-  function toggleGaps(id) {
-    if (!panelEl(id, "gaps")) {
-      return;
+  function gapSourceKeys(entry, reports) {
+    var known = entry.keys || [];
+    var index = {};
+    known.forEach(function (item) {
+      index[item.key] = true;
+    });
+    reports.forEach(function (report) {
+      ((report && report.sources) || []).forEach(function (source) {
+        var key = String(source.site || "") + (source.key ? ":" + source.key : "");
+        if (!source.key || index[key]) {
+          return;
+        }
+        index[key] = true;
+        known.push({ key: key, name: source.name || key });
+      });
+    });
+    return known;
+  }
+
+  // 소스가 둘 이상이면 공백 비교 대상을 골라 볼 수 있게 한다(서버 `sites` 필터).
+  function gapFilterHtml(entry) {
+    var keys = entry.keys || [];
+    if (keys.length < 2) {
+      return "";
     }
-    var entry = panelState(id).gaps;
-    if (entry && entry.open) {
-      closePanel(id, "gaps");
-      return;
-    }
+    var active = entry.sites || [];
+    var chips = ['<button type="button" class="btn btn-sm' + (active.length ? "" : " primary") +
+      '" data-action="gap-site" data-site="">전체 소스</button>'];
+    keys.forEach(function (item) {
+      var on = active.indexOf(item.key) !== -1;
+      chips.push('<button type="button" class="btn btn-sm' + (on ? " primary" : "") +
+        '" data-action="gap-site" data-site="' + escapeHtml(item.key) + '">' +
+        escapeHtml(item.name || item.key) + "</button>");
+    });
+    return '<div class="gap-filter">' + chips.join("") + "</div>";
+  }
+
+  function loadGaps(id, sites) {
+    var panels = panelState(id);
+    var entry = panels.gaps || {};
+    entry.sites = sites || [];
+    panels.gaps = entry;
     writePanel(id, "gaps", '<p class="muted">공백을 비교하는 중…</p>');
-    window.API.friendGaps(id).then(function (result) {
+    window.API.friendGaps(id, entry.sites).then(function (result) {
       if (!result || (!result.report && !result.reports)) {
         var message = (result && result.error) ||
           (result && result.hidden ? "상대가 소스 현황 공유를 꺼 두었습니다." : "공백을 비교할 수 없습니다.");
@@ -1028,14 +1064,44 @@
         writePanel(id, "gaps", '<p class="muted">비교 결과가 없습니다.</p>');
         return;
       }
+      entry.keys = gapSourceKeys(entry, reports);
+      var filter = gapFilterHtml(entry);
       // 일부 소스에서만 오류가 난 경우에도 나머지 비교 결과는 보여준다.
       var note = result.error
         ? '<p class="friend-error-text">' + escapeHtml(result.error) + "</p>"
         : "";
-      writePanel(id, "gaps", note + reports.map(reportCardHtml).join(""));
+      writePanel(id, "gaps", filter + note + reports.map(reportCardHtml).join(""));
     }).catch(function (error) {
       writePanel(id, "gaps", '<p class="friend-error-text">' + escapeHtml(error.message || "공백 비교 실패") + "</p>");
     });
+  }
+
+  function toggleGapSite(id, site) {
+    var entry = panelState(id).gaps || {};
+    var active = (entry.sites || []).slice();
+    if (!site) {
+      active = [];
+    } else {
+      var index = active.indexOf(site);
+      if (index === -1) {
+        active.push(site);
+      } else {
+        active.splice(index, 1);
+      }
+    }
+    loadGaps(id, active);
+  }
+
+  function toggleGaps(id) {
+    if (!panelEl(id, "gaps")) {
+      return;
+    }
+    var entry = panelState(id).gaps;
+    if (entry && entry.open) {
+      closePanel(id, "gaps");
+      return;
+    }
+    loadGaps(id, (entry && entry.sites) || []);
   }
 
   function startFriendSync(id) {
@@ -1125,6 +1191,8 @@
       toggleSources(id);
     } else if (action === "gaps") {
       toggleGaps(id);
+    } else if (action === "gap-site") {
+      toggleGapSite(id, button.dataset.site || "");
     } else if (action === "sync") {
       startFriendSync(id);
     } else if (action === "collect") {
@@ -1207,7 +1275,7 @@
     return '<div class="peer-report-totals">' +
       "<span>당김 <b>" + fmtNumber(totals.pull) + "</b></span>" +
       "<span>밀어줌 <b>" + fmtNumber(totals.push) + "</b></span>" +
-      (totals.resumed ? "<span>이어받기 <b>" + fmtNumber(totals.resumed) + "</b></span>" : "") +
+      (totals.resumed ? "<span>이어전송 <b>" + fmtNumber(totals.resumed) + "</b></span>" : "") +
       (totals.cleaned ? "<span>잔여물 정리 <b>" + fmtNumber(totals.cleaned) + "</b></span>" : "") +
       "<span>충돌 <b>" + fmtNumber(totals.conflicts) + "</b></span>" +
       (adopted ? "<span>새 소스 <b>" + fmtNumber(adopted) + "</b></span>" : "") +

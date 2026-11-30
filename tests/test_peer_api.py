@@ -15,6 +15,7 @@ import socket
 import threading
 import time
 import urllib.request
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -261,6 +262,31 @@ def test_friends_overview_is_local_only(local_client, remote_client):
     assert local_client.get("/api/friends").status_code == 200
 
 
+def _friend_payload(client, friend_id):
+    body = client.get("/api/friends").json()
+    return next(item for item in body["friends"] if item["id"] == friend_id)
+
+
+def test_friend_payload_exposes_next_auto_sync(local_client, friend_row):
+    assert _friend_payload(local_client, friend_row)["next_auto_sync"] == ""
+
+    session = server._session()
+    try:
+        row = session.get(models.Friend, friend_row)
+        row.options = json.dumps({"auto_sync": True, "auto_hours": 2}, ensure_ascii=False)
+        row.last_sync_at = datetime.now() - timedelta(hours=1)
+        session.commit()
+    finally:
+        session.close()
+
+    # 전역 자동 동기화가 꺼져 있으면 예정 시각도 없다.
+    assert _friend_payload(local_client, friend_row)["next_auto_sync"] == ""
+    server.SETTINGS["friendAutoSync"] = True
+    planned = _friend_payload(local_client, friend_row)["next_auto_sync"]
+    assert planned
+    assert datetime.fromisoformat(planned) > datetime.now()
+
+
 # ---------------------------------------------------------------- 전송
 def test_manifest_lists_media_and_metadata_only(local_client, source_dir):
     server.SETTINGS["peerToken"] = OWNER_TOKEN
@@ -362,6 +388,96 @@ def test_upload_rejects_path_traversal(local_client, source_dir, tmp_path):
     )
     assert response.status_code == 400
     assert not (tmp_path / "escape.jpg").exists()
+
+
+# ---------------------------------------------------------------- 이어 올리기
+def test_upload_resumes_from_offset(local_client, source_dir):
+    server.SETTINGS["peerToken"] = OWNER_TOKEN
+    data = b"0123456789abcdef"
+    digest = hashlib.sha1(data).hexdigest()
+    target = source_dir / "big.jpg"
+    part = peer_sync.upload_part_path(str(target), digest)
+    with open(part, "wb") as handle:
+        handle.write(data[:10])
+    response = local_client.post(
+        "/api/peer/file",
+        params={
+            "site": "twitter",
+            "key": "k1",
+            "rel": "big.jpg",
+            "size": len(data),
+            "sha1": digest,
+            "offset": 10,
+        },
+        content=data[10:],
+        headers=headers(OWNER_TOKEN),
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["resumed"] is True
+    assert target.read_bytes() == data
+    assert not os.path.isfile(part)
+
+
+def test_upload_offset_mismatch_returns_409(local_client, source_dir):
+    server.SETTINGS["peerToken"] = OWNER_TOKEN
+    data = b"0123456789abcdef"
+    digest = hashlib.sha1(data).hexdigest()
+    target = source_dir / "big.jpg"
+    part = peer_sync.upload_part_path(str(target), digest)
+    with open(part, "wb") as handle:
+        handle.write(data[:4])
+    response = local_client.post(
+        "/api/peer/file",
+        params={
+            "site": "twitter",
+            "key": "k1",
+            "rel": "big.jpg",
+            "size": len(data),
+            "sha1": digest,
+            "offset": 10,
+        },
+        content=data[10:],
+        headers=headers(OWNER_TOKEN),
+    )
+    assert response.status_code == 409
+    assert not target.exists()
+
+
+def test_resume_endpoint_reports_partial_and_done(local_client, source_dir):
+    server.SETTINGS["peerToken"] = OWNER_TOKEN
+    data = b"xyz"
+    digest = hashlib.sha1(data).hexdigest()
+    params = {
+        "site": "twitter",
+        "key": "k1",
+        "rel": "big.jpg",
+        "size": len(data),
+        "sha1": digest,
+    }
+    fresh = local_client.get("/api/peer/resume", params=params, headers=headers(OWNER_TOKEN))
+    assert fresh.status_code == 200
+    assert fresh.json() == {"ok": True, "offset": 0, "done": False}
+
+    target = source_dir / "big.jpg"
+    part = peer_sync.upload_part_path(str(target), digest)
+    with open(part, "wb") as handle:
+        handle.write(data[:2])
+    partial = local_client.get("/api/peer/resume", params=params, headers=headers(OWNER_TOKEN))
+    assert partial.json()["offset"] == 2
+
+    target.write_bytes(data)
+    done = local_client.get("/api/peer/resume", params=params, headers=headers(OWNER_TOKEN))
+    assert done.json() == {"ok": True, "offset": len(data), "done": True}
+
+
+def test_resume_requires_allow_upload(local_client, friend_row, source_dir):
+    set_permissions(friend_row, **{**friends.DEFAULT_PERMISSIONS, "allow_upload": False})
+    response = local_client.get(
+        "/api/peer/resume",
+        params={"site": "twitter", "key": "k1", "rel": "a.jpg"},
+        headers=headers(FRIEND_TOKEN),
+    )
+    assert response.status_code == 403
 
 
 # ---------------------------------------------------------------- 핸드셰이크
@@ -603,6 +719,9 @@ class _StubHandler(BaseHTTPRequestHandler):
                 }
             )
             return
+        if path == "/api/peer/resume":
+            self._send_json({"ok": True, "offset": len(self.server.part), "done": False})
+            return
         if path == "/api/peer/file":
             self.server.hits += 1
             mode = self.server.mode
@@ -642,6 +761,47 @@ class _StubHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        if path != "/api/peer/file":
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.server.hits += 1
+        length = int(self.headers.get("Content-Length") or 0)
+        if self.server.mode == "reset_once" and self.server.hits == 1:
+            # 일부 바이트만 받고 끊는다 = 중단된 업로드
+            self.server.part.extend(self.rfile.read(min(4, length)))
+            self.connection.close()
+            return
+        body = self.rfile.read(length) if length else b""
+        offset = 0
+        if "?" in self.path:
+            for pair in self.path.split("?", 1)[1].split("&"):
+                name, _, value = pair.partition("=")
+                if name == "offset":
+                    offset = int(value or 0)
+        if offset:
+            self.server.offsets.append(offset)
+            if offset != len(self.server.part):
+                payload = json.dumps({"detail": "offset mismatch"}).encode("utf-8")
+                self.send_response(409)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            self.server.part.extend(body)
+        else:
+            self.server.part = bytearray(body)
+        payload = json.dumps({"ok": True}).encode("utf-8")
+        self.send_response(201)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
 
 @pytest.fixture
 def stub_server():
@@ -654,6 +814,8 @@ def stub_server():
     httpd.sources = []
     httpd.manifest_files = []
     httpd.manifest_status = 200
+    httpd.part = bytearray()
+    httpd.offsets = []
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     yield "http://127.0.0.1:%d" % httpd.server_address[1], httpd
@@ -694,6 +856,31 @@ def test_download_verify_false_accepts_unverified_payload(stub_server, tmp_path)
     with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=5.0) as client:
         client.download("twitter", "k1", "a.jpg", str(dest), verify=False)
     assert dest.read_bytes() == b"payload-data"
+
+
+def test_client_upload_resumes_after_failed_attempt(stub_server, tmp_path, monkeypatch):
+    """전송이 끊겨 한 번 실패하면 남은 바이트만 이어 올린다."""
+    url, httpd = stub_server
+    src = tmp_path / "push.bin"
+    src.write_bytes(b"payload-data")
+    original = peer_sync.PeerClient._request
+    calls = {"n": 0}
+
+    def flaky(self, method, path, query=None, body=None, headers=None):
+        if method == "POST" and path == "/api/peer/file" and calls["n"] == 0:
+            calls["n"] += 1
+            if hasattr(body, "read"):
+                # 피어가 4바이트만 받고 끊긴 상황을 만든다.
+                httpd.part = bytearray(body.read(4))
+            raise peer_sync.PeerError("연결 끊김", transient=True)
+        return original(self, method, path, query=query, body=body, headers=headers)
+
+    monkeypatch.setattr(peer_sync.PeerClient, "_request", flaky)
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=5.0) as client:
+        result = client.upload("twitter", "k1", "push.bin", str(src))
+    assert httpd.offsets == [4]  # 남은 바이트만 이어 올렸다
+    assert bytes(httpd.part) == b"payload-data"
+    assert result["resumed"] is True
 
 
 @pytest.mark.parametrize("rel", ["../escape.jpg", "a/../../b.jpg", ""])

@@ -14,7 +14,7 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -666,6 +666,7 @@ _REMOTE_TOKEN_AUTH_PATHS = {
     ("GET", "/api/peer/manifest"),
     ("GET", "/api/peer/file"),
     ("POST", "/api/peer/file"),
+    ("GET", "/api/peer/resume"),
     ("POST", "/api/friend/request"),
     ("POST", "/api/friend/accept"),
     ("POST", "/api/friend/remove"),
@@ -4441,6 +4442,31 @@ def _peer_remove_quiet(path: str) -> None:
         pass
 
 
+@app.get("/api/peer/resume")
+def peer_resume(
+    request: Request,
+    site: str = Query(...),
+    key: str = Query(""),
+    rel: str = Query(...),
+    size: int = Query(0),
+    sha1: str = Query(""),
+) -> dict:
+    """이어 올리기 상태: 상대가 이미 받아 둔 바이트 수를 알려준다."""
+    caller = _peer_auth(request)
+    _require_permission(caller, "allow_upload")
+    target = _peer_receive_target(site, key, rel)
+    want = int(size or 0)
+    if want and os.path.isfile(target) and os.path.getsize(target) == want:
+        if not sha1 or peer_sync.sha1_file_cached(target) == str(sha1).strip().lower():
+            return {"ok": True, "offset": want, "done": True}
+    part = peer_sync.upload_part_path(target, sha1)
+    have = os.path.getsize(part) if os.path.isfile(part) else 0
+    if want and have > want:
+        # 부분 파일이 원본보다 크다 = 다른 내용이거나 깨졌다.
+        have = 0
+    return {"ok": True, "offset": have, "done": False}
+
+
 @app.post("/api/peer/file", status_code=201)
 async def peer_receive(
     request: Request,
@@ -4449,6 +4475,7 @@ async def peer_receive(
     rel: str = Query(...),
     sha1: str = Query(""),
     size: int = Query(0),
+    offset: int = Query(0),
 ) -> dict:
     caller = _peer_auth(request)
     _require_permission(caller, "allow_upload")
@@ -4456,11 +4483,19 @@ async def peer_receive(
     parent = os.path.dirname(target)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    temp = target + ".part." + uuid.uuid4().hex[:8]
+    temp = peer_sync.upload_part_path(target, sha1)
+    start = 0
     digest = hashlib.sha1()
-    written = 0
+    if offset:
+        have = os.path.getsize(temp) if os.path.isfile(temp) else 0
+        if have != int(offset):
+            raise HTTPException(
+                status_code=409, detail="이어 올리기 위치 불일치(%s != %s)" % (have, offset)
+            )
+        start = peer_sync._seed_digest(digest, temp)
+    written = start
     try:
-        with open(temp, "wb") as handle:
+        with open(temp, "ab" if start else "wb") as handle:
             async for chunk in request.stream():
                 if not chunk:
                     continue
@@ -4468,7 +4503,7 @@ async def peer_receive(
                 digest.update(chunk)
                 written += len(chunk)
     except Exception as exc:
-        _peer_remove_quiet(temp)
+        # 남은 부분은 지우지 않는다 — 다음 시도에서 이어 올린다(PART_MAX_AGE 후 정리).
         raise HTTPException(status_code=500, detail="수신 실패: %s" % exc)
     if size and int(size) != written:
         _peer_remove_quiet(temp)
@@ -4482,7 +4517,7 @@ async def peer_receive(
     except OSError as exc:
         _peer_remove_quiet(temp)
         raise HTTPException(status_code=500, detail="저장 실패: %s" % exc)
-    return {"ok": True, "rel": rel, "size": written, "sha1": actual}
+    return {"ok": True, "rel": rel, "size": written, "sha1": actual, "resumed": bool(start)}
 
 
 # ---- 로컬 설정/실행 API (loopback 전용) -----------------------------------
@@ -4628,10 +4663,25 @@ def _friend_row(friend_id) -> "models.Friend | None":
         session.close()
 
 
+def _friend_next_sync(friend) -> str:
+    """다음 자동 동기화 예정 시각(자동 동기화가 꺼져 있으면 빈 문자열)."""
+    if not SETTINGS.get("friendAutoSync", False):
+        return ""
+    options = friends.normalize_options(models._load_json(friend.options))
+    if not options.get("auto_sync"):
+        return ""
+    last = models._naive(friend.last_sync_at)
+    hours = max(0.25, float(options.get("auto_hours") or 6))
+    if last is None:
+        return datetime.now().isoformat(timespec="seconds")
+    return (last + timedelta(hours=hours)).isoformat(timespec="seconds")
+
+
 def _friend_local_dict(friend) -> dict:
     """로컬 UI 전용(토큰 포함)."""
     data = friends.friend_to_dict(friend, _FRIEND_STATE["presence"].get(friend.id))
     data["last_report"] = _friend_report(friend.id)
+    data["next_auto_sync"] = _friend_next_sync(friend)
     return data
 
 

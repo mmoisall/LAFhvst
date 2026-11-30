@@ -120,6 +120,15 @@ def _file_size(path: str) -> int:
 PART_MAX_AGE = 7 * 24 * 3600
 
 
+def upload_part_path(target: str, sha1: str = "") -> str:
+    """이어 올리기용 부분 파일 경로.
+
+    내용 해시별로 이름을 나눠, 원본이 바뀐 뒤 남은 잔여물과 섞이지 않게 한다.
+    """
+    tag = str(sha1 or "").strip().lower()[:12]
+    return target + (".part." + tag if tag else ".part")
+
+
 def cleanup_part_files(
     directory: str, max_age: float = PART_MAX_AGE, now: float | None = None
 ) -> list[str]:
@@ -561,8 +570,19 @@ class PeerClient:
         return target
 
     def _request(self, method, path, query=None, body=None, headers=None):
-        """요청을 보내고 응답 헤더까지 읽는다(바디는 호출자가 읽는다)."""
+        """요청을 보내고 응답 헤더까지 읽는다(바디는 호출자가 읽는다).
+
+        스트림 본문은 첫 전송 위치를 기억해 두었다가 재시도 때 그 지점으로
+        되돌린다 — 이어 올리기(``offset``)로 보낸 요청이 앞에서부터 다시
+        전송되어 내용이 어긋나는 일을 막는다.
+        """
         target = self._target(path, query)
+        start = None
+        if hasattr(body, "seek") and hasattr(body, "tell"):
+            try:
+                start = body.tell()
+            except (OSError, ValueError):
+                start = None
         last: Exception | None = None
         for attempt in range(self.ATTEMPTS):
             try:
@@ -571,9 +591,9 @@ class PeerClient:
                 hdrs = dict(headers or {})
                 if self.token:
                     hdrs[TOKEN_HEADER] = self.token
-                if hasattr(body, "seek"):
+                if start is not None:
                     try:
-                        body.seek(0)
+                        body.seek(start)
                     except Exception:
                         pass
                 self._conn.request(method, target, body=body, headers=hdrs)
@@ -730,22 +750,55 @@ class PeerClient:
                 time.sleep(0.2 * (attempt + 1))
         raise PeerError("다운로드 실패(%s): %s" % (norm, last))
 
+    def resume_offset(self, site: str, key: str, rel: str, size: int = 0, sha1: str = "") -> int:
+        """상대가 남긴 부분 업로드의 오프셋(없거나 미지원이면 0)."""
+        norm = normalize_rel(rel)
+        if norm is None:
+            return 0
+        query: dict = {"site": site, "key": key, "rel": norm}
+        if size:
+            query["size"] = int(size)
+        if sha1:
+            query["sha1"] = sha1
+        try:
+            data = self.get_json("/api/peer/resume", query=query)
+        except PeerError:
+            return 0
+        try:
+            return max(0, int((data or {}).get("offset") or 0))
+        except (TypeError, ValueError, AttributeError):
+            return 0
+
     def upload(self, site: str, key: str, rel: str, src: str, verify: bool = True) -> dict:
-        """로컬 파일을 피어에게 올린다."""
+        """로컬 파일을 피어에게 올린다(중간에 끊기면 이어서 올린다).
+
+        상대가 부분 수신 파일을 남기면 ``offset`` 을 받아 그 지점부터 보낸다.
+        남은 바이트가 상대 잔여물과 어긋나면(400/409) 처음부터 한 번 더 시도하고,
+        상대가 이어 올리기를 모르는 경우에도 같은 경로로 자동 복구된다.
+        """
         norm = normalize_rel(rel)
         if norm is None:
             raise PeerError("잘못된 상대경로: %s" % (rel,))
         size = os.path.getsize(src)
-        sha1 = sha1_file(src) if verify else ""
-        query = {"site": site, "key": key, "rel": norm, "size": size}
-        if sha1:
-            query["sha1"] = sha1
-        headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size)}
+        sha1 = sha1_file_cached(src) if verify else ""
         last: Exception | None = None
+        offset = 0
+        resumed = False
         for attempt in range(self.ATTEMPTS):
+            query: dict = {"site": site, "key": key, "rel": norm, "size": size}
+            if sha1:
+                query["sha1"] = sha1
+            if offset:
+                query["offset"] = offset
+            headers = {
+                "Content-Type": "application/octet-stream",
+                "Content-Length": str(size - offset),
+            }
             response = None
             try:
                 with open(src, "rb") as handle:
+                    if offset:
+                        handle.seek(offset)
                     response = self._request(
                         "POST", "/api/peer/file", query=query, body=handle, headers=headers
                     )
@@ -755,8 +808,13 @@ class PeerClient:
                     raise PeerError(
                         "업로드 실패(%s): %s" % (norm, _http_detail(status, raw)), status=status
                     )
-                return {"rel": norm, "size": size, "sha1": sha1}
+                return {"rel": norm, "size": size, "sha1": sha1, "resumed": resumed}
             except PeerError as exc:
+                if exc.status in (400, 409) and offset:
+                    # 상대 잔여물과 어긋났다 → 이번 시도는 처음부터 다시 보낸다.
+                    offset = 0
+                    last = exc
+                    continue
                 if exc.status in (400, 401, 403, 404) or not exc.transient:
                     raise
                 last = exc
@@ -771,6 +829,10 @@ class PeerClient:
                         pass
             if attempt + 1 < self.ATTEMPTS:
                 time.sleep(0.2 * (attempt + 1))
+                nxt = self.resume_offset(site, key, norm, size=size, sha1=sha1)
+                if 0 < nxt < size:
+                    offset = nxt
+                    resumed = True
         raise PeerError("업로드 실패(%s): %s" % (norm, last))
 
 
@@ -1074,6 +1136,8 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
                     result = client.upload(site, key, item["rel"], src, verify=verify)
                     entry["push"] += 1
                     entry["bytes"] += int(result.get("size") or 0)
+                    if result.get("resumed"):
+                        entry["resumed"] += 1
                 except (PeerError, OSError) as exc:
                     entry["errors"].append(_error_text(exc))
 
