@@ -12,7 +12,7 @@
  * (캐시 이름이 같으면 activate 가 이전 셸을 지우지 않아 예전 JS 가 계속 서빙된다)
  */
 
-var SHELL_CACHE = "lafhvst-shell-v6";
+var SHELL_CACHE = "lafhvst-shell-v7";
 var IMAGE_CACHE = "lafhvst-img-v1";
 var IMAGE_LIMIT = 150;
 var CACHE_PREFIX = "lafhvst-";
@@ -135,8 +135,10 @@ function cacheFirstImage(request) {
 
 function networkFirstShell(request) {
   return fetch(request).catch(function () {
-    return caches.match(scopeUrl("index.html")).then(function (cached) {
-      return cached || caches.match(SCOPE_URL);
+    // 오프라인에서도 **요청한 페이지**를 보여준다. 셸 캐시에 pair.html 이 있으므로
+    // 설치된 앱을 페어링 화면으로 열어도 대시보드로 튕기지 않는다(등록 안내가 사라지던 문제).
+    return caches.match(request).then(function (exact) {
+      return exact || caches.match(SCOPE_URL) || caches.match(scopeUrl("index.html"));
     });
   });
 }
