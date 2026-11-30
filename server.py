@@ -576,13 +576,20 @@ def _audit_remote_write(method: str, path: str, status_code: int, device: dict) 
 
 
 async def _remote_finish(request: Request, device: dict, response):
-    """원격 요청의 감사 기록을 남기고 응답을 그대로 돌려준다."""
-    try:
-        await asyncio.to_thread(
-            _audit_remote_write, request.method, request.url.path, response.status_code, device
-        )
-    except Exception:  # 감사 로그 실패가 응답을 막지 않도록
-        pass
+    """원격 요청의 감사 기록을 남기고 응답을 그대로 돌려준다.
+
+    조회(GET)·페어링/원격 관리 경로는 기록하지 않으므로, 스레드 홉을 만들기 전에
+    걸러낸다 — 원격 트래픽의 대부분이 썸네일·폴링 GET 이다.
+    """
+    if request.method in _REMOTE_AUDIT_METHODS and not request.url.path.startswith(
+        _REMOTE_AUDIT_SKIP_PREFIXES
+    ):
+        try:
+            await asyncio.to_thread(
+                _audit_remote_write, request.method, request.url.path, response.status_code, device
+            )
+        except Exception:  # 감사 로그 실패가 응답을 막지 않도록
+            pass
     return response
 
 
