@@ -120,6 +120,15 @@ def test_api_responses_are_not_stored(local_client):
     assert response.headers.get("cache-control") == "no-store", response.headers
 
 
+def test_install_script_is_served(local_client):
+    """홈 화면 추가 배너 스크립트가 실제로 서빙되고 앱이 로드해야 한다(404 면 기능이 죽는다)."""
+    response = local_client.get("/js/install.js")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/javascript")
+    assert "beforeinstallprompt" in response.text
+    assert "js/install.js" in local_client.get("/").text
+
+
 def test_shell_cache_name_is_versioned(local_client):
     """셸 캐시 이름에는 버전이 있어야 한다.
 
