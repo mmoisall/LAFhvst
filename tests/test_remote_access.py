@@ -92,6 +92,42 @@ def _token_hashes() -> list[str]:
         session.close()
 
 
+def test_pair_claim_names_device_from_user_agent(local_client, remote_client):
+    """폰이 이름을 보내지 않으면 UA 로 이름을 지어 기기 목록에서 구분할 수 있게 한다."""
+    payload = enable_remote(local_client)
+    token = pair_token_from_link(payload["pair"]["link"])
+    iphone = {
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+        "Version/17.0 Mobile/15E148 Safari/604.1"
+    }
+    claimed = remote_client.post("/api/pair/claim", json={"t": token}, headers=iphone)
+    assert claimed.status_code == 200
+    assert claimed.json()["device"]["name"] == "iPhone · Safari"
+    devices = local_client.get("/api/remote/status").json()["devices"]
+    assert [device["name"] for device in devices] == ["iPhone · Safari"]
+
+    # 기기가 준 이름이 있으면 그 이름을 그대로 쓴다(사용자 지정 이름 보존).
+    rotated = local_client.post("/api/remote/rotate").json()
+    other = TestClient(server.app, client=("198.51.100.5", 51235))
+    named = other.post(
+        "/api/pair/claim", json={"t": pair_token_from_link(rotated["pair"]["link"]), "name": "내 폰"}
+    )
+    assert named.status_code == 200
+    assert named.json()["device"]["name"] == "내 폰"
+
+
+def test_device_label_from_agent():
+    assert remote_access.device_label_from_agent(
+        "Mozilla/5.0 (Linux; Android 14) Chrome/120.0 Mobile Safari/537.36"
+    ) == "Android · Chrome"
+    assert remote_access.device_label_from_agent(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/120.0"
+    ) == "Windows · Edge"
+    assert remote_access.device_label_from_agent("Mozilla/5.0 (iPad; CPU OS 17_0) Safari/604.1") == "iPad · Safari"
+    assert remote_access.device_label_from_agent("") == ""
+    assert remote_access.device_label_from_agent("curl/8.4") == ""  # 판별 불가 → 호출측 기본값
+
+
 def test_expired_pair_token_rejected(local_client, remote_client):
     enable_remote(local_client)
     remote_access.issue_pair_token(ttl=-1)  # 즉시 만료

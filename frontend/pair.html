@@ -10,7 +10,7 @@
   <meta name="theme-color" content="#000000">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=65">
+  <link rel="stylesheet" href="css/style.css?v=66">
   <style>
     .pair-wrap {
       max-width: 420px;
@@ -79,8 +79,8 @@
     </section>
   </main>
 
-  <script src="js/pairing.js?v=65"></script>
-  <script src="js/e2e.js?v=65"></script>
+  <script src="js/pairing.js?v=66"></script>
+  <script src="js/e2e.js?v=66"></script>
   <script>
     (function () {
       "use strict";
@@ -304,6 +304,38 @@
         });
       }
 
+      /**
+       * 이 기기의 이름. 링크의 `n` 은 **호스트**(LAFhvst) 이름이라 그대로 보내면
+       * 데스크톱 기기 목록이 모두 같은 이름이 되어 어느 기기를 회수할지 고를 수 없다.
+       */
+      function deviceLabel() {
+        var ua = ((window.navigator && window.navigator.userAgent) || "").toLowerCase();
+        var platform = "";
+        if (ua.indexOf("iphone") >= 0 || ua.indexOf("ipod") >= 0) {
+          platform = "iPhone";
+        } else if (ua.indexOf("ipad") >= 0) {
+          platform = "iPad";
+        } else if (ua.indexOf("android") >= 0) {
+          platform = "Android";
+        } else if (ua.indexOf("windows") >= 0) {
+          platform = "Windows";
+        } else if (ua.indexOf("mac os") >= 0 || ua.indexOf("macintosh") >= 0) {
+          platform = "Mac";
+        } else if (ua.indexOf("linux") >= 0) {
+          platform = "Linux";
+        }
+        var browser = "";
+        var known = [["edg/", "Edge"], ["firefox", "Firefox"], ["chrome", "Chrome"], ["safari", "Safari"]];
+        for (var i = 0; i < known.length; i += 1) {
+          if (ua.indexOf(known[i][0]) >= 0) {
+            browser = known[i][1];
+            break;
+          }
+        }
+        var label = [platform, browser].filter(Boolean).join(" · ");
+        return label;
+      }
+
       function registerFromPaste() {
         var parsed = window.PairingLink ? window.PairingLink.parse(pasteInput ? pasteInput.value : "") : null;
         if (!parsed) {
@@ -315,7 +347,7 @@
         }
         hidePaste();
         setStatus("기기를 등록하는 중…");
-        claim(parsed.t, parsed.n || "", parsed.pk || "");
+        claim(parsed.t, deviceLabel(), parsed.pk || "");
       }
 
       var parts = fragment();
@@ -394,7 +426,7 @@
       }
       goBtn.addEventListener("click", goToApp);
       setStatus("기기를 등록하는 중…");
-      claim(token, parts.n || "", parts.pk || "");
+      claim(token, deviceLabel(), parts.pk || "");
     })();
   </script>
   <script>

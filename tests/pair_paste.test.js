@@ -99,6 +99,16 @@ function flushTimers() {
 }
 
 globalThis.confirm = () => true;
+// 폰 환경을 흉내 낸다(기기 이름은 UA 에서 만든다).
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    userAgent:
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " +
+      "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+  },
+  writable: true,
+  configurable: true
+});
 
 // E2E 는 비활성(평문 http 외부망과 동일한 조건) → v1 페어링 경로를 탄다.
 globalThis.E2E = { supported: () => false };
@@ -169,7 +179,8 @@ async function scenario() {
   }
   ok(claimCalls.length === 1, "등록 요청 1회: " + claimCalls.length);
   ok(claimCalls[0].body.t === TOKEN, "요청에 토큰 포함");
-  ok(claimCalls[0].body.name === "LAFhvst", "요청에 서버 이름 포함");
+  ok(claimCalls[0].body.name === "iPhone · Safari",
+     "링크의 호스트 이름이 아니라 이 기기 이름을 보낸다: " + JSON.stringify(claimCalls[0].body.name));
   ok(store.lafDeviceToken === DEVICE_TOKEN, "기기 토큰 저장: " + store.lafDeviceToken);
   flushTimers(); // 완료 후 자동 이동(1.2초) 타이머 실행
   ok(globalThis.__redirected === "/", "제어 화면으로 이동: " + globalThis.__redirected);
@@ -403,6 +414,33 @@ async function scenario() {
      "재시도 시 같은 토큰으로 재등록: " + JSON.stringify(claimCalls.map((c) => c.body.t)));
   ok(store.lafDeviceToken === DEVICE_TOKEN, "재시도 성공 후 토큰 저장");
   ok(el.pairRetryBtn.classList.contains("hidden") === true, "성공하면 재시도 버튼 숨김");
+
+  // 14) 폰이 자기 이름을 보낸다 — 링크의 `n`(호스트 이름)을 기기 이름으로 쓰지 않는다.
+  Object.defineProperty(globalThis, "navigator", {
+    value: {
+      userAgent:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " +
+        "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+    },
+    writable: true,
+    configurable: true
+  });
+  claimCalls = [];
+  delete store.lafDeviceToken;
+  claimResult = { status: 200, body: { ok: true, device_token: DEVICE_TOKEN, device: { name: "iPhone · Safari" } } };
+  globalThis.history = { replaceState: () => {} };
+  globalThis.location.pathname = "/pair.html";
+  globalThis.location.hash = "#t=" + TOKEN + "&n=LAFhvst";
+  el.pairStatus.textContent = "";
+  new Function(mainScript)();
+  for (let i = 0; i < 6; i += 1) {
+    await flush();
+  }
+  ok(claimCalls.length === 1, "기기 이름 포함 등록 요청: " + claimCalls.length);
+  ok(claimCalls[0] && claimCalls[0].body.name === "iPhone · Safari",
+     "UA 로 만든 기기 이름 전송: " + JSON.stringify(claimCalls[0] && claimCalls[0].body.name));
+  ok(el.pairStatus.textContent.indexOf("iPhone · Safari") >= 0,
+     "등록 결과에 기기 이름 표시: " + el.pairStatus.textContent);
 
   console.log("FAILURES: " + (failures.length ? failures.join(", ") : "none") + " (" + passed + " passed)");
   process.exitCode = failures.length ? 1 : 0;

@@ -96,6 +96,41 @@ def _device_dict(row: models.RemoteDevice) -> dict:
     }
 
 
+def device_label_from_agent(user_agent: str) -> str:
+    """User-Agent 로 기기 이름을 만든다.
+
+    페어링 링크의 `n` 은 호스트 이름(LAFhvst)이라, 폰이 자기 이름을 보내지 않으면
+    기기 목록이 전부 같은 이름이 되어 **어느 기기를 회수할지 고를 수 없다**.
+    """
+    ua = (user_agent or "").lower()
+    if not ua:
+        return ""
+    platform = ""
+    if "iphone" in ua or "ipod" in ua:
+        platform = "iPhone"
+    elif "ipad" in ua:
+        platform = "iPad"
+    elif "android" in ua:
+        platform = "Android"
+    elif "windows" in ua:
+        platform = "Windows"
+    elif "macintosh" in ua or "mac os" in ua:
+        platform = "Mac"
+    elif "linux" in ua:
+        platform = "Linux"
+    browser = ""
+    for needle, label in (
+        ("edg/", "Edge"),
+        ("firefox", "Firefox"),
+        ("chrome", "Chrome"),
+        ("safari", "Safari"),
+    ):
+        if needle in ua:
+            browser = label
+            break
+    return " · ".join(part for part in (platform, browser) if part)
+
+
 class RemoteAccess:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -241,7 +276,9 @@ class RemoteAccess:
         session = _session()
         try:
             row = models.RemoteDevice(
-                name=(name or "").strip()[:120] or "원격 기기",
+                name=(name or "").strip()[:120]
+                or device_label_from_agent(user_agent)
+                or "원격 기기",
                 token_hash=digest(token),
                 role=DEFAULT_DEVICE_ROLE,
                 public_key=(public_key or None),
