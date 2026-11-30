@@ -94,6 +94,12 @@
   - 검증(1회 묶음): `pytest tests` **293 passed**(신규 5건: 중지 요청 시 경계 정지·정상 진행, stop 엔드포인트 플래그/상태 노출, 피어 사이 중지, `gaps_sites` 기억), `py_compile`, `node --check frontend/js/peer.js`·`api.js`·`sw.js` 통과. 자산 `api.js?v=69`·`peer.js?v=73`, 셸 캐시 `lafhvst-shell-v10`.
   - 기존 테스트의 `fake_sync` 스텁이 새 `should_stop` 인자를 받도록 시그니처를 맞췄다(테스트 코드만 수정, 동작 변화 없음).
   - 다음 후보: 업로드 방향 진행률(전송 바이트 기준) 표시, 중지 후 재개 지점 안내 문구, `/api/peer/sync` 수동 모드에도 중지 버튼 연결, 소스별 마지막 성공 시각 기록.
+- [x] 2026-11-30 18:00 **peer/친구 동기화 완성도 3건(5차)** (담당: peer 에이전트, 브랜치 `build-hvst-peer-metadata-gap-filler`). 위 "다음 후보" 중 3건 처리.
+  - **① 전송 진행률(바이트 기준)**: `PeerClient.download`/`upload` 가 `on_bytes(done, total)` 콜백을 받아 옮기는 동안 진행 바이트를 알린다(다운로드는 읽기 루프에서, 업로드는 `_ProgressReader` 로 감싸 `read` 시점에 계산 — `tell`/`seek` 을 그대로 넘겨 재시도 위치 보존이 계속 동작한다). `sync_peer` 는 이를 `phase=pull|push` 이벤트의 `bytes_done`/`bytes_total` 로 실어 보내고, 콜백은 `BYTES_EMIT_SECONDS`(0.5s)로 제한한다. UI 진행 박스는 파일 개수 대신 **끝난 파일 + 현재 파일 전송 비율**로 막대를 채우고 "3.2 MB / 12 MB (27%)" 를 함께 보여준다. 이어 올리기(offset)에서도 진행률은 전체 파일 크기 기준이다.
+  - **② 중지 후 남은 작업·재개 안내**: 중지 시 `pending_files`/`pending_sources` 를 세어 `cancel_note` 를 "남은 소스 N개, 남은 파일 M개는 건너뜀" 으로 구체화하고, `resume_hint`("다시 동기화하면 남은 N개 파일부터 이어서 진행합니다(부분 전송은 보존)")를 보고서 카드에 함께 표시한다. 남은 작업이 없으면 안내를 넣지 않는다.
+  - **③ 수동(피어 목록) 동기화 중지 버튼**: `POST /api/peer/sync/stop` 을 추가(친구 탭과 같은 `_PEER_STATE` 플래그). 피어 목록 툴바에 실행 중에만 나타나는 `동기화 중지` 버튼과 진행 문구 줄을 붙였고, 버튼은 누르면 "중지 중…" 으로 비활성화된다. 진행 상태는 친구 탭과 같은 상태를 쓰므로 두 탭 어디서든 같은 동기화를 멈출 수 있다.
+  - 검증(1회 묶음): `pytest tests` **300 passed**(신규 7건: 업로드 진행률·이어 올리기 진행률 기준·다운로드 진행률·동기화 이벤트의 바이트 진행률·중지 문구/재개 안내·중지 시 남은 소스 집계·수동 중지 엔드포인트), `py_compile`, `node --check frontend/js/peer.js`·`api.js`·`app.js`·`sw.js` 통과. 자산 `api.js?v=70`·`peer.js?v=74`, 셸 캐시 `lafhvst-shell-v11`. **17363 반영은 다음 통제 재시작 시**, 운영 서버와 `data\` 미접촉.
+  - 다음 후보: 소스별 마지막 성공 시각 기록(카드·보고서), 중지 후 남은 작업만 재실행하는 "이어서 동기화" 버튼, 진행률 추세(속도 MB/s·남은 시간) 표시, 친구 자동 동기화 실패 시 재시도 간격 조정.
 
 ## UI 스타일 버전 작업 이력 (branch ui/style-versions, 담당: UI 전담 에이전트)
 - 2026-11-30 08:25 KST — 미커밋 WIP 정리 + 개선안 6건을 1버전=1커밋로 반영. 런북 준수: dark 기본 테마 100% 보존(fallback/스코프 Aeron), 로컬 검증은 18080 별도 포트만 사용, 운영 서버 17363·data·lafhvst.db 미접속.

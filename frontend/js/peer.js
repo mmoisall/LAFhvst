@@ -1251,18 +1251,30 @@
 
   function renderProgress(sync) {
     var box = byId("friendProgress");
-    if (!box) {
-      return;
-    }
     var running = Boolean(sync && sync.running);
-    box.classList.toggle("hidden", !running);
+    var stopping = Boolean(sync && sync.stopping);
+    if (box) {
+      box.classList.toggle("hidden", !running);
+    }
     var stopBtn = byId("friendStopBtn");
     if (stopBtn) {
       stopBtn.classList.toggle("hidden", !running);
-      stopBtn.disabled = Boolean(sync && sync.stopping);
-      stopBtn.textContent = sync && sync.stopping ? "중지 중…" : "동기화 중지";
+      stopBtn.disabled = stopping;
+      stopBtn.textContent = stopping ? "중지 중…" : "동기화 중지";
     }
+    // 피어(기기) 탭에서 시작한 동기화도 같은 상태를 쓴다 — 중지 버튼을 함께 노출한다.
+    var peerStop = byId("peerStopBtn");
+    if (peerStop) {
+      peerStop.classList.toggle("hidden", !running);
+      peerStop.disabled = stopping;
+      peerStop.textContent = stopping ? "중지 중…" : "동기화 중지";
+    }
+    var line = byId("peerProgressLine");
     if (!running) {
+      if (line) {
+        line.classList.add("hidden");
+        line.textContent = "";
+      }
       return;
     }
     var progress = (sync && sync.progress) || {};
@@ -1277,18 +1289,34 @@
     if (progress.site || progress.key) {
       parts.push(String(progress.site || "") + (progress.key ? ":" + progress.key : ""));
     }
-    if (progress.total) {
-      parts.push(fmtNumber(progress.done) + " / " + fmtNumber(progress.total));
+    var files = Number(progress.total || 0);
+    var doneFiles = Number(progress.done || 0);
+    if (files) {
+      parts.push(fmtNumber(doneFiles) + " / " + fmtNumber(files));
     }
-    var text = byId("friendProgressText");
-    if (text) {
-      text.textContent = parts.join(" ") || "동기화 진행 중…";
+    var bytesDone = Number(progress.bytes_done || 0);
+    var bytesTotal = Number(progress.bytes_total || 0);
+    var transfer = bytesTotal > 0 && progress.phase !== "compare" && progress.phase !== "source";
+    var ratio = files > 0 ? doneFiles / files : 0;
+    if (transfer) {
+      var inner = Math.min(1, bytesDone / bytesTotal);
+      parts.push(fmtBytes(bytesDone) + " / " + fmtBytes(bytesTotal) + " (" + Math.round(inner * 100) + "%)");
+      // 전체 진행률 = 끝난 파일 + 지금 파일의 전송 비율
+      var base = Math.max(0, doneFiles - 1);
+      ratio = files > 0 ? (base + inner) / files : inner;
+    }
+    var text = parts.join(" ") || "동기화 진행 중…";
+    var label = byId("friendProgressText");
+    if (label) {
+      label.textContent = text;
+    }
+    if (line) {
+      line.textContent = text;
+      line.classList.remove("hidden");
     }
     var bar = byId("friendProgressBar");
     if (bar) {
-      var total = Number(progress.total || 0);
-      var done = Number(progress.done || 0);
-      bar.style.width = total > 0 ? Math.min(100, Math.round((done / total) * 100)) + "%" : "0%";
+      bar.style.width = Math.min(100, Math.round(ratio * 100)) + "%";
     }
   }
 
@@ -1469,6 +1497,7 @@
       '<p class="muted peer-report-time">' + times + "</p>" +
       reportTotalsHtml(report) +
       (policyText ? '<p class="muted">' + escapeHtml(policyText) + "</p>" : "") +
+      (report.resume_hint ? '<p class="muted">' + escapeHtml(report.resume_hint) + "</p>" : "") +
       errorsHtml +
       adoptedHtml +
       skippedHtml +
@@ -2250,6 +2279,19 @@
     });
   }
 
+  function stopPeerSync() {
+    window.API.peerSyncStop().then(function (result) {
+      if (result && result.ok) {
+        showToast("중지 요청을 보냈습니다. 진행 중인 파일을 마저 보낸 뒤 멈춥니다.", "info");
+      } else {
+        showToast((result && result.error) || "중지할 동기화가 없습니다.", "info");
+      }
+      return loadStatus();
+    }).catch(function (error) {
+      showToast(error.message || "중지 요청 실패", "error");
+    });
+  }
+
   function bindAdvanced() {
     var toggle = byId("peerTokenToggleBtn");
     if (toggle) {
@@ -2292,6 +2334,10 @@
       syncAll.addEventListener("click", function () {
         startManualSync({ dry_run: false });
       });
+    }
+    var peerStop = byId("peerStopBtn");
+    if (peerStop) {
+      peerStop.addEventListener("click", stopPeerSync);
     }
     var preview = byId("peerPreview");
     if (preview) {

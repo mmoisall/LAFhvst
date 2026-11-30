@@ -43,6 +43,8 @@ CONFLICT_POLICIES = ("skip", "pull", "push")
 # 이어 올리기 사전 프로브: 이 크기(바이트) 이상인 파일만 전송 전에 상대 잔여물을 물어본다.
 # 작은 파일은 왕복 1회 비용이 이어 올리기 이득보다 크다.
 RESUME_PROBE_MIN = 1024 * 1024
+# 전송 중 진행률(바이트) 알림 간격 — 이보다 자주 알리면 UI 폴링보다 빨라 의미가 없다.
+BYTES_EMIT_SECONDS = 0.5
 
 
 class PeerError(RuntimeError):
@@ -661,6 +663,7 @@ class PeerClient:
         mtime: float | None = None,
         size: int | None = None,
         sha1: str | None = None,
+        on_bytes=None,
     ) -> dict:
         """원격 파일을 ``dest`` 로 내려받는다(.part → 원자적 교체).
 
@@ -668,7 +671,9 @@ class PeerClient:
         남긴 ``.part`` 가 있으면 ``Range`` 로 이어받고, 전체 크기·sha1 로 검증한
         뒤 교체한다 — 큰 파일이 중간에 끊겨도 처음부터 다시 받지 않는다.
         ``mtime`` 을 주면 저장 후 수정 시각을 원본과 맞춘다.
+        ``on_bytes(done, total)`` 을 주면 받는 동안 진행 바이트를 알려준다.
         """
+        notify = _byte_notifier(on_bytes)
         norm = normalize_rel(rel)
         if norm is None:
             raise PeerError("잘못된 상대경로: %s" % (rel,))
@@ -715,6 +720,10 @@ class PeerClient:
                         handle.write(block)
                         digest.update(block)
                         written += len(block)
+                        if notify is not None:
+                            notify(written, total)
+                if notify is not None:
+                    notify(written, total)
                 if total and int(total) != written:
                     raise PeerError(
                         "크기 불일치(%s): %s != %s" % (norm, written, total),
@@ -788,13 +797,17 @@ class PeerClient:
         state = self.resume_state(site, key, rel, size=size, sha1=sha1)
         return int(state.get("offset") or 0) if state else 0
 
-    def upload(self, site: str, key: str, rel: str, src: str, verify: bool = True) -> dict:
+    def upload(
+        self, site: str, key: str, rel: str, src: str, verify: bool = True, on_bytes=None
+    ) -> dict:
         """로컬 파일을 피어에게 올린다(중간에 끊기면 이어서 올린다).
 
         상대가 부분 수신 파일을 남기면 ``offset`` 을 받아 그 지점부터 보낸다.
         남은 바이트가 상대 잔여물과 어긋나면(400/409) 처음부터 한 번 더 시도하고,
         상대가 이어 올리기를 모르는 경우에도 같은 경로로 자동 복구된다.
+        ``on_bytes(done, total)`` 을 주면 보내는 동안 진행 바이트를 알려준다.
         """
+        notify = _byte_notifier(on_bytes)
         norm = normalize_rel(rel)
         if norm is None:
             raise PeerError("잘못된 상대경로: %s" % (rel,))
@@ -835,8 +848,9 @@ class PeerClient:
                 with open(src, "rb") as handle:
                     if offset:
                         handle.seek(offset)
+                    body = _ProgressReader(handle, notify, size)
                     response = self._request(
-                        "POST", "/api/peer/file", query=query, body=handle, headers=headers
+                        "POST", "/api/peer/file", query=query, body=body, headers=headers
                     )
                     raw = response.read()
                     status = response.status
@@ -908,6 +922,64 @@ def apply_mtime(path: str, mtime) -> None:
         pass
 
 
+class _ProgressReader:
+    """파일 객체를 감싸 보낸 바이트를 진행률 콜백으로 알린다.
+
+    ``http.client`` 는 본문 객체의 ``read`` 를 반복 호출하므로 ``read`` 만 감싸면
+    된다. ``tell``/``seek`` 은 그대로 넘겨 ``PeerClient._request`` 의 재시도 위치
+    보존(이어 올리기)이 계속 동작한다.
+    """
+
+    def __init__(self, handle, notify, total: int = 0) -> None:
+        self._handle = handle
+        self._notify = notify
+        self._total = int(total or 0)
+        try:
+            self._base = int(handle.tell())
+        except (OSError, ValueError):
+            self._base = 0
+        self._sent = 0
+
+    def read(self, size: int = -1):
+        block = self._handle.read(size)
+        if block:
+            self._sent += len(block)
+            if self._notify is not None:
+                done = self._base + self._sent
+                self._notify(done, self._total or done)
+        return block
+
+    def tell(self) -> int:
+        return self._handle.tell()
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        position = self._handle.seek(offset, whence)
+        try:
+            self._sent = max(0, int(position) - self._base)
+        except (TypeError, ValueError):
+            self._sent = 0
+        return position
+
+
+def _byte_notifier(callback, interval: float = BYTES_EMIT_SECONDS):
+    """전송 바이트 콜백을 ``interval`` 초당 1회 이하로 제한해 돌려준다."""
+    if callback is None:
+        return None
+    last = [0.0]
+
+    def notify(done: int, total: int) -> None:
+        now = time.monotonic()
+        if total and done < total and now - last[0] < interval:
+            return
+        last[0] = now
+        try:
+            callback(int(done), int(total))
+        except Exception:  # 진행률 표시 실패가 전송을 막지 않는다.
+            pass
+
+    return notify
+
+
 # ------------------------------------------------------------------ 동기화 실행
 def _emit(progress, **event) -> None:
     if progress is None:
@@ -921,6 +993,37 @@ def _emit(progress, **event) -> None:
 def _error_text(exc) -> str:
     text = str(exc).strip() or exc.__class__.__name__
     return text[:MAX_ERROR_TEXT]
+
+
+def _cancel_note(report: dict) -> str:
+    """중지 보고 문구 — 무엇이 남았는지 함께 적는다."""
+    files = int(report.get("pending_files") or 0)
+    sources = int(report.get("pending_sources") or 0)
+    bits = []
+    if sources:
+        bits.append("남은 소스 %d개" % sources)
+    if files:
+        bits.append("남은 파일 %d개" % files)
+    if not bits:
+        return "사용자 요청으로 중지했습니다(남은 작업 없음)."
+    return "사용자 요청으로 중지했습니다(%s는 건너뜀)." % ", ".join(bits)
+
+
+def _resume_hint(report: dict) -> str:
+    """중지 뒤 다시 실행하면 어디서부터 이어지는지 안내한다."""
+    files = int(report.get("pending_files") or 0)
+    sources = int(report.get("pending_sources") or 0)
+    if not files and not sources:
+        return ""
+    tail = []
+    if files:
+        tail.append("남은 %d개 파일" % files)
+    if sources:
+        tail.append("남은 %d개 소스" % sources)
+    return (
+        "다시 동기화하면 %s부터 이어서 진행합니다(부분 전송은 보존되어 처음부터 받지 않습니다)."
+        % ", ".join(tail)
+    )
 
 
 def sync_peer(
@@ -1092,6 +1195,26 @@ def sync_peer(
 
     total_pairs = len(pairs)
 
+    def byte_report(phase: str, site: str, key: str, rel: str, step: int, total_files: int, size: int):
+        """파일 하나를 옮기는 동안의 진행률 콜백(바이트 기준)."""
+        label = "당겨오기 " if phase == "pull" else "밀어주기 "
+
+        def report(done: int, total: int) -> None:
+            _emit(
+                progress,
+                phase=phase,
+                site=site,
+                key=key,
+                rel=rel,
+                done=step,
+                total=total_files,
+                message=label + rel,
+                bytes_done=done,
+                bytes_total=total or size,
+            )
+
+        return report
+
     def stopping() -> bool:
         if should_stop is None:
             return False
@@ -1103,6 +1226,7 @@ def sync_peer(
     for index, (local_item, remote_item) in enumerate(pairs):
         if stopping():
             report["cancelled"] = True
+            report["pending_sources"] = total_pairs - index
             break
         site = str(local_item.get("site") or "").strip()
         key = str(local_item.get("key") or "")
@@ -1166,6 +1290,8 @@ def sync_peer(
             for step, item in enumerate(planned_pull, start=1):
                 if stopping():
                     report["cancelled"] = True
+                    report["pending_files"] = (len(planned_pull) - step + 1) + len(planned_push)
+                    report["pending_sources"] = total_pairs - index - 1
                     break
                 dest = safe_join(directory, item["rel"])
                 if dest is None:
@@ -1183,6 +1309,10 @@ def sync_peer(
                         mtime=item.get("mtime"),
                         size=item.get("size"),
                         sha1=item.get("sha1"),
+                        on_bytes=byte_report(
+                            "pull", site, key, item["rel"], step, len(planned_pull),
+                            int(item.get("size") or 0),
+                        ),
                     )
                     entry["pull"] += 1
                     entry["bytes"] += int(result.get("size") or 0)
@@ -1194,6 +1324,8 @@ def sync_peer(
             for step, item in enumerate(planned_push, start=1):
                 if stopping():
                     report["cancelled"] = True
+                    report["pending_files"] = len(planned_push) - step + 1
+                    report["pending_sources"] = total_pairs - index - 1
                     break
                 src = safe_join(directory, item["rel"])
                 if src is None:
@@ -1204,7 +1336,17 @@ def sync_peer(
                 _emit(progress, phase="push", site=site, key=key, rel=item["rel"], done=step,
                       total=len(planned_push), message="밀어주기 " + item["rel"])
                 try:
-                    result = client.upload(site, key, item["rel"], src, verify=verify)
+                    result = client.upload(
+                        site,
+                        key,
+                        item["rel"],
+                        src,
+                        verify=verify,
+                        on_bytes=byte_report(
+                            "push", site, key, item["rel"], step, len(planned_push),
+                            int(item.get("size") or 0),
+                        ),
+                    )
                     if result.get("skipped"):
                         # 상대가 이미 같은 파일을 온전히 갖고 있다(매니페스트만 낡음).
                         entry["skipped"] += 1
@@ -1242,7 +1384,10 @@ def sync_peer(
     report["ok"] = report["totals"]["errors"] == 0
     report["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     if report.get("cancelled"):
-        report["cancel_note"] = "사용자 요청으로 중지했습니다(남은 소스·파일은 건너뜀)."
+        report["cancel_note"] = _cancel_note(report)
+        hint = _resume_hint(report)
+        if hint:
+            report["resume_hint"] = hint
         _emit(progress, phase="done", message="동기화 중지", done=0, total=total_pairs)
     else:
         _emit(progress, phase="done", message="동기화 완료", done=total_pairs, total=total_pairs)
