@@ -168,6 +168,15 @@
   --pos-9: 9px;
   --pos-16: 16px;
   --pos-20: 20px;
+  /* transform presets (v16) */
+  --tf-lift-1: translateY(-1px);
+  --tf-lift-2: translateY(-2px);
+  --tf-shift-22: translateX(22px);
+  --tf-shift-24: translateX(24px);
+  --tf-none-x: translateX(0);
+  --tf-center-y: translateY(-50%);
+  --tf-offset-12: translate(12px, 12px);
+  --tf-spin: rotate(360deg);
 }
 
 * {
@@ -273,7 +282,7 @@ body.home-view .app {
 
 .widget-clickable:hover {
   border-color: var(--accent, #7dd3fc);
-  transform: translateY(-1px);
+  transform: var(--tf-lift-1);
 }
 
 .widget h2 {
@@ -366,7 +375,7 @@ body.home-view .app {
 }
 
 .toggle-switch input:checked + .toggle-slider::before {
-  transform: translateX(22px);
+  transform: var(--tf-shift-22);
   background: var(--accent, #7dd3fc);
 }
 
@@ -436,7 +445,7 @@ body.home-view .app {
 }
 
 @keyframes spin {
-  to { transform: rotate(360deg); }
+  to { transform: var(--tf-spin); }
 }
 
 .badge {
@@ -1087,7 +1096,7 @@ body.db-view .app {
   position: absolute;
   right: var(--pos-6);
   top: 50%;
-  transform: translateY(-50%);
+  transform: var(--tf-center-y);
   display: flex;
   gap: var(--sp-4);
   opacity: var(--op-0);
@@ -1232,7 +1241,7 @@ body.db-view .app {
   font-weight: var(--fw-semibold);
   font-size: var(--fs-md);
   border-radius: var(--radius-xl);
-  transform: translate(12px, 12px);
+  transform: var(--tf-offset-12);
   box-shadow: var(--shadow-drag, 0 10px 24px rgba(0, 0, 0, 0.6));
 }
 
@@ -1839,13 +1848,13 @@ body.drag-multiple .db-item.drag-source {
   box-shadow: var(--shadow-float, 0 12px 32px rgba(0, 0, 0, 0.6));
   backdrop-filter: blur(var(--blur-xl));
   opacity: var(--op-0);
-  transform: translateX(24px);
+  transform: var(--tf-shift-24);
   transition: opacity var(--dur-slow) var(--ease), transform var(--dur-slow) var(--ease);
 }
 
 .toast-visible {
   opacity: var(--op-100);
-  transform: translateX(0);
+  transform: var(--tf-none-x);
 }
 
 .toast-info {
@@ -4308,7 +4317,7 @@ body.remote-mode #serverModeBtn {
   transition: transform var(--dur-med) var(--ease), box-shadow var(--dur-med) var(--ease), border-color var(--dur-med) var(--ease);
 }
 [data-theme]:not([data-theme="dark"]) .widget:hover {
-  transform: translateY(-2px);
+  transform: var(--tf-lift-2);
   border-color: var(--border-strong, var(--border));
   box-shadow: var(--shadow-raised, 0 4px 14px rgba(0, 0, 0, 0.5));
 }
@@ -4326,7 +4335,7 @@ body.remote-mode #serverModeBtn {
   transition: transform var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 [data-theme]:not([data-theme="dark"]) .db-grid-card:hover {
-  transform: translateY(-2px);
+  transform: var(--tf-lift-2);
   border-color: var(--accent-border, var(--border));
   box-shadow: var(--shadow-chip, none);
 }
