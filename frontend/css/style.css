@@ -33,6 +33,23 @@
   --ease: ease;
   --ease-linear: linear;
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --z-0: 0;
+  --z-1: 1;
+  --z-2: 2;
+  --z-4: 4;
+  --z-5: 5;
+  --z-6: 6;
+  --z-20: 20;
+  --z-40: 40;
+  --z-60: 60;
+  --z-500: 500;
+  --z-600: 600;
+  --z-1000: 1000;
+  --z-2000: 2000;
+  --z-2500: 2500;
+  --z-3000: 3000;
+  --z-3500: 3500;
+  --z-9999: 9999;
 }
 
 * {
@@ -551,7 +568,7 @@ body.home-view .app {
 .db-toolbar {
   position: sticky;
   top: 0;
-  z-index: 40;
+  z-index: var(--z-40);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -654,7 +671,7 @@ body.home-view .app {
   top: 0;
   left: 0;
   right: 0;
-  z-index: 20;
+  z-index: var(--z-20);
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
@@ -778,7 +795,7 @@ body.db-view .app {
 #itemTable thead th {
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: var(--z-2);
   background: var(--panel-2);
   color: var(--muted);
   text-align: left;
@@ -808,7 +825,7 @@ body.db-view .app {
   height: 100%;
   cursor: col-resize;
   background: transparent;
-  z-index: 4;
+  z-index: var(--z-4);
   touch-action: none;
 }
 
@@ -937,7 +954,7 @@ body.db-view .app {
 #itemTable td.col-actions {
   position: sticky;
   right: 0;
-  z-index: 4;
+  z-index: var(--z-4);
   width: 0;
   min-width: 0;
   max-width: 0;
@@ -958,7 +975,7 @@ body.db-view .app {
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--dur-fast) var(--ease);
-  z-index: 5;
+  z-index: var(--z-5);
 }
 
 #itemTable tbody tr:hover td.col-actions .row-actions,
@@ -1089,7 +1106,7 @@ body.db-view .app {
 
 .drag-ghost {
   position: fixed;
-  z-index: 9999;
+  z-index: var(--z-9999);
   pointer-events: none;
   padding: 8px 12px;
   background: var(--accent);
@@ -1191,7 +1208,7 @@ body.drag-active {
 
 .context-menu {
   position: fixed;
-  z-index: 2500;
+  z-index: var(--z-2500);
   min-width: 190px;
   padding: 6px;
   display: flex;
@@ -1352,7 +1369,7 @@ body.drag-multiple .db-item.drag-source {
   display: flex;
   justify-content: center;
   pointer-events: none;
-  z-index: 500;
+  z-index: var(--z-500);
 }
 
 .nav-track {
@@ -1370,7 +1387,7 @@ body.drag-multiple .db-item.drag-source {
 
 .nav-btn {
   position: relative;
-  z-index: 1;
+  z-index: var(--z-1);
   appearance: none;
   border: none;
   background: transparent;
@@ -1393,7 +1410,7 @@ body.drag-multiple .db-item.drag-source {
   left: 6px;
   height: calc(100% - 12px);
   width: 0;
-  z-index: 0;
+  z-index: var(--z-0);
   background: var(--accent);
   border-radius: var(--radius-pill);
   transition: transform var(--dur-slow) var(--ease), width var(--dur-slow) var(--ease);
@@ -1402,7 +1419,7 @@ body.drag-multiple .db-item.drag-source {
 .modal {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  z-index: var(--z-1000);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1478,7 +1495,7 @@ body.drag-multiple .db-item.drag-source {
 .modal-foot {
   position: sticky;
   bottom: 0;
-  z-index: 6;
+  z-index: var(--z-6);
   display: flex;
   justify-content: flex-end;
   gap: 8px;
@@ -1626,7 +1643,7 @@ body.drag-multiple .db-item.drag-source {
     border: 1px solid var(--border);
     border-radius: var(--radius-2xl);
     box-shadow: var(--shadow-float, 0 12px 32px rgba(0, 0, 0, 0.6));
-    z-index: 60;
+    z-index: var(--z-60);
   }
 
   .more-menu.open {
@@ -1683,7 +1700,7 @@ body.drag-multiple .db-item.drag-source {
   position: fixed;
   top: calc(16px + env(safe-area-inset-top, 0px));
   right: 16px;
-  z-index: 2000;
+  z-index: var(--z-2000);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2373,7 +2390,7 @@ body.drag-multiple .db-item.drag-source {
 .image-lightbox {
   position: fixed;
   inset: 0;
-  z-index: 3000;
+  z-index: var(--z-3000);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2701,7 +2718,7 @@ body.drag-multiple .db-item.drag-source {
   position: fixed;
   right: 20px;
   bottom: calc(96px + var(--safe-bottom));
-  z-index: 600;
+  z-index: var(--z-600);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -2805,7 +2822,7 @@ body.drag-multiple .db-item.drag-source {
 .modal-tabs {
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: var(--z-20);
   display: flex;
   gap: 4px;
   margin: 0 0 14px;
@@ -2896,7 +2913,7 @@ body.drag-multiple .db-item.drag-source {
 
 .help-popover {
   position: fixed;
-  z-index: 3500;
+  z-index: var(--z-3500);
   max-width: 320px;
   padding: 10px 12px;
   border-radius: var(--radius-xl);
