@@ -18,10 +18,10 @@ import pytest
 import server
 from core import gdl_executor, remote_access, utils
 
-from conftest import pair_device
+from tests.conftest import pair_device
 
-from test_remote_access import auth
-from test_remote_stop import make_source, stub_request
+from tests.test_remote_access import auth
+from tests.test_remote_stop import make_source, stub_request
 
 
 class Receiver:

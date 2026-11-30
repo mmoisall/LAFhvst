@@ -13,7 +13,7 @@ import server
 from core import remote_access
 from core.remote_listener import RemoteOnly
 
-from conftest import enable_remote, pair_device, pair_token_from_link
+from tests.conftest import enable_remote, pair_device, pair_token_from_link
 
 REMOTE_IP_HEADER = {"X-LAF-Client-IP": "203.0.113.7"}
 

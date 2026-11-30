@@ -19,7 +19,7 @@ from sqlalchemy import delete
 
 import server
 from core import friends, models, peer_sync
-from conftest import LOCAL_CLIENT, REMOTE_CLIENT
+from tests.conftest import LOCAL_CLIENT, REMOTE_CLIENT
 
 OWNER_TOKEN = "owner-token-0123456789"
 FRIEND_TOKEN = "friend-token-0123456789"

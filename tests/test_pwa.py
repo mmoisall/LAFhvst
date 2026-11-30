@@ -6,7 +6,7 @@
 
 import json
 
-from conftest import enable_remote
+from tests.conftest import enable_remote
 
 MANIFEST = "/manifest.webmanifest"
 SW = "/sw.js"

@@ -14,9 +14,9 @@ import pytest
 import server
 from core import browser_watcher, remote_access
 
-from conftest import pair_device
+from tests.conftest import pair_device
 
-from test_remote_access import auth
+from tests.test_remote_access import auth
 
 
 class StubRequest:

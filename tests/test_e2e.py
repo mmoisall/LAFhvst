@@ -16,8 +16,8 @@ import server
 from core import remote_access, remote_crypto
 from core.remote_listener import RemoteListener
 
-from conftest import enable_remote
-from test_remote_access import auth
+from tests.conftest import enable_remote
+from tests.test_remote_access import auth
 
 DEVICE_NAME = "E2E 폰"
 

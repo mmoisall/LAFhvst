@@ -15,9 +15,9 @@ import pytest
 import server
 from core import gdl_executor, remote_access, utils
 
-from conftest import enable_remote, pair_device
+from tests.conftest import enable_remote, pair_device
 
-from test_remote_access import auth
+from tests.test_remote_access import auth
 
 
 # --- CancelToken --------------------------------------------------------

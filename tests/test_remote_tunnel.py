@@ -17,7 +17,7 @@ import server
 from core import remote_access, remote_tunnel
 from core.remote_listener import RemoteListener
 
-from test_remote_access import auth
+from tests.test_remote_access import auth
 
 HELLO = remote_tunnel.T_HELLO
 HELLO_OK = remote_tunnel.T_HELLO_OK
