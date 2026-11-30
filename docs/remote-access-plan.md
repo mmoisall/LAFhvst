@@ -88,6 +88,10 @@
 
 32. **기기 이름 · 링크 복사 · 429 연동 검증**: ① 페어링 링크의 `n` 은 **호스트 이름**(`LAFhvst`)인데 페어링 페이지가 그 값을 기기 이름으로 되돌려 보내, 등록된 폰이 **모두 같은 이름**이었다 → 기기 목록에서 어느 기기를 회수할지 고를 수 없다(회수는 보안 조작인데 추측이 된다). `remote_access.device_label_from_agent()` 로 UA 에서 `iPhone · Safari` 같은 이름을 만들고, 기기가 이름을 보내지 않으면 `claim()` 이 그 값을 쓴다(명시 이름은 그대로 우선). `pair.html` 은 호스트 라벨을 보내지 않고 자기 UA 라벨을 보낸다. 회귀 테스트: `test_pair_claim_names_device_from_user_agent`, `test_device_label_from_agent`, `tests/pair_paste.test.js` ⑭(기존 "요청에 서버 이름 포함" 단언을 새 계약으로 교체). ② 데스크톱 앱은 보통 `http://192.168.x.x`(**비보안 컨텍스트**)로 열려 `navigator.clipboard` 가 없다 → "링크 복사"가 prompt 창만 띄워 실제로 복사되지 않았다. 클립보드 API → `execCommand('copy')`(읽기 전용 링크 입력란 선택) → 링크 선택 + "Ctrl+C" 안내 순으로 폴백한다. `tests/ui_remote_panel.test.js` ⑧(3분기). ③ 연동 러너 **[8] 페어링 시도 과다** 항목: 릴레이를 통과시켜 창 안의 실패는 401, 초과분은 `429` + `Retry-After`(헤더까지 확인), 그리고 **차단 후에도 새 링크로 등록이 성공**(토큰이 소모되지 않음)을 검증한다 — 러너 44 → **49 항목**. 검증: `pytest tests` **136**, node 8종(pair_paste **52**·ui **30**·base_path 9·sse 13·pairing_link 14·e2e 54·sw_offline 9·install_prompt 24), 연동 러너 **49/49 exit 0**. 셸 캐시 `v9`·자산 `?v=66`.
 
+33. **폰 쪽 세션 제어 + 실제 브라우저 점검**: ① 서버가 기기를 회수하거나 세션이 만료되면 `api.js` 가 토큰을 지우고 `pair.html` 로 보내는데 이유를 넘기지 않아, 폰 화면이 **"아직 등록되지 않은 기기"** 로 보여줬다(회수된 사용자는 쓸모없는 링크를 다시 찾아 헤맨다) → `redirectToPairing(reason)` 로 `?reason=expired` 를 붙이고, `pair.html` 은 "연결이 해제되었거나 세션이 만료되었습니다" 를 안내하며 남아 있던 저장본(토큰·E2E 키)을 정리한다. ② 폰이 **스스로 연결을 해제할 수단이 없었다**(회수는 데스크톱에서만 가능) → 세션이 남아 있으면 '이 기기 연결 해제' 버튼을 띄워 토큰·E2E 키를 지우고 붙여넣기 UI 로 돌아간다. 예전에는 0.8초 뒤 제어 화면으로 자동 이동해 누를 틈도 없었으므로 그 자동 이동을 없앴다. ③ **육안 점검 항목을 자동화**: `tests/test_visual_pairing.py`(Playwright)가 앱을 실제 포트(`0.0.0.0`)로 띄우고 설치된 Chrome/Edge 로 ⑴ 원격 패널의 QR(자연 크기·정사각·`pixelated`·대체 텍스트·링크 값) ⑵ 폰 390px 에서 가로 넘침 없음 ⑶ 링크 등록 → 제어 화면 이동 + 주소창 토큰 제거 ⑷ A2HS 배너(안드로이드 프롬프트 버튼 / iOS 공유 안내) ⑸ 회수된 기기가 `?reason=expired` 로 돌아와 이유 안내 ⑹ 이 기기 연결 해제 를 검증하고 스크린샷 6장을 남긴다(`LAF_VISUAL_OUT`, 기본 `%TEMP%\lafhvst-visual`). 브라우저가 없으면 skip. 셸 자산이 바뀌어 `SHELL_CACHE` `v9→v10`, 자산 `?v=67`.
+
+34. **원격 변경 작업 감사 로그 + 기기 이름 변경**: ① 원격에서 시작한 변경(수집 정지·삭제·설정 변경)은 로그에 남지 않아 **누가 했는지** 추적할 수 없었다(§8 "모든 원격 변경 작업 감사 로그" 미이행). 기기 인증을 통과한 요청이면 미들웨어(`remote_guard`)가 `POST/PUT/PATCH/DELETE` 를 `scope="remote"` 로 기록한다 — 본문은 남기지 않고(경로에 파일명·비밀값이 들어간다) 메서드·경로·상태·기기 이름/id 만 `context` 에 넣는다. `dedupe=False` 로 두어 감사 기록이 병합되며 시각이 사라지지 않게 했고, **권한 부족으로 거부된 403 시도도 기록**한다(그게 가장 필요한 기록이다). 페어링(`/api/pair/*`)·원격 관리(`/api/remote/*`)는 각자 더 자세히 남기므로 제외하고, 조회(GET)는 폴링이 감사 로그를 덮으므로 제외한다. 회귀: `test_remote_mutation_is_audited`, `test_remote_denied_mutation_is_audited`, `test_remote_read_is_not_audited`. ② UA 로 만든 이름(`iPhone · Safari`)은 **같은 기종이 둘이면 구분되지 않는다** — 회수 대상은 사람이 고르는 값이므로 데스크톱에서 이름을 고칠 수 있어야 한다. `PATCH /api/remote/devices/{id}`(데스크톱 전용, 빈 이름 422, 없는/회수된 기기 404) + `remote_access.rename()` + 기기 행의 "이름 변경" 버튼(`.remote-device-actions`). 회귀: `test_rename_device_from_desktop`, `test_rename_is_rejected_for_remote_device`, `test_rename_validates_name_and_target`, `test_rename_keeps_revoked_device_untouched`, `ui_remote_panel` ⑨⑩. 셸 자산이 바뀌어 `SHELL_CACHE` `v10→v11`, 자산 `?v=68`.
+
 ---
 
 ## 1. 목표 / 비목표
@@ -353,7 +357,7 @@ WS 바이너리 프레임 = 1바이트 타입 + 4바이트 스트림 ID + 페이
 - [ ] 신뢰 판정은 `remote_listener` 플래그만. 클라이언트 제공 헤더(`X-Forwarded-For` 등)로 권한·로컬 판정 금지.
 - [ ] 릴레이는 인증을 종단하지 않고 `Authorization`을 그대로 전달(단일 권한 주체 = 앱).
 - [ ] `host_id`는 110bit 랜덤, 최초 바인딩 선점 방지, 릴레이 `agent_token` 검증.
-- [ ] 파괴적 엔드포인트 원격 차단/옵트인, 모든 원격 변경 작업 감사 로그(`error_logger.log`, `scope="remote"`).
+- [x] 파괴적 엔드포인트 원격 차단/옵트인, 모든 원격 변경 작업 감사 로그(`error_logger.log`, `scope="remote"`). (편차 34: 변경 메서드(`POST/PUT/PATCH/DELETE`)는 미들웨어가 `scope="remote"` 로 기록하고, **권한 부족으로 거부된 시도도 남긴다** — `test_remote_mutation_is_audited`, `test_remote_denied_mutation_is_audited`, `test_remote_read_is_not_audited`. 본문은 남기지 않는다)
 - [ ] 원격 사용 불가 확인: `remote/disable` 후 공개 URL 접속 실패, 기존 기기 토큰도 401.
 - [ ] 기존 무인증 LAN 노출(0.0.0.0)도 M1에서 함께 해소 — 릴리스 노트에 명시(LAN 브라우저도 페어링 필요).
 - [x] 릴레이 호스트당 요청 비율 제한 — 기본 600/분·버스트 60, 초과 시 `429` + `Retry-After` (편차 22, 구현·테스트 완료).
@@ -389,6 +393,7 @@ WS 바이너리 프레임 = 1바이트 타입 + 4바이트 스트림 ID + 페이
 3. **E2E 스모크(필수, 수동)**
    - 사내망 PC + 4G 폰: QR 스캔 → 홈 로드 → 수집 시작 → 정지 → 로그 확인 → 기기 회수 후 401.
    - 릴레이 `relayd` 재시작 → 에이전트 자동 재연결 확인. 앱 종료 → 공개 URL 502/503(엔드포인트 소멸).
+   - 자동화: `tests/test_visual_pairing.py` 가 같은 흐름의 화면 점검(QR 렌더·390px 레이아웃·A2HS 배너·회수 안내·기기 해제)을 실제 브라우저로 대신하고 스크린샷을 남긴다(육안 점검 항목의 자동 대체).
 4. **회귀**: 데스크톱 창(loopback)은 토큰 없이 기존 기능 전부 동작(특히 `reveal`, 원본 썸네일).
 
 ---
