@@ -105,12 +105,41 @@ def test_pair_claim_is_rate_limited(local_client, remote_client):
     payload = enable_remote(local_client)
     token = pair_token_from_link(payload["pair"]["link"])
     for _ in range(remote_access.CLAIM_MAX_PER_WINDOW):
+        # 창 안에서 허용된 시도는 토큰 문제이므로 401(재발급 안내) 이다.
         assert remote_client.post("/api/pair/claim", json={"t": "wrong"}).status_code == 401
-    # 같은 IP 는 창이 지날 때까지 차단된다(유효 토큰도 거부).
-    assert remote_client.post("/api/pair/claim", json={"t": token}).status_code == 401
+    # 같은 IP 는 창이 지날 때까지 차단된다(유효 토큰도 거부). 이때는 "만료"가 아니라
+    # "시도 과다"이므로 429 + Retry-After 로 알려야 폰 화면이 QR 재발급을 권하지 않는다.
+    blocked = remote_client.post("/api/pair/claim", json={"t": token})
+    assert blocked.status_code == 429
+    assert int(blocked.headers["Retry-After"]) >= 1
+    assert "너무 많" in blocked.json()["detail"]
     # 다른 IP 에서는 여전히 유효하다(토큰이 소모되지 않았음).
     other = TestClient(server.app, client=("198.51.100.4", 51234))
     assert other.post("/api/pair/claim", json={"t": token}).status_code == 200
+
+
+def test_retry_after_reports_remaining_window(local_client):
+    remote_access.reset_limits()
+    ip = "198.51.100.77"
+    assert remote_access.retry_after(ip) == 0
+    for _ in range(remote_access.CLAIM_MAX_PER_WINDOW - 1):
+        remote_access.claim("wrong", ip=ip)
+    assert remote_access.retry_after(ip) == 0  # 창 안에 아직 한 번 더 시도할 수 있다
+    remote_access.claim("wrong", ip=ip)  # 창의 마지막 시도
+    wait = remote_access.retry_after(ip)
+    assert 1 <= wait <= int(remote_access.CLAIM_WINDOW_SECONDS)
+
+
+def test_retry_after_covers_lockout(local_client):
+    remote_access.reset_limits()
+    ip = "198.51.100.78"
+    for _ in range(remote_access.CLAIM_MAX_FAILURES):
+        remote_access.record_failure(ip)
+    wait = remote_access.retry_after(ip)
+    assert int(remote_access.CLAIM_LOCKOUT_SECONDS) - 2 <= wait <= int(
+        remote_access.CLAIM_LOCKOUT_SECONDS
+    )
+    assert remote_access.retry_after("198.51.100.79") == 0  # 다른 IP 는 영향 없음
 
 
 # --- 회수 ----------------------------------------------------------------

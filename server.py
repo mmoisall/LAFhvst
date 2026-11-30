@@ -902,6 +902,54 @@ def _e2e_keys():
     return private, public_text
 
 
+_pair_limit_log: dict[str, float] = {}
+
+
+def _pair_rate_limited(request: Request) -> None:
+    """페어링 시도가 레이트리밋에 걸렸으면 `429` + `Retry-After` 로 알린다.
+
+    `/api/pair/claim` 은 토큰 만료(401)와 시도 과다(429)를 구분해야 폰 화면이
+    "QR 재발급"을 권할지 "잠시 대기"를 권할지 정할 수 있다.
+    """
+    client_host = request.client.host if request.client else ""
+    wait = remote_access.retry_after(client_host)
+    if wait <= 0:
+        return
+    now = time.time()
+    if len(_pair_limit_log) > 512:  # 위조 IP 로 무한히 커지지 않게
+        _pair_limit_log.clear()
+    if now - _pair_limit_log.get(client_host, 0.0) > 60.0:
+        _pair_limit_log[client_host] = now
+        error_logger.log(
+            "WARN",
+            "remote",
+            "페어링 시도가 너무 많아 차단했습니다. · %s (%d초 대기)" % (client_host or "-", wait),
+            scope="remote",
+        )
+    raise HTTPException(
+        status_code=429,
+        detail="페어링 시도가 너무 많습니다. %d초 후 다시 시도하세요." % wait,
+        headers={"Retry-After": str(wait)},
+    )
+
+
+def _pair_claim(request: Request, pair_token: str, *, name: str = "",
+                user_agent: str = "", public_key: str | None = None):
+    """`remote_access.claim` 을 호출하되, 거부된 시도는 `429` 로 구분해 알린다."""
+    client_host = request.client.host if request.client else ""
+    before = remote_access.attempt_count(client_host)
+    result = remote_access.claim(
+        pair_token,
+        name=name,
+        ip=client_host,
+        user_agent=user_agent,
+        public_key=public_key,
+    )
+    if result is None and remote_access.attempt_count(client_host) <= before:
+        _pair_rate_limited(request)  # 시도 자체가 거부됨 — 토큰 문제가 아니다
+    return result
+
+
 def _pair_claim_e2e(payload: "PairClaimPayload", request: Request) -> dict:
     """E2E v2 페어링: 요청/응답 모두 페어링 토큰에서 파생한 키로 암호화한다."""
     if not remote_crypto.AVAILABLE:
@@ -920,10 +968,10 @@ def _pair_claim_e2e(payload: "PairClaimPayload", request: Request) -> dict:
     except Exception:
         remote_access.record_failure(client_host)
         raise HTTPException(status_code=401, detail="페어링 봉투를 복호화할 수 없습니다.")
-    result = remote_access.claim(
+    result = _pair_claim(
+        request,
         inner["token"],
         name=inner["name"],
-        ip=client_host,
         user_agent=request.headers.get("user-agent") or "",
         public_key=phone_public,
     )
@@ -1163,13 +1211,14 @@ def remote_qr(request: Request) -> Response:
 def pair_claim(payload: PairClaimPayload, request: Request) -> dict:
     if not SETTINGS.get("remoteEnabled"):
         raise HTTPException(status_code=403, detail="원격 접속이 꺼져 있습니다.")
+    _pair_rate_limited(request)  # 복호화 전에 차단 — CPU 를 쓰지 않는다
     if int(payload.v or 1) >= 2 and payload.enc:
         return _pair_claim_e2e(payload, request)
     client_host = request.client.host if request.client else ""
-    result = remote_access.claim(
+    result = _pair_claim(
+        request,
         payload.t,
         name=payload.name,
-        ip=client_host,
         user_agent=request.headers.get("user-agent") or "",
     )
     if result is None:

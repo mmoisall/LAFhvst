@@ -10,7 +10,7 @@
   <meta name="theme-color" content="#000000">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=64">
+  <link rel="stylesheet" href="css/style.css?v=65">
   <style>
     .pair-wrap {
       max-width: 420px;
@@ -74,12 +74,13 @@
         <button class="btn primary" id="pairPasteBtn" type="button">이 링크로 등록</button>
       </div>
       <button class="btn primary hidden" id="pairGoBtn" type="button">제어 화면 열기</button>
+      <button class="btn primary hidden" id="pairRetryBtn" type="button">다시 시도</button>
       <p class="muted" id="pairHint"></p>
     </section>
   </main>
 
-  <script src="js/pairing.js?v=64"></script>
-  <script src="js/e2e.js?v=64"></script>
+  <script src="js/pairing.js?v=65"></script>
+  <script src="js/e2e.js?v=65"></script>
   <script>
     (function () {
       "use strict";
@@ -103,6 +104,8 @@
       var pasteBox = document.getElementById("pairPaste");
       var pasteInput = document.getElementById("pairLinkInput");
       var pasteBtn = document.getElementById("pairPasteBtn");
+      var retryBtn = document.getElementById("pairRetryBtn");
+      var lastAttempt = null;
 
       function setStatus(text, kind) {
         statusEl.textContent = text;
@@ -216,9 +219,20 @@
       function finishPairing(name) {
         window.history.replaceState(null, "", BASE_PATH + "/pair.html");
         setStatus("페어링 완료 · " + (name || "기기") + " 로 등록되었습니다.", "ok");
+        if (retryBtn) {
+          retryBtn.classList.add("hidden");
+        }
         goBtn.classList.remove("hidden");
         hintEl.textContent = "홈 화면에 추가하면 앱처럼 사용할 수 있습니다.";
         window.setTimeout(goToApp, 1200);
+      }
+
+      /** 실패 응답을 상태 코드가 붙은 Error 로 바꾼다(429 = 시도 과다). */
+      function claimFailure(result, fallback) {
+        var detail = result.data && result.data.detail;
+        var error = new Error(detail || fallback);
+        error.status = result.status;
+        return error;
       }
 
       /** E2E v2: 페어링 토큰에서 파생한 키로 요청/응답을 암호화한다(릴레이가 토큰을 볼 수 없다). */
@@ -239,7 +253,7 @@
             return postClaim({ v: 2, pk: identity.publicB64, enc: enc });
           }).then(function (result) {
             if (!result.ok) {
-              throw new Error((result.data && result.data.detail) || "페어링에 실패했습니다.");
+              throw claimFailure(result, "페어링에 실패했습니다.");
             }
             return window.E2E.openPair(pairKey, result.data.enc, AAD_PAIR_RESPONSE);
           }).then(function (inner) {
@@ -257,9 +271,7 @@
       function claimV1(token, name) {
         return postClaim({ t: token, name: name || "" }).then(function (result) {
           if (!result.ok) {
-            throw new Error(result.data && result.data.detail
-              ? result.data.detail
-              : "페어링에 실패했습니다. 데스크톱에서 QR을 다시 발급하세요.");
+            throw claimFailure(result, "페어링에 실패했습니다. 데스크톱에서 QR을 다시 발급하세요.");
           }
           if (!storeSession(result.data.device_token, 0, "")) {
             throw new Error("토큰을 저장하지 못했습니다(브라우저 저장소 차단).");
@@ -269,11 +281,24 @@
       }
 
       function claim(token, name, appPublic) {
+        lastAttempt = { token: token, name: name, appPublic: appPublic };
+        if (retryBtn) {
+          retryBtn.classList.add("hidden");
+        }
         var action = appPublic ? claimV2(token, name, appPublic) : claimV1(token, name);
         return action.catch(function (error) {
           var message = error && error.message
             ? error.message
             : "페어링에 실패했습니다. 데스크톱에서 QR을 다시 발급하세요.";
+          if (error && error.status === 429) {
+            // 시도 과다(레이트리밋) — 링크는 아직 유효하므로 재발급이 아니라 대기가 답이다.
+            hidePaste();
+            setStatus(message, "error");
+            if (retryBtn) {
+              retryBtn.classList.remove("hidden");
+            }
+            return;
+          }
           // 실패(만료·원격 꺼짐 등)하면 새 링크를 붙여넣어 바로 재시도할 수 있게 한다.
           showPaste(message + "\n\n데스크톱의 새 페어링 링크를 붙여넣으면 다시 시도할 수 있습니다.", "error");
         });
@@ -312,6 +337,18 @@
       }
       if (pasteBtn) {
         pasteBtn.addEventListener("click", registerFromPaste);
+      }
+      if (retryBtn) {
+        retryBtn.addEventListener("click", function () {
+          if (!lastAttempt) {
+            return;
+          }
+          var attempt = lastAttempt;
+          hidePaste();
+          retryBtn.classList.add("hidden");
+          setStatus("기기를 등록하는 중…");
+          claim(attempt.token, attempt.name, attempt.appPublic);
+        });
       }
       if (pasteInput) {
         pasteInput.addEventListener("keydown", function (event) {

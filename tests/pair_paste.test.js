@@ -57,10 +57,12 @@ const el = {
   pairHint: makeEl("pairHint"),
   pairPaste: makeEl("pairPaste"),
   pairLinkInput: makeEl("pairLinkInput"),
-  pairPasteBtn: makeEl("pairPasteBtn")
+  pairPasteBtn: makeEl("pairPasteBtn"),
+  pairRetryBtn: makeEl("pairRetryBtn")
 };
 el.pairPaste.classList.add("hidden");
 el.pairGoBtn.classList.add("hidden");
+el.pairRetryBtn.classList.add("hidden");
 
 globalThis.document = { getElementById: (id) => el[id] || null };
 globalThis.window = globalThis;
@@ -370,6 +372,37 @@ async function scenario() {
   }
   ok(claimCalls.length === 1 && claimCalls[0].body.t === TOKEN,
      "주소를 지워도 등록 요청은 유효: " + JSON.stringify(claimCalls[0] && claimCalls[0].body));
+
+  // 13) 429(시도 과다)는 "링크 재발급"이 아니라 "잠시 후 재시도" 이다 — 같은 토큰이 살아 있다.
+  claimCalls = [];
+  delete store.lafDeviceToken;
+  claimResult = { status: 429, body: { detail: "페어링 시도가 너무 많습니다. 42초 후 다시 시도하세요." } };
+  globalThis.history = { replaceState: () => {} };
+  globalThis.location.pathname = "/pair.html";
+  globalThis.location.hash = "#t=" + TOKEN + "&n=LAFhvst";
+  el.pairPaste.classList.add("hidden");
+  el.pairRetryBtn.classList.add("hidden");
+  el.pairStatus.textContent = "";
+  new Function(mainScript)();
+  for (let i = 0; i < 6; i += 1) {
+    await flush();
+  }
+  ok(el.pairStatus.textContent.indexOf("너무 많") >= 0,
+     "레이트리밋 사유 표시: " + el.pairStatus.textContent.split("\n")[0]);
+  ok(el.pairStatus.textContent.indexOf("재발급") < 0, "재발급 대신 대기 안내");
+  ok(el.pairRetryBtn.classList.contains("hidden") === false, "재시도 버튼 노출");
+  ok(el.pairPaste.classList.contains("hidden") === true, "링크는 유효하므로 붙여넣기 UI 는 숨김");
+  // 재시도 버튼은 보관한 같은 토큰으로 다시 등록한다.
+  claimResult = { status: 200, body: { ok: true, device_token: DEVICE_TOKEN, device: { name: "폰" } } };
+  ok(typeof el.pairRetryBtn.onclick === "function", "재시도 핸들러 바인딩");
+  el.pairRetryBtn.onclick();
+  for (let i = 0; i < 6; i += 1) {
+    await flush();
+  }
+  ok(claimCalls.length === 2 && claimCalls[1].body.t === TOKEN,
+     "재시도 시 같은 토큰으로 재등록: " + JSON.stringify(claimCalls.map((c) => c.body.t)));
+  ok(store.lafDeviceToken === DEVICE_TOKEN, "재시도 성공 후 토큰 저장");
+  ok(el.pairRetryBtn.classList.contains("hidden") === true, "성공하면 재시도 버튼 숨김");
 
   console.log("FAILURES: " + (failures.length ? failures.join(", ") : "none") + " (" + passed + " passed)");
   process.exitCode = failures.length ? 1 : 0;
