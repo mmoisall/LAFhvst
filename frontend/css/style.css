@@ -117,6 +117,57 @@
   --blur-lg: 14px;
   --blur-xl: 18px;
   --blur-2xl: 20px;
+  /* size / position scale (v15) */
+  --sz-2: 2px;
+  --sz-5: 5px;
+  --sz-6: 6px;
+  --sz-8: 8px;
+  --sz-10: 10px;
+  --sz-12: 12px;
+  --sz-14: 14px;
+  --sz-16: 16px;
+  --sz-18: 18px;
+  --sz-20: 20px;
+  --sz-26: 26px;
+  --sz-28: 28px;
+  --sz-32: 32px;
+  --sz-34: 34px;
+  --sz-36: 36px;
+  --sz-40: 40px;
+  --sz-42: 42px;
+  --sz-43: 43px;
+  --sz-44: 44px;
+  --sz-46: 46px;
+  --sz-48: 48px;
+  --sz-64: 64px;
+  --sz-70: 70px;
+  --sz-76: 76px;
+  --sz-80: 80px;
+  --sz-90: 90px;
+  --sz-110: 110px;
+  --sz-120: 120px;
+  --sz-132: 132px;
+  --sz-150: 150px;
+  --sz-160: 160px;
+  --sz-180: 180px;
+  --sz-190: 190px;
+  --sz-200: 200px;
+  --sz-220: 220px;
+  --sz-240: 240px;
+  --sz-260: 260px;
+  --sz-320: 320px;
+  --sz-340: 340px;
+  --sz-520: 520px;
+  --sz-560: 560px;
+  --sz-640: 640px;
+  --sz-1220: 1220px;
+  --pos-2: 2px;
+  --pos-5: 5px;
+  --pos-6: 6px;
+  --pos-8: 8px;
+  --pos-9: 9px;
+  --pos-16: 16px;
+  --pos-20: 20px;
 }
 
 * {
@@ -140,7 +191,7 @@ body {
 }
 
 .app {
-  max-width: 1220px;
+  max-width: var(--sz-1220);
   margin: 0 auto;
   padding: var(--sp-24) var(--sp-20) calc(var(--sp-120) + var(--safe-bottom));
 }
@@ -278,8 +329,8 @@ body.home-view .app {
 .toggle-switch {
   position: relative;
   display: inline-block;
-  width: 48px;
-  height: 26px;
+  width: var(--sz-48);
+  height: var(--sz-26);
 }
 
 .toggle-switch input {
@@ -300,10 +351,10 @@ body.home-view .app {
 .toggle-slider::before {
   content: "";
   position: absolute;
-  width: 20px;
-  height: 20px;
-  left: 2px;
-  top: 2px;
+  width: var(--sz-20);
+  height: var(--sz-20);
+  left: var(--pos-2);
+  top: var(--pos-2);
   background: var(--muted, #94a3b8);
   border-radius: var(--radius-full);
   transition: transform var(--dur-med) var(--ease), background var(--dur-med) var(--ease);
@@ -336,15 +387,15 @@ body.home-view .app {
   display: flex;
   align-items: flex-end;
   gap: var(--sp-3);
-  height: 110px;
+  height: var(--sz-110);
   padding-top: var(--sp-6);
   overflow-x: auto;
 }
 
 .trend-bar {
-  flex: 1 0 6px;
-  min-width: 6px;
-  max-width: 28px;
+  flex: 1 0 var(--sz-6);
+  min-width: var(--sz-6);
+  max-width: var(--sz-28);
   background: var(--override-gradient, linear-gradient(180deg, #7dd3fc, #38bdf8));
   border-radius: var(--radius-sm) var(--radius-sm) 0 0;
   transition: height var(--dur-base) var(--ease);
@@ -360,7 +411,7 @@ body.home-view .app {
   display: flex;
   flex-direction: column;
   gap: var(--sp-8);
-  max-height: 190px;
+  max-height: var(--sz-190);
   overflow-y: auto;
 }
 
@@ -375,8 +426,8 @@ body.home-view .app {
 }
 
 .mini-spinner {
-  width: 14px;
-  height: 14px;
+  width: var(--sz-14);
+  height: var(--sz-14);
   border: var(--bw-thick) solid var(--override-ring, rgba(125, 211, 252, 0.3));
   border-top-color: var(--accent, #7dd3fc);
   border-radius: var(--radius-full);
@@ -418,7 +469,7 @@ body.home-view .app {
 }
 
 .progress-bar {
-  height: 6px;
+  height: var(--sz-6);
   background: var(--panel);
   border-radius: var(--radius-pill);
   margin-top: var(--sp-6);
@@ -442,12 +493,12 @@ body.home-view .app {
 
 .hot-card {
   flex: 0 0 auto;
-  width: 150px;
+  width: var(--sz-150);
 }
 
 .hot-thumb {
-  width: 150px;
-  height: 150px;
+  width: var(--sz-150);
+  height: var(--sz-150);
   object-fit: cover;
   border-radius: var(--radius-2xl);
   background: var(--panel-2);
@@ -578,7 +629,7 @@ body.home-view .app {
 }
 
 .icon-btn {
-  width: 42px;
+  width: var(--sz-42);
   padding: var(--sp-10) 0;
   text-align: center;
   font-size: var(--fs-2xl);
@@ -687,8 +738,8 @@ body.home-view .app {
   align-items: center;
   flex-wrap: wrap;
   gap: var(--sp-4);
-  flex: 1 1 240px;
-  min-height: 42px;
+  flex: 1 1 var(--sz-240);
+  min-height: var(--sz-42);
   padding: var(--sp-6) var(--sp-12);
   background: var(--panel);
   border: var(--bw-thin) solid var(--border);
@@ -719,8 +770,8 @@ body.home-view .app {
 }
 
 .search-input {
-  flex: 1 1 200px;
-  min-width: 160px;
+  flex: 1 1 var(--sz-200);
+  min-width: var(--sz-160);
   background: var(--panel);
   border: var(--bw-thin) solid var(--border);
   border-radius: var(--radius-2xl);
@@ -743,7 +794,7 @@ body.home-view .app {
   flex-wrap: nowrap;
   align-items: center;
   gap: var(--sp-8);
-  min-height: 43px;
+  min-height: var(--sz-43);
   box-sizing: border-box;
   padding: var(--sp-8) var(--sp-14);
   margin: 0;
@@ -759,7 +810,7 @@ body.home-view .app {
 }
 
 .batch-actions-bar::-webkit-scrollbar {
-  height: 6px;
+  height: var(--sz-6);
 }
 
 .batch-count-wrap {
@@ -888,7 +939,7 @@ body.db-view .app {
   position: absolute;
   top: 0;
   right: 0;
-  width: 12px;
+  width: var(--sz-12);
   height: 100%;
   cursor: col-resize;
   background: transparent;
@@ -899,10 +950,10 @@ body.db-view .app {
 #itemTable .resizer::after {
   content: "";
   position: absolute;
-  top: 9px;
-  bottom: 9px;
+  top: var(--pos-9);
+  bottom: var(--pos-9);
   right: 0;
-  width: 2px;
+  width: var(--sz-2);
   border-radius: var(--radius-xs);
   background: var(--resizer, #3b475a);
   transition: background var(--dur-fast) var(--ease);
@@ -965,8 +1016,8 @@ body.db-view .app {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 20px;
+  min-width: var(--sz-20);
+  height: var(--sz-20);
   padding: 0 var(--sp-5);
   border-radius: var(--radius-md);
   font-size: var(--fs-2xs);
@@ -1034,7 +1085,7 @@ body.db-view .app {
 
 #itemTable td.col-actions .row-actions {
   position: absolute;
-  right: 6px;
+  right: var(--pos-6);
   top: 50%;
   transform: translateY(-50%);
   display: flex;
@@ -1210,7 +1261,7 @@ body.drag-active {
   display: flex;
   flex-direction: column;
   gap: var(--sp-6);
-  max-height: 220px;
+  max-height: var(--sz-220);
   overflow: auto;
   padding: var(--sp-8);
   background: var(--panel-2);
@@ -1276,7 +1327,7 @@ body.drag-active {
 .context-menu {
   position: fixed;
   z-index: var(--z-2500);
-  min-width: 190px;
+  min-width: var(--sz-190);
   padding: var(--sp-6);
   display: flex;
   flex-direction: column;
@@ -1398,8 +1449,8 @@ body.drag-multiple .db-item.drag-source {
 
 .swatch-preview {
   position: relative;
-  width: 76px;
-  height: 44px;
+  width: var(--sz-76);
+  height: var(--sz-44);
   border: var(--bw-thin) solid var(--border);
   border-radius: var(--radius-lg);
   padding: var(--sp-5);
@@ -1408,19 +1459,19 @@ body.drag-multiple .db-item.drag-source {
 
 .swatch-panel {
   position: absolute;
-  left: 5px;
-  bottom: 5px;
-  width: 46px;
-  height: 20px;
+  left: var(--pos-5);
+  bottom: var(--pos-5);
+  width: var(--sz-46);
+  height: var(--sz-20);
   border-radius: var(--radius-sm);
 }
 
 .swatch-dot {
   position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 8px;
-  height: 8px;
+  top: var(--pos-6);
+  right: var(--pos-6);
+  width: var(--sz-8);
+  height: var(--sz-8);
   border-radius: var(--radius-full);
 }
 
@@ -1473,8 +1524,8 @@ body.drag-multiple .db-item.drag-source {
 
 .nav-ball {
   position: absolute;
-  top: 6px;
-  left: 6px;
+  top: var(--pos-6);
+  left: var(--pos-6);
   height: calc(100% - 12px);
   width: 0;
   z-index: var(--z-0);
@@ -1497,7 +1548,7 @@ body.drag-multiple .db-item.drag-source {
 
 .modal-content {
   width: 100%;
-  max-width: 520px;
+  max-width: var(--sz-520);
   max-height: 88vh;
   overflow-y: auto;
   background: var(--panel);
@@ -1540,7 +1591,7 @@ body.drag-multiple .db-item.drag-source {
 }
 
 .form-group textarea {
-  min-height: 70px;
+  min-height: var(--sz-70);
   resize: vertical;
 }
 
@@ -1651,7 +1702,7 @@ body.drag-multiple .db-item.drag-source {
 
   .breadcrumb-bar {
     flex: 1 1 auto;
-    min-height: 36px;
+    min-height: var(--sz-36);
     padding: var(--sp-4) var(--sp-10);
     order: 0;
     flex-basis: auto;
@@ -1690,7 +1741,7 @@ body.drag-multiple .db-item.drag-source {
   }
 
   .db-row-actions::-webkit-scrollbar {
-    height: 5px;
+    height: var(--sz-5);
   }
 
   .db-row-actions .btn-label {
@@ -1700,11 +1751,11 @@ body.drag-multiple .db-item.drag-source {
   .more-menu {
     position: absolute;
     top: 100%;
-    right: 8px;
+    right: var(--pos-8);
     display: none;
     flex-direction: column;
     gap: var(--sp-4);
-    min-width: 190px;
+    min-width: var(--sz-190);
     padding: var(--sp-8);
     background: var(--panel);
     border: var(--bw-thin) solid var(--border);
@@ -1745,7 +1796,7 @@ body.drag-multiple .db-item.drag-source {
   }
 
   .batch-actions-bar .folder-move-select {
-    max-width: 110px;
+    max-width: var(--sz-110);
     padding: var(--sp-6) var(--sp-8);
   }
 
@@ -1754,7 +1805,7 @@ body.drag-multiple .db-item.drag-source {
   }
 
   #itemTable {
-    min-width: 640px;
+    min-width: var(--sz-640);
   }
 
   .form-row {
@@ -1766,7 +1817,7 @@ body.drag-multiple .db-item.drag-source {
 .toast-container {
   position: fixed;
   top: calc(16px + env(safe-area-inset-top, 0px));
-  right: 16px;
+  right: var(--pos-16);
   z-index: var(--z-2000);
   display: flex;
   flex-direction: column;
@@ -1775,8 +1826,8 @@ body.drag-multiple .db-item.drag-source {
 }
 
 .toast {
-  min-width: 200px;
-  max-width: 340px;
+  min-width: var(--sz-200);
+  max-width: var(--sz-340);
   padding: var(--sp-12) var(--sp-16);
   border-radius: var(--radius-3xl);
   background: var(--surface-float, rgba(17, 24, 39, 0.96));
@@ -1900,7 +1951,7 @@ body.drag-multiple .db-item.drag-source {
 
 .progress {
   position: relative;
-  height: 8px;
+  height: var(--sz-8);
   border-radius: var(--radius-pill);
   background: var(--panel-2);
   overflow: hidden;
@@ -1980,7 +2031,7 @@ body.drag-multiple .db-item.drag-source {
   display: flex;
   flex-direction: column;
   gap: var(--sp-6);
-  max-height: 240px;
+  max-height: var(--sz-240);
   overflow-y: auto;
   padding: var(--sp-8);
   background: var(--panel-2);
@@ -2006,13 +2057,13 @@ body.drag-multiple .db-item.drag-source {
   display: flex;
   align-items: center;
   gap: var(--sp-8);
-  height: 34px;
+  height: var(--sz-34);
 }
 
 .sparkline {
   flex: 1 1 auto;
   width: 100%;
-  height: 32px;
+  height: var(--sz-32);
   overflow: visible;
 }
 
@@ -2107,7 +2158,7 @@ body.drag-multiple .db-item.drag-source {
 
 .kde-svg {
   width: 100%;
-  max-width: 560px;
+  max-width: var(--sz-560);
   height: auto;
   display: block;
 }
@@ -2128,8 +2179,8 @@ body.drag-multiple .db-item.drag-source {
 
 .kde-legend-bar {
   flex: 1 1 auto;
-  max-width: 220px;
-  height: 8px;
+  max-width: var(--sz-220);
+  height: var(--sz-8);
   border-radius: var(--radius-pill);
   background: linear-gradient(90deg, var(--panel), var(--accent));
   border: var(--bw-thin) solid var(--border);
@@ -2222,7 +2273,7 @@ body.drag-multiple .db-item.drag-source {
 }
 
 .rule-card textarea {
-  min-height: 90px;
+  min-height: var(--sz-90);
 }
 
 .watcher-panel {
@@ -2266,7 +2317,7 @@ body.drag-multiple .db-item.drag-source {
 }
 
 .view-toggle .icon-btn {
-  width: 36px;
+  width: var(--sz-36);
   padding: var(--sp-8) 0;
   border: none;
   background: transparent;
@@ -2278,16 +2329,16 @@ body.drag-multiple .db-item.drag-source {
 }
 
 .col-seq {
-  width: 48px;
-  min-width: 48px;
+  width: var(--sz-48);
+  min-width: var(--sz-48);
   text-align: right;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 
 .col-id {
-  width: 64px;
-  min-width: 64px;
+  width: var(--sz-64);
+  min-width: var(--sz-64);
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -2382,7 +2433,7 @@ body.drag-multiple .db-item.drag-source {
   grid-template-columns: repeat(2, 1fr);
   grid-auto-rows: 1fr;
   gap: var(--sp-2);
-  height: 132px;
+  height: var(--sz-132);
   border-radius: var(--radius-xl);
   overflow: hidden;
   background: var(--panel-2);
@@ -2428,8 +2479,8 @@ body.drag-multiple .db-item.drag-source {
 
 .db-compact-thumb {
   flex: none;
-  width: 40px;
-  height: 40px;
+  width: var(--sz-40);
+  height: var(--sz-40);
   border-radius: var(--radius-lg);
   overflow: hidden;
   background: var(--panel-2);
@@ -2783,7 +2834,7 @@ body.drag-multiple .db-item.drag-source {
 
 .settings-savebar {
   position: fixed;
-  right: 20px;
+  right: var(--pos-20);
   bottom: calc(96px + var(--safe-bottom));
   z-index: var(--z-600);
   display: flex;
@@ -2957,8 +3008,8 @@ body.drag-multiple .db-item.drag-source {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: var(--sz-16);
+  height: var(--sz-16);
   border-radius: var(--radius-full);
   font-size: var(--fs-xs);
   font-weight: var(--fw-bold);
@@ -2981,7 +3032,7 @@ body.drag-multiple .db-item.drag-source {
 .help-popover {
   position: fixed;
   z-index: var(--z-3500);
-  max-width: 320px;
+  max-width: var(--sz-320);
   padding: var(--sp-10) var(--sp-12);
   border-radius: var(--radius-xl);
   background: var(--surface-menu, rgba(17, 24, 39, 0.98));
@@ -3044,15 +3095,15 @@ body.drag-multiple .db-item.drag-source {
 }
 
 .remote-qr {
-  width: 180px;
-  height: 180px;
+  width: var(--sz-180);
+  height: var(--sz-180);
   padding: var(--sp-8);
   border-radius: var(--radius-2xl);
   background: var(--qr-bg, #ffffff);
 }
 
 .remote-pair-info {
-  flex: 1 1 240px;
+  flex: 1 1 var(--sz-240);
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -3141,7 +3192,7 @@ body.remote-mode #serverModeBtn {
 }
 
 .peer-token-value {
-  flex: 1 1 240px;
+  flex: 1 1 var(--sz-240);
 }
 
 .peer-warning {
@@ -3242,7 +3293,7 @@ body.remote-mode #serverModeBtn {
 }
 
 .peer-progress-track {
-  height: 8px;
+  height: var(--sz-8);
   border-radius: var(--radius-pill);
   background: var(--panel-2);
   overflow: hidden;
@@ -3460,7 +3511,7 @@ body.remote-mode #serverModeBtn {
 }
 
 .friend-invite-memo {
-  flex: 1 1 120px;
+  flex: 1 1 var(--sz-120);
   word-break: break-all;
 }
 
@@ -3472,7 +3523,7 @@ body.remote-mode #serverModeBtn {
 }
 
 .friend-open-form input {
-  flex: 1 1 260px;
+  flex: 1 1 var(--sz-260);
   background: var(--panel-2);
   border: var(--bw-thin) solid var(--border);
   border-radius: var(--radius-lg);
@@ -3562,7 +3613,7 @@ body.remote-mode #serverModeBtn {
   align-items: center;
   gap: var(--sp-8);
   min-width: 0;
-  flex: 1 1 240px;
+  flex: 1 1 var(--sz-240);
 }
 
 .friend-name-input {
@@ -3574,7 +3625,7 @@ body.remote-mode #serverModeBtn {
   font-size: var(--fs-lg);
   font-weight: var(--fw-semibold);
   outline: none;
-  flex: 0 1 200px;
+  flex: 0 1 var(--sz-200);
 }
 
 .friend-name-input:focus {
@@ -3694,7 +3745,7 @@ body.remote-mode #serverModeBtn {
 }
 
 .friend-hours-input {
-  width: 80px;
+  width: var(--sz-80);
   background: var(--panel-2);
   border: var(--bw-thin) solid var(--border);
   border-radius: var(--radius-md);
@@ -3784,7 +3835,7 @@ body.remote-mode #serverModeBtn {
 .nav-badge {
   display: inline-block;
   margin-left: var(--sp-6);
-  min-width: 18px;
+  min-width: var(--sz-18);
   padding: 0 var(--sp-5);
   border-radius: var(--radius-pill);
   background: var(--danger);
@@ -3811,8 +3862,8 @@ body.remote-mode #serverModeBtn {
   scrollbar-color: var(--scrollbar-thumb, var(--border)) transparent;
 }
 [data-theme]:not([data-theme="dark"]) ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: var(--sz-10);
+  height: var(--sz-10);
 }
 [data-theme]:not([data-theme="dark"]) ::-webkit-scrollbar-track {
   background: transparent;
@@ -3824,10 +3875,10 @@ body.remote-mode #serverModeBtn {
   background-clip: padding-box;
 }
 [data-theme]:not([data-theme="dark"]) .batch-actions-bar::-webkit-scrollbar {
-  height: 6px;
+  height: var(--sz-6);
 }
 [data-theme]:not([data-theme="dark"]) .db-row-actions::-webkit-scrollbar {
-  height: 5px;
+  height: var(--sz-5);
 }
 
 /* 키보드 포커스 가시성 — 마우스 클릭은 :focus-visible에 매칭되지 않아 기존과 동일 */
