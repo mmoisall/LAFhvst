@@ -138,7 +138,7 @@ body.home-view .app {
 }
 
 .widget .metric.danger {
-  color: #f87171;
+  color: var(--danger-text, #f87171);
 }
 
 .quick-row {
@@ -295,9 +295,9 @@ body.home-view .app {
 }
 
 .badge.danger {
-  background: rgba(248, 113, 113, 0.15);
-  border-color: #f87171;
-  color: #fca5a5;
+  background: var(--danger-soft, rgba(248, 113, 113, 0.15));
+  border-color: var(--danger-border, #f87171);
+  color: var(--danger-soft-text, #fca5a5);
 }
 
 .profile-row {
@@ -324,7 +324,7 @@ body.home-view .app {
 
 .progress-fill {
   height: 100%;
-  background: linear-gradient(90deg, #34d399, #fbbf24, #f87171);
+  background: var(--progress-gradient, linear-gradient(90deg, #34d399, #fbbf24, #f87171));
   border-radius: 999px;
   transition: width 0.3s ease;
 }
@@ -417,11 +417,11 @@ body.home-view .app {
 }
 
 .alert-item.error {
-  border-left-color: #f87171;
+  border-left-color: var(--danger-text, #f87171);
 }
 
 .alert-item.done {
-  border-left-color: #34d399;
+  border-left-color: var(--success-strong, #34d399);
 }
 
 .alert-item .alert-ts {
@@ -463,9 +463,9 @@ body.home-view .app {
 }
 
 .btn.danger {
-  background: rgba(239, 68, 68, 0.15);
-  border-color: rgba(239, 68, 68, 0.5);
-  color: #fecaca;
+  background: var(--danger-soft, rgba(239, 68, 68, 0.15));
+  border-color: var(--danger-border, rgba(239, 68, 68, 0.5));
+  color: var(--danger-soft-text, #fecaca);
 }
 
 .btn-sm {
@@ -984,8 +984,8 @@ body.db-view .app {
 
 .tag-chip.inherited-active {
   color: var(--inherited);
-  border-color: rgba(34, 197, 94, 0.5);
-  background: rgba(34, 197, 94, 0.1);
+  border-color: var(--success-border, rgba(34, 197, 94, 0.5));
+  background: var(--success-soft, rgba(34, 197, 94, 0.1));
 }
 
 .status-badge {
@@ -1004,20 +1004,20 @@ body.db-view .app {
 
 .status-running {
   color: var(--warn);
-  border-color: rgba(234, 179, 8, 0.5);
-  background: rgba(234, 179, 8, 0.1);
+  border-color: var(--warn-border, rgba(234, 179, 8, 0.5));
+  background: var(--warn-soft, rgba(234, 179, 8, 0.1));
 }
 
 .status-done {
   color: var(--success);
-  border-color: rgba(34, 197, 94, 0.5);
-  background: rgba(34, 197, 94, 0.1);
+  border-color: var(--success-border, rgba(34, 197, 94, 0.5));
+  background: var(--success-soft, rgba(34, 197, 94, 0.1));
 }
 
 .status-error {
   color: var(--danger);
-  border-color: rgba(239, 68, 68, 0.5);
-  background: rgba(239, 68, 68, 0.1);
+  border-color: var(--danger-border, rgba(239, 68, 68, 0.5));
+  background: var(--danger-soft-faint, rgba(239, 68, 68, 0.1));
 }
 
 /* 필수 쿠키 누락(재로그인 필요) 배지 */
@@ -1029,9 +1029,9 @@ body.db-view .app {
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
-  color: #fecaca;
-  background: rgba(239, 68, 68, 0.18);
-  border: 1px solid rgba(239, 68, 68, 0.55);
+  color: var(--danger-soft-text, #fecaca);
+  background: var(--danger-soft-strong, rgba(239, 68, 68, 0.18));
+  border: 1px solid var(--danger-border-strong, rgba(239, 68, 68, 0.55));
 }
 
 .count-badge {
@@ -1207,7 +1207,7 @@ body.drag-active {
 }
 
 .context-item.danger:hover {
-  background: rgba(239, 68, 68, 0.18);
+  background: var(--danger-soft-strong, rgba(239, 68, 68, 0.18));
 }
 
 .db-item.locate-flash,
@@ -1843,14 +1843,14 @@ body.drag-multiple .db-item.drag-source {
 
 .profile-status-normal {
   color: var(--success);
-  border-color: rgba(34, 197, 94, 0.5);
-  background: rgba(34, 197, 94, 0.1);
+  border-color: var(--success-border, rgba(34, 197, 94, 0.5));
+  background: var(--success-soft, rgba(34, 197, 94, 0.1));
 }
 
 .profile-status-blocked {
   color: var(--danger);
-  border-color: rgba(239, 68, 68, 0.5);
-  background: rgba(239, 68, 68, 0.1);
+  border-color: var(--danger-border, rgba(239, 68, 68, 0.5));
+  background: var(--danger-soft-faint, rgba(239, 68, 68, 0.1));
 }
 
 .profile-status-locked {
@@ -2052,8 +2052,8 @@ body.drag-multiple .db-item.drag-source {
 
 .ai-badge.ai-mid {
   color: var(--warn);
-  border-color: rgba(234, 179, 8, 0.5);
-  background: rgba(234, 179, 8, 0.1);
+  border-color: var(--warn-border, rgba(234, 179, 8, 0.5));
+  background: var(--warn-soft, rgba(234, 179, 8, 0.1));
 }
 
 .ai-badge.ai-cold {
@@ -2486,8 +2486,8 @@ body.drag-multiple .db-item.drag-source {
 }
 
 .btn.active-toggle {
-  background: rgba(234, 179, 8, 0.18);
-  border-color: rgba(234, 179, 8, 0.6);
+  background: var(--warn-soft-strong, rgba(234, 179, 8, 0.18));
+  border-color: var(--warn-border-strong, rgba(234, 179, 8, 0.6));
   color: var(--warn);
 }
 
@@ -2518,8 +2518,8 @@ body.drag-multiple .db-item.drag-source {
 
 .log-stat.open {
   color: var(--danger);
-  border-color: rgba(239, 68, 68, 0.5);
-  background: rgba(239, 68, 68, 0.1);
+  border-color: var(--danger-border, rgba(239, 68, 68, 0.5));
+  background: var(--danger-soft-faint, rgba(239, 68, 68, 0.1));
 }
 
 .log-stat.err b {
@@ -2617,12 +2617,12 @@ body.drag-multiple .db-item.drag-source {
 
 .log-status.status-open {
   color: var(--danger);
-  border-color: rgba(239, 68, 68, 0.5);
+  border-color: var(--danger-border, rgba(239, 68, 68, 0.5));
 }
 
 .log-status.status-resolved {
   color: var(--success);
-  border-color: rgba(34, 197, 94, 0.5);
+  border-color: var(--success-border, rgba(34, 197, 94, 0.5));
 }
 
 .log-status.status-ignored {
@@ -3046,7 +3046,7 @@ body.remote-mode #serverModeBtn {
   padding: 10px 12px;
   border: 1px solid var(--warn);
   border-radius: 10px;
-  background: rgba(234, 179, 8, 0.08);
+  background: var(--warn-soft-faint, rgba(234, 179, 8, 0.08));
   color: var(--text);
   font-size: 13px;
   display: flex;
