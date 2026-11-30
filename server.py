@@ -4739,6 +4739,7 @@ def _store_friend_report(friend_id, report: dict) -> None:
         "push": int(totals.get("push") or 0),
         "conflicts": int(totals.get("conflicts") or 0),
         "resumed": int(totals.get("resumed") or 0),
+        "skipped": int(totals.get("skipped") or 0),
         "cleaned": int(totals.get("cleaned") or 0),
         "bytes": int(totals.get("bytes") or 0),
         "errors": len(errors),

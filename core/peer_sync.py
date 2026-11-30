@@ -40,6 +40,9 @@ SAMPLE_LIMIT = 20
 # 충돌(같은 경로인데 내용이 다름) 처리 정책:
 #   skip=건드리지 않음, pull=원격 것으로 덮어쓰기, push=내 것으로 덮어쓰기.
 CONFLICT_POLICIES = ("skip", "pull", "push")
+# 이어 올리기 사전 프로브: 이 크기(바이트) 이상인 파일만 전송 전에 상대 잔여물을 물어본다.
+# 작은 파일은 왕복 1회 비용이 이어 올리기 이득보다 크다.
+RESUME_PROBE_MIN = 1024 * 1024
 
 
 class PeerError(RuntimeError):
@@ -538,6 +541,8 @@ class PeerClient:
         self.token = str(token or "")
         self.timeout = float(timeout or DEFAULT_TIMEOUT)
         self._conn: http.client.HTTPConnection | None = None
+        # 상대가 /api/peer/resume 를 지원하는지(모르면 None). 한 번 실패하면 다시 묻지 않는다.
+        self._resume_api: bool | None = None
 
     # -- 연결 관리 ------------------------------------------------------
     def close(self) -> None:
@@ -750,11 +755,13 @@ class PeerClient:
                 time.sleep(0.2 * (attempt + 1))
         raise PeerError("다운로드 실패(%s): %s" % (norm, last))
 
-    def resume_offset(self, site: str, key: str, rel: str, size: int = 0, sha1: str = "") -> int:
-        """상대가 남긴 부분 업로드의 오프셋(없거나 미지원이면 0)."""
+    def resume_state(
+        self, site: str, key: str, rel: str, size: int = 0, sha1: str = ""
+    ) -> dict | None:
+        """상대의 이어 올리기 상태(``offset``/``done``). 물어볼 수 없으면 None."""
         norm = normalize_rel(rel)
-        if norm is None:
-            return 0
+        if norm is None or self._resume_api is False:
+            return None
         query: dict = {"site": site, "key": key, "rel": norm}
         if size:
             query["size"] = int(size)
@@ -762,12 +769,24 @@ class PeerClient:
             query["sha1"] = sha1
         try:
             data = self.get_json("/api/peer/resume", query=query)
-        except PeerError:
-            return 0
+        except PeerError as exc:
+            # 이어 올리기를 모르는 예전 피어(404/405/501)면 다시 묻지 않는다.
+            if exc.status in (400, 404, 405, 501):
+                self._resume_api = False
+            return None
+        if not isinstance(data, dict):
+            return None
         try:
-            return max(0, int((data or {}).get("offset") or 0))
-        except (TypeError, ValueError, AttributeError):
-            return 0
+            offset = max(0, int(data.get("offset") or 0))
+        except (TypeError, ValueError):
+            offset = 0
+        self._resume_api = True
+        return {"offset": offset, "done": bool(data.get("done"))}
+
+    def resume_offset(self, site: str, key: str, rel: str, size: int = 0, sha1: str = "") -> int:
+        """상대가 남긴 부분 업로드의 오프셋(없거나 미지원이면 0)."""
+        state = self.resume_state(site, key, rel, size=size, sha1=sha1)
+        return int(state.get("offset") or 0) if state else 0
 
     def upload(self, site: str, key: str, rel: str, src: str, verify: bool = True) -> dict:
         """로컬 파일을 피어에게 올린다(중간에 끊기면 이어서 올린다).
@@ -784,6 +803,23 @@ class PeerClient:
         last: Exception | None = None
         offset = 0
         resumed = False
+        # 큰 파일은 첫 전송 전에 상대 잔여물을 확인한다 — 재기동/중단 뒤에도 실패를
+        # 한 번 겪지 않고 곧바로 이어서 올린다(이미 온전히 있는 파일은 건너뛴다).
+        if size >= RESUME_PROBE_MIN and self._resume_api is not False:
+            probe = self.resume_state(site, key, norm, size=size, sha1=sha1)
+            if probe is not None:
+                if probe.get("done"):
+                    return {
+                        "rel": norm,
+                        "size": size,
+                        "sha1": sha1,
+                        "resumed": False,
+                        "skipped": True,
+                    }
+                ahead = int(probe.get("offset") or 0)
+                if 0 < ahead < size:
+                    offset = ahead
+                    resumed = True
         for attempt in range(self.ATTEMPTS):
             query: dict = {"site": site, "key": key, "rel": norm, "size": size}
             if sha1:
@@ -808,7 +844,13 @@ class PeerClient:
                     raise PeerError(
                         "업로드 실패(%s): %s" % (norm, _http_detail(status, raw)), status=status
                     )
-                return {"rel": norm, "size": size, "sha1": sha1, "resumed": resumed}
+                return {
+                    "rel": norm,
+                    "size": size,
+                    "sha1": sha1,
+                    "resumed": resumed,
+                    "skipped": False,
+                }
             except PeerError as exc:
                 if exc.status in (400, 409) and offset:
                     # 상대 잔여물과 어긋났다 → 이번 시도는 처음부터 다시 보낸다.
@@ -928,7 +970,7 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
         "errors": [],
         "totals": {
             "pull": 0, "push": 0, "conflicts": 0, "bytes": 0, "errors": 0,
-            "resumed": 0, "cleaned": 0,
+            "resumed": 0, "cleaned": 0, "skipped": 0,
         },
     }
     if adopt_note:
@@ -1057,6 +1099,7 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
             "conflicts_resolved": 0,
             "resumed": 0,
             "cleaned": 0,
+            "skipped": 0,
             "same": 0,
             "bytes": 0,
             "errors": [],
@@ -1134,6 +1177,10 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
                       total=len(planned_push), message="밀어주기 " + item["rel"])
                 try:
                     result = client.upload(site, key, item["rel"], src, verify=verify)
+                    if result.get("skipped"):
+                        # 상대가 이미 같은 파일을 온전히 갖고 있다(매니페스트만 낡음).
+                        entry["skipped"] += 1
+                        continue
                     entry["push"] += 1
                     entry["bytes"] += int(result.get("size") or 0)
                     if result.get("resumed"):
@@ -1152,6 +1199,7 @@ def sync_peer(peer: dict, options: dict | None = None, progress=None, on_source_
                 entry["cleaned"] = len(cleanup_part_files(directory))
 
         report["totals"]["cleaned"] += entry["cleaned"]
+        report["totals"]["skipped"] += entry["skipped"]
         report["totals"]["resumed"] += entry["resumed"]
         report["totals"]["pull"] += entry["pull"]
         report["totals"]["push"] += entry["push"]

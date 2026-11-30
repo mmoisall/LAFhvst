@@ -38,6 +38,8 @@
     preview: null,
     inviteResult: null,
     seenRequestIds: null,
+    syncRun: false,   // 직전 폴링에서 동기화가 실행 중이었는지
+    reportAt: "",     // 이미 알린 보고서 시각(토스트 중복 방지)
     pollCount: 0,
     timer: null,
     interval: 0
@@ -645,6 +647,7 @@
         "</div>" +
         '<div class="friend-head-badges">' +
           '<span class="friend-presence" data-ref="presence">확인 중</span>' +
+          '<span class="friend-badge hidden" data-ref="report-badge"></span>' +
           tokenBadge +
         "</div>" +
       "</header>" +
@@ -694,6 +697,7 @@
       meta: article.querySelector('[data-ref="meta"]'),
       allows: article.querySelector('[data-ref="allows"]'),
       error: article.querySelector('[data-ref="error"]'),
+      reportBadge: article.querySelector('[data-ref="report-badge"]'),
       sources: article.querySelector('[data-ref="sources"]'),
       gaps: article.querySelector('[data-ref="gaps"]'),
       collect: article.querySelector('[data-ref="collect"]'),
@@ -809,6 +813,9 @@
     if (report.resumed) {
       bits.push("이어전송 " + fmtNumber(report.resumed));
     }
+    if (report.skipped) {
+      bits.push("건너뜀 " + fmtNumber(report.skipped));
+    }
     if (report.errors) {
       bits.push("오류 " + fmtNumber(report.errors));
     }
@@ -856,6 +863,16 @@
         parts.push("다음 자동 동기화 " + fmtTime(friend.next_auto_sync));
       }
       row.meta.textContent = parts.length ? parts.join(" · ") : "확인 기록이 없습니다.";
+    }
+
+    if (row.reportBadge) {
+      var report = friend.last_report || null;
+      var bad = Boolean(report && (report.ok === false || report.errors));
+      row.reportBadge.className = "friend-badge" + (bad ? (report.ok === false ? " off" : " warn") : " hidden");
+      row.reportBadge.textContent = bad
+        ? (report.ok === false ? "동기화 실패" : "오류 " + fmtNumber(report.errors))
+        : "";
+      row.reportBadge.title = bad && report.error ? String(report.error) : "";
     }
 
     if (row.allows) {
@@ -1043,7 +1060,12 @@
         '" data-action="gap-site" data-site="' + escapeHtml(item.key) + '">' +
         escapeHtml(item.name || item.key) + "</button>");
     });
-    return '<div class="gap-filter">' + chips.join("") + "</div>";
+    return '<div class="gap-filter">' + chips.join("") +
+      '<span class="muted">' +
+      (active.length
+        ? "· " + fmtNumber(active.length) + " / " + fmtNumber(keys.length) + " 소스만 비교 중"
+        : "· 모든 소스 비교") +
+      "</span></div>";
   }
 
   function loadGaps(id, sites) {
@@ -1276,6 +1298,7 @@
       "<span>당김 <b>" + fmtNumber(totals.pull) + "</b></span>" +
       "<span>밀어줌 <b>" + fmtNumber(totals.push) + "</b></span>" +
       (totals.resumed ? "<span>이어전송 <b>" + fmtNumber(totals.resumed) + "</b></span>" : "") +
+      (totals.skipped ? "<span>건너뜀 <b>" + fmtNumber(totals.skipped) + "</b></span>" : "") +
       (totals.cleaned ? "<span>잔여물 정리 <b>" + fmtNumber(totals.cleaned) + "</b></span>" : "") +
       "<span>충돌 <b>" + fmtNumber(totals.conflicts) + "</b></span>" +
       (adopted ? "<span>새 소스 <b>" + fmtNumber(adopted) + "</b></span>" : "") +
@@ -1433,6 +1456,41 @@
     container.innerHTML = list.length
       ? list.map(reportCardHtml).join("")
       : '<p class="muted">' + escapeHtml(emptyText || "결과가 없습니다.") + "</p>";
+  }
+
+  // 동기화가 끝났을 때 실패만 알린다(성공은 카드·보고서로 충분하다).
+  function notifySyncResult(wrap) {
+    var reports = (wrap && wrap.reports) || [];
+    if (!reports.length) {
+      if (wrap && wrap.error) {
+        showToast("동기화 실패: " + wrap.error, "error");
+      }
+      return;
+    }
+    var failed = 0;
+    var errors = 0;
+    var first = "";
+    reports.forEach(function (item) {
+      var data = item || {};
+      if (data.ok === false) {
+        failed += 1;
+      }
+      errors += Number((data.totals && data.totals.errors) || 0);
+      if (!first) {
+        var list = data.errors || [];
+        if (list.length) {
+          first = String(list[0]);
+        }
+      }
+    });
+    if (!failed && !errors) {
+      return;
+    }
+    var label = failed ? "동기화 실패 " + fmtNumber(failed) + "곳" : "동기화 완료";
+    if (errors) {
+      label += " · 오류 " + fmtNumber(errors) + "건";
+    }
+    showToast(label + (first ? " — " + first : ""), "error");
   }
 
   function renderReport(sync) {
@@ -1915,6 +1973,16 @@
         map[String(item.id)] = item.presence || {};
       });
       state.presence = map;
+      var sync = state.status.sync || {};
+      var wrap = sync.report || null;
+      var reportAt = String((wrap && wrap.at) || "");
+      if (state.syncRun && !sync.running && reportAt && reportAt !== state.reportAt) {
+        notifySyncResult(wrap);
+      }
+      state.syncRun = Boolean(sync.running);
+      if (reportAt) {
+        state.reportAt = reportAt;
+      }
       renderProgress(state.status.sync);
       renderReport(state.status.sync);
       renderLastSync();

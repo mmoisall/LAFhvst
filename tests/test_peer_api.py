@@ -720,6 +720,17 @@ class _StubHandler(BaseHTTPRequestHandler):
             )
             return
         if path == "/api/peer/resume":
+            self.server.resume_hits += 1
+            if self.server.resume_status != 200:
+                self.send_response(self.server.resume_status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self.server.resume_done:
+                self._send_json(
+                    {"ok": True, "offset": self.server.resume_size, "done": True}
+                )
+                return
             self._send_json({"ok": True, "offset": len(self.server.part), "done": False})
             return
         if path == "/api/peer/file":
@@ -816,6 +827,10 @@ def stub_server():
     httpd.manifest_status = 200
     httpd.part = bytearray()
     httpd.offsets = []
+    httpd.resume_hits = 0
+    httpd.resume_status = 200
+    httpd.resume_done = False
+    httpd.resume_size = 0
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     yield "http://127.0.0.1:%d" % httpd.server_address[1], httpd
@@ -881,6 +896,67 @@ def test_client_upload_resumes_after_failed_attempt(stub_server, tmp_path, monke
     assert httpd.offsets == [4]  # 남은 바이트만 이어 올렸다
     assert bytes(httpd.part) == b"payload-data"
     assert result["resumed"] is True
+
+
+def test_client_upload_pre_probes_residue_for_large_files(stub_server, tmp_path):
+    """재기동/중단 뒤에도 큰 파일은 첫 시도부터 이어 올린다(실패를 겪지 않는다)."""
+    url, httpd = stub_server
+    payload = b"z" * (peer_sync.RESUME_PROBE_MIN + 4096)
+    src = tmp_path / "big.bin"
+    src.write_bytes(payload)
+    httpd.part = bytearray(payload[:8192])
+
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=10.0) as client:
+        result = client.upload("twitter", "k1", "big.bin", str(src))
+
+    assert httpd.resume_hits == 1
+    assert httpd.offsets == [8192]
+    assert result["resumed"] is True and not result.get("skipped")
+    assert bytes(httpd.part) == payload
+
+
+def test_client_upload_skips_files_the_peer_already_has(stub_server, tmp_path):
+    url, httpd = stub_server
+    payload = b"y" * (peer_sync.RESUME_PROBE_MIN + 128)
+    src = tmp_path / "done.bin"
+    src.write_bytes(payload)
+    httpd.resume_done = True
+    httpd.resume_size = len(payload)
+
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=10.0) as client:
+        result = client.upload("twitter", "k1", "done.bin", str(src))
+
+    assert result["skipped"] is True
+    assert httpd.hits == 0  # 본문을 보내지 않았다
+    assert bytes(httpd.part) == b""
+
+
+def test_client_upload_skips_pre_probe_for_small_files(stub_server, tmp_path):
+    url, httpd = stub_server
+    src = tmp_path / "small.bin"
+    src.write_bytes(b"payload-data")
+
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=5.0) as client:
+        client.upload("twitter", "k1", "small.bin", str(src))
+
+    assert httpd.resume_hits == 0
+    assert httpd.hits == 1
+
+
+def test_client_stops_pre_probing_peers_without_resume_api(stub_server, tmp_path):
+    url, httpd = stub_server
+    httpd.resume_status = 404
+    payload = b"q" * (peer_sync.RESUME_PROBE_MIN + 32)
+    src = tmp_path / "old.bin"
+    src.write_bytes(payload)
+
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=10.0) as client:
+        client.upload("twitter", "k1", "old.bin", str(src))
+        client.upload("twitter", "k1", "old.bin", str(src))
+        assert client._resume_api is False
+
+    assert httpd.resume_hits == 1  # 한 번만 물어본다
+    assert bytes(httpd.part) == payload
 
 
 @pytest.mark.parametrize("rel", ["../escape.jpg", "a/../../b.jpg", ""])
