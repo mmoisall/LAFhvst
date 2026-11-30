@@ -136,7 +136,7 @@ async function scenario() {
   });
   await tick(6);
   ok(!store.lafDeviceToken, "401 이면 기기 토큰을 지운다");
-  ok(/\/pair\.html$/.test(globalThis.__redirected || ""),
+  ok(/\/pair\.html\?reason=expired$/.test(globalThis.__redirected || ""),
      "401 이면 페어링 화면으로 이동: " + globalThis.__redirected);
   ok(errorMessage.indexOf("인증") >= 0, "401 이유 표시: " + errorMessage);
 

@@ -38,12 +38,15 @@
     }
   }
 
-  function redirectToPairing() {
+  function redirectToPairing(reason) {
     // 이미 페어링 화면이면 다시 보내지 않는다(무한 리다이렉트 방지). 서브패스 배포도 고려한다.
     if (window.location.pathname.slice(-PAIR_PAGE.length) === PAIR_PAGE) {
       return;
     }
-    window.location.replace(BASE_URL + PAIR_PAGE);
+    // 왜 돌아왔는지 넘긴다. 이유가 없으면 페어링 화면이 "아직 등록되지 않은 기기" 로
+    // 보여주므로, 회수·만료로 끊긴 사용자가 같은 링크를 다시 찾아 헤매게 된다.
+    var query = reason ? "?reason=" + encodeURIComponent(reason) : "";
+    window.location.replace(BASE_URL + PAIR_PAGE + query);
   }
 
   var E2E_DEVICE_KEY = "lafE2EDeviceId";
@@ -136,7 +139,7 @@
       if (result.status === 401) {
         setDeviceToken("");
         clearE2ESession();
-        redirectToPairing();
+        redirectToPairing("expired");
         throw new Error("기기 인증이 필요합니다. 페어링을 다시 진행하세요.");
       }
       var headerValue = "";
@@ -178,7 +181,7 @@
       if (response.status === 401) {
         setDeviceToken("");
         clearE2ESession();
-        redirectToPairing();
+        redirectToPairing("expired");
         throw new Error("기기 인증이 필요합니다. 페어링을 다시 진행하세요.");
       }
       var contentType = response.headers.get("content-type") || "";
@@ -299,7 +302,7 @@
           stopped = true;
           setDeviceToken("");
           clearE2ESession();
-          redirectToPairing();
+          redirectToPairing("expired");
           if (options.onError) {
             options.onError(new Error("기기 인증이 필요합니다. 페어링을 다시 진행하세요."));
           }
