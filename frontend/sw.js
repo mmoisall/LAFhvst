@@ -12,8 +12,8 @@
  * (캐시 이름이 같으면 activate 가 이전 셸을 지우지 않아 예전 JS 가 계속 서빙된다)
  */
 
-// 셸이 바뀐 병합 릴리스: v10(peer) 에서 v11 로 올린다(스코프 상대 경로 + peer.js + install.js).
-var SHELL_CACHE = "lafhvst-shell-v11";
+// 셸이 바뀐 병합 릴리스: v11(QR 병합) · v21(UI) 을 넘어 v22 로 올린다(스코프 상대 경로 + themes.css + theme.js).
+var SHELL_CACHE = "lafhvst-shell-v22";
 var IMAGE_CACHE = "lafhvst-img-v1";
 var IMAGE_LIMIT = 150;
 var CACHE_PREFIX = "lafhvst-";
@@ -40,6 +40,7 @@ var SHELL_ASSETS = [
   "index.html",
   "pair.html",
   "css/style.css",
+  "css/themes.css",
   "js/api.js",
   "js/e2e.js",
   "js/pairing.js",
@@ -48,6 +49,7 @@ var SHELL_ASSETS = [
   "js/install.js",
   "js/nav.js",
   "js/peer.js",
+  "js/theme.js",
   "manifest.webmanifest",
   "icons/icon-192.png"
 ];

@@ -1,0 +1,606 @@
+/* LAFhvst 다중 테마 — CSS 변수 오버라이드.
+ *
+ * 구조
+ * - 기본 스타일은 css/style.css 의 :root 변수(= 현재 다크 스타일)가 담당한다.
+ *   data-theme 속성이 없거나 "dark" 이면 화면은 기존과 100% 동일하다.
+ * - 각 테마는 아래 [data-theme="<id>"] 블록에서 변수만 재정의한다.
+ *   두 변수 세트를 함께 덮어쓴다:
+ *     1) css/style.css 세트 (--bg, --panel, --text, ... + 확장 변수)
+ *     2) css/recommend.css 세트 (--bg-canvas, --bg-surface-1..., --shadow-md, ...)
+ *   → 메인 대시보드와 추천(큐레이션) 화면이 같은 무드로 함께 바뀐다.
+ * - 테마가 변수만으로 해결 안 되는 표현(테두리 제거, 그림자, 글로우 등)은
+ *   블록 안에 컴포넌트 오버라이드 규칙을 추가할 수 있다.
+ *
+ * 테마 추가 절차
+ * - 1) 이 파일에 [data-theme="<id>"] 블록 추가
+ * - 2) js/theme.js 의 THEMES 배열에 { id, label, metaColor } 등록
+ * - 3) index.html/recommend.html/pair.html 은 별도 수정 불필요(옵션은 동적 생성)
+ */
+
+/* ── dark: 기본(현재 스타일 그대로) ─────────────────────────── */
+[data-theme="dark"] {
+  --bg: #000000;
+  --panel: #111827;
+  --panel-2: #1f2937;
+  --accent: #f97316;
+  --inherited: #22c55e;
+  --inherited-lite: #5eead4;
+  --override: #7dd3fc;
+  --text: #f8fafc;
+  --muted: #94a3b8;
+  --border: #263349;
+  --radius: 16px;
+  --danger: #ef4444;
+  --success: #22c55e;
+  --warn: #eab308;
+  /* 확장 변수 — style.css 는 fallback 으로 동일한 기본값을 쓴다 */
+  --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", sans-serif;
+  --base-font-size: 16px;
+  --accent-text: #0b0b0b;
+  --widget-padding: 18px;
+  --widget-gap: 16px;
+  --h1-size: 28px;
+  /* 글래스 서피스 토큰 — style.css 의 fallback 과 동일한 기본값 */
+  --surface-menu: rgba(17, 24, 39, 0.98);
+  --surface-float: rgba(17, 24, 39, 0.96);
+  --surface-nav: rgba(17, 24, 39, 0.92);
+  --surface-row-action: rgba(31, 41, 55, 0.96);
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.6);
+  --danger-soft-text: #fecaca;
+}
+
+/* ── light: 밝은 주간 테마 — 종이 위의 슬레이트, 채도 낮은 오렌지 액센트 ── */
+[data-theme="light"] {
+  --bg: #eef1f6;
+  --panel: #ffffff;
+  --panel-2: #f1f4f9;
+  --accent: #ea580c;
+  --inherited: #15803d;
+  --inherited-lite: #0d9488;
+  --override: #0284c7;
+  --text: #0f172a;
+  --muted: #5b6b82;
+  --border: #d6deea;
+  --radius: 14px;
+  --danger: #dc2626;
+  --success: #16a34a;
+  --warn: #ca8a04;
+  --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", sans-serif;
+  --base-font-size: 16px;
+  --accent-text: #ffffff;
+  --widget-padding: 18px;
+  --widget-gap: 16px;
+  --h1-size: 26px;
+
+  /* recommend.css 세트 */
+  --bg-canvas: #e8ecf3;
+  --bg-media: #dfe5ee;
+  --bg-surface-1: #ffffff;
+  --bg-surface-2: #f4f7fb;
+  --bg-surface-3: #e9eef6;
+  --bg-glass: rgba(255, 255, 255, 0.92);
+  --bg-glass-heavy: rgba(255, 255, 255, 0.97);
+  --bg-backdrop: rgba(30, 41, 59, 0.45);
+  --border-subtle: rgba(15, 23, 42, 0.10);
+  --border-default: #d6deea;
+  --border-strong: #b9c6d8;
+  --border-focus: #ea580c;
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+  --text-disabled: #a8b4c6;
+  --text-on-accent: #ffffff;
+  --accent-hover: #f97316;
+  --accent-soft: rgba(234, 88, 12, 0.10);
+  --accent-border: rgba(234, 88, 12, 0.40);
+  --accent-glow: 0 0 0 3px rgba(234, 88, 12, 0.18);
+  --accent-flash: rgba(234, 88, 12, 0.22);
+  --selection-bg: rgba(234, 88, 12, 0.25);
+  --row-hover: rgba(15, 23, 42, 0.05);
+  --success-border: rgba(21, 128, 61, 0.45);
+  --success-soft: rgba(34, 197, 94, 0.12);
+  --success-strong: #15803d;
+  --warn-border: rgba(161, 98, 7, 0.5);
+  --warn-soft: rgba(234, 179, 8, 0.14);
+  --warn-soft-strong: rgba(234, 179, 8, 0.2);
+  --warn-border-strong: rgba(161, 98, 7, 0.6);
+  --warn-soft-faint: rgba(234, 179, 8, 0.1);
+  --danger-text: #b91c1c;
+  --danger-border: rgba(185, 28, 28, 0.5);
+  --danger-soft: rgba(239, 68, 68, 0.12);
+  --danger-soft-faint: rgba(239, 68, 68, 0.1);
+  --danger-soft-strong: rgba(239, 68, 68, 0.18);
+  --danger-border-strong: rgba(185, 28, 28, 0.6);
+  --danger-soft-text: #b91c1c;
+  --progress-gradient: linear-gradient(90deg, #059669, #d97706, #dc2626);
+  --selection-text: var(--text);
+  --domain-inherited-tag: #15803d;
+  --domain-inherited-prop: #0d9488;
+  --domain-inherited-prop-soft: rgba(13, 148, 136, 0.10);
+  --domain-inherited-prop-border: rgba(13, 148, 136, 0.38);
+  --domain-override: #0284c7;
+  --domain-override-soft: rgba(2, 132, 199, 0.10);
+  --domain-override-border: rgba(2, 132, 199, 0.38);
+  --shadow-sm: 0 2px 10px rgba(15, 23, 42, 0.08);
+  --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.12);
+  --shadow-lg: 0 18px 44px rgba(15, 23, 42, 0.16);
+  --shadow-xl: 0 26px 68px rgba(15, 23, 42, 0.20);
+  /* 글래스 서피스 — 밝은 테마는 흰색 글래스 + 연한 그림자 */
+  --surface-menu: rgba(255, 255, 255, 0.98);
+  --surface-float: rgba(255, 255, 255, 0.96);
+  --surface-nav: rgba(255, 255, 255, 0.90);
+  --surface-row-action: rgba(255, 255, 255, 0.96);
+  --shadow-float: 0 12px 32px rgba(15, 23, 42, 0.16);
+  --shadow-menu: 0 16px 40px rgba(15, 23, 42, 0.20);
+  --shadow-drag: 0 10px 24px rgba(15, 23, 42, 0.18);
+  --shadow-raised: 0 4px 14px rgba(15, 23, 42, 0.16);
+  --shadow-chip: 0 2px 8px rgba(15, 23, 42, 0.16);
+  --shadow-lightbox: 0 20px 60px rgba(15, 23, 42, 0.35);
+  --danger-soft-text: #b91c1c;
+  --override-soft: rgba(2, 132, 199, 0.14);
+  --override-soft-faint: rgba(2, 132, 199, 0.08);
+  --override-border: rgba(2, 132, 199, 0.45);
+  --override-ring: rgba(2, 132, 199, 0.35);
+  --override-gradient: linear-gradient(180deg, #0ea5e9, #0284c7);
+  --inherited-lite-soft: rgba(13, 148, 136, 0.10);
+  --inherited-lite-border: rgba(13, 148, 136, 0.50);
+  --discord: #5865f2;
+  --discord-soft: rgba(88, 101, 242, 0.10);
+  --discord-border: rgba(88, 101, 242, 0.40);
+  --faint: #94a3b8;
+  --resizer: #cbd5e1;
+  --table-line: rgba(100, 116, 139, 0.35);
+  --chip-border: rgba(255, 255, 255, 0.40);
+  --panel-glass: rgba(255, 255, 255, 0.92);
+  --qr-bg: #ffffff;
+}
+
+/* ── paper: 세피아 편집 디자인 — 크림 페이퍼, 세리프 타이포, 각진 프레임 ── */
+[data-theme="paper"] {
+  --bg: #f3ecdd;
+  --panel: #faf5e9;
+  --panel-2: #efe6d2;
+  --accent: #b45309;
+  --inherited: #4d7c0f;
+  --inherited-lite: #3f6f5f;
+  --override: #1d4ed8;
+  --text: #3b3227;
+  --muted: #8a7a5f;
+  --border: #e0d4bb;
+  --radius: 4px;
+  --danger: #b91c1c;
+  --success: #4d7c0f;
+  --warn: #a16207;
+  --font-body: Georgia, "Times New Roman", "Nanum Myeongjo", "Apple SD Gothic Neo", serif;
+  --base-font-size: 17px;
+  --accent-text: #fff8ec;
+  --widget-padding: 22px;
+  --widget-gap: 18px;
+  --h1-size: 30px;
+
+  /* recommend.css 세트 */
+  --bg-canvas: #f0e9d8;
+  --bg-media: #e9e1cd;
+  --bg-surface-1: #faf5e9;
+  --bg-surface-2: #f2ecdc;
+  --bg-surface-3: #eae2cc;
+  --bg-glass: rgba(250, 245, 233, 0.94);
+  --bg-glass-heavy: rgba(250, 245, 233, 0.98);
+  --bg-backdrop: rgba(59, 50, 39, 0.50);
+  --border-subtle: rgba(59, 50, 39, 0.12);
+  --border-default: #e0d4bb;
+  --border-strong: #cfc0a0;
+  --border-focus: #b45309;
+  --text-primary: #3b3227;
+  --text-secondary: #5f5340;
+  --text-muted: #8a7a5f;
+  --text-disabled: #b5a785;
+  --text-on-accent: #fff8ec;
+  --accent-hover: #c96a12;
+  --accent-soft: rgba(180, 83, 9, 0.12);
+  --accent-border: rgba(180, 83, 9, 0.42);
+  --accent-glow: 0 0 0 3px rgba(180, 83, 9, 0.16);
+  --accent-flash: rgba(180, 83, 9, 0.25);
+  --selection-bg: rgba(180, 83, 9, 0.28);
+  --row-hover: rgba(59, 50, 39, 0.07);
+  --success-border: rgba(77, 124, 15, 0.5);
+  --success-soft: rgba(101, 163, 13, 0.14);
+  --success-strong: #4d7c0f;
+  --warn-border: rgba(133, 77, 14, 0.55);
+  --warn-soft: rgba(217, 119, 6, 0.16);
+  --warn-soft-strong: rgba(217, 119, 6, 0.22);
+  --warn-border-strong: rgba(133, 77, 14, 0.65);
+  --warn-soft-faint: rgba(217, 119, 6, 0.1);
+  --danger-text: #b42318;
+  --danger-border: rgba(180, 35, 24, 0.5);
+  --danger-soft: rgba(220, 38, 38, 0.12);
+  --danger-soft-faint: rgba(220, 38, 38, 0.1);
+  --danger-soft-strong: rgba(220, 38, 38, 0.18);
+  --danger-border-strong: rgba(180, 35, 24, 0.6);
+  --danger-soft-text: #b42318;
+  --progress-gradient: linear-gradient(90deg, #65a30d, #d97706, #dc2626);
+  --selection-text: var(--text);
+  --domain-inherited-tag: #4d7c0f;
+  --domain-inherited-prop: #3f6f5f;
+  --domain-inherited-prop-soft: rgba(63, 111, 95, 0.10);
+  --domain-inherited-prop-border: rgba(63, 111, 95, 0.40);
+  --domain-override: #1d4ed8;
+  --domain-override-soft: rgba(29, 78, 216, 0.10);
+  --domain-override-border: rgba(29, 78, 216, 0.38);
+  --radius-xs: 2px;
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --radius-lg: 5px;
+  --radius-xl: 6px;
+  --shadow-sm: 0 2px 10px rgba(59, 50, 39, 0.10);
+  --shadow-md: 0 10px 28px rgba(59, 50, 39, 0.14);
+  --shadow-lg: 0 18px 44px rgba(59, 50, 39, 0.18);
+  --shadow-xl: 0 26px 68px rgba(59, 50, 39, 0.22);
+  /* 글래스 서피스 — 크림 페이퍼 글래스 */
+  --surface-menu: rgba(250, 245, 233, 0.98);
+  --surface-float: rgba(250, 245, 233, 0.96);
+  --surface-nav: rgba(250, 245, 233, 0.92);
+  --surface-row-action: rgba(250, 245, 233, 0.96);
+  --shadow-float: 0 12px 32px rgba(59, 50, 39, 0.18);
+  --shadow-menu: 0 16px 40px rgba(59, 50, 39, 0.22);
+  --shadow-drag: 0 10px 24px rgba(59, 50, 39, 0.20);
+  --shadow-raised: 0 4px 14px rgba(59, 50, 39, 0.18);
+  --shadow-chip: 0 2px 8px rgba(59, 50, 39, 0.18);
+  --shadow-lightbox: 0 20px 60px rgba(59, 50, 39, 0.35);
+  --danger-soft-text: #b91c1c;
+  --override-soft: rgba(2, 132, 199, 0.12);
+  --override-soft-faint: rgba(2, 132, 199, 0.07);
+  --override-border: rgba(2, 132, 199, 0.40);
+  --override-ring: rgba(2, 132, 199, 0.30);
+  --override-gradient: linear-gradient(180deg, #0ea5e9, #0284c7);
+  --inherited-lite-soft: rgba(13, 148, 136, 0.10);
+  --inherited-lite-border: rgba(13, 148, 136, 0.45);
+  --discord: #4f55d8;
+  --discord-soft: rgba(88, 101, 242, 0.10);
+  --discord-border: rgba(88, 101, 242, 0.38);
+  --faint: #a8a29e;
+  --resizer: #d6cfc7;
+  --table-line: rgba(120, 113, 108, 0.35);
+  --chip-border: rgba(255, 255, 255, 0.45);
+  --panel-glass: rgba(250, 247, 242, 0.94);
+  --qr-bg: #ffffff;
+}
+
+/* ── oled: 순흑 AMOLED — 패널도 검정, 헤어라인 테두리, 그림자 최소 ── */
+[data-theme="oled"] {
+  --bg: #000000;
+  --panel: #000000;
+  --panel-2: #0d0d0d;
+  --accent: #f97316;
+  --inherited: #22c55e;
+  --inherited-lite: #5eead4;
+  --override: #7dd3fc;
+  --text: #f5f5f5;
+  --muted: #8f8f8f;
+  --border: #1c1c1c;
+  --radius: 12px;
+  --danger: #ef4444;
+  --success: #22c55e;
+  --warn: #eab308;
+  --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", sans-serif;
+  --base-font-size: 16px;
+  --accent-text: #0b0b0b;
+  --widget-padding: 16px;
+  --widget-gap: 14px;
+  --h1-size: 27px;
+
+  /* recommend.css 세트 */
+  --bg-canvas: #000000;
+  --bg-media: #000000;
+  --bg-surface-1: #050505;
+  --bg-surface-2: #0b0b0b;
+  --bg-surface-3: #141414;
+  --bg-glass: rgba(0, 0, 0, 0.92);
+  --bg-glass-heavy: rgba(0, 0, 0, 0.97);
+  --bg-backdrop: rgba(0, 0, 0, 0.85);
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-default: #1c1c1c;
+  --border-strong: #2e2e2e;
+  --border-focus: #f97316;
+  --text-primary: #f5f5f5;
+  --text-secondary: #d4d4d4;
+  --text-muted: #9a9a9a;
+  --text-disabled: #4a4a4a;
+  --text-on-accent: #090b10;
+  --accent-hover: #fb923c;
+  --accent-soft: rgba(249, 115, 22, 0.12);
+  --accent-border: rgba(249, 115, 22, 0.45);
+  --accent-glow: 0 0 0 3px rgba(249, 115, 22, 0.24);
+  --accent-flash: rgba(249, 115, 22, 0.35);
+  --selection-bg: rgba(249, 115, 22, 0.40);
+  --row-hover: rgba(255, 255, 255, 0.05);
+  --success-border: rgba(34, 197, 94, 0.55);
+  --success-soft: rgba(34, 197, 94, 0.12);
+  --success-strong: #34d399;
+  --warn-border: rgba(234, 179, 8, 0.55);
+  --warn-soft: rgba(234, 179, 8, 0.12);
+  --warn-soft-strong: rgba(234, 179, 8, 0.2);
+  --warn-border-strong: rgba(234, 179, 8, 0.65);
+  --warn-soft-faint: rgba(234, 179, 8, 0.1);
+  --danger-text: #f87171;
+  --danger-border: rgba(239, 68, 68, 0.55);
+  --danger-soft: rgba(239, 68, 68, 0.16);
+  --danger-soft-faint: rgba(239, 68, 68, 0.12);
+  --danger-soft-strong: rgba(239, 68, 68, 0.22);
+  --danger-border-strong: rgba(239, 68, 68, 0.65);
+  --danger-soft-text: #fecaca;
+  --progress-gradient: linear-gradient(90deg, #34d399, #fbbf24, #f87171);
+  --selection-text: #ffffff;
+  --domain-inherited-tag: #22c55e;
+  --domain-inherited-prop: #5eead4;
+  --domain-inherited-prop-soft: rgba(94, 234, 212, 0.10);
+  --domain-inherited-prop-border: rgba(94, 234, 212, 0.38);
+  --domain-override: #7dd3fc;
+  --domain-override-soft: rgba(125, 211, 252, 0.10);
+  --domain-override-border: rgba(125, 211, 252, 0.38);
+  --shadow-sm: 0 1px 6px rgba(0, 0, 0, 0.60);
+  --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.70);
+  --shadow-lg: 0 12px 30px rgba(0, 0, 0, 0.78);
+  --shadow-xl: 0 18px 46px rgba(0, 0, 0, 0.85);
+  /* 글래스 서피스 — 순흑 유지, 헤어라인에만 의존 */
+  --surface-menu: rgba(8, 8, 8, 0.98);
+  --surface-float: rgba(8, 8, 8, 0.96);
+  --surface-nav: rgba(0, 0, 0, 0.92);
+  --surface-row-action: rgba(13, 13, 13, 0.96);
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.70);
+  --shadow-menu: 0 16px 40px rgba(0, 0, 0, 0.80);
+  --shadow-drag: 0 10px 24px rgba(0, 0, 0, 0.80);
+  --shadow-raised: 0 4px 14px rgba(0, 0, 0, 0.70);
+  --shadow-chip: 0 2px 8px rgba(0, 0, 0, 0.60);
+  --shadow-lightbox: 0 20px 60px rgba(0, 0, 0, 0.85);
+  --danger-soft-text: #fecaca;
+  --override-soft: rgba(125, 211, 252, 0.18);
+  --override-soft-faint: rgba(125, 211, 252, 0.10);
+  --override-border: rgba(125, 211, 252, 0.45);
+  --override-ring: rgba(125, 211, 252, 0.30);
+  --override-gradient: linear-gradient(180deg, #7dd3fc, #38bdf8);
+  --inherited-lite-soft: rgba(94, 234, 212, 0.10);
+  --inherited-lite-border: rgba(94, 234, 212, 0.45);
+  --discord: #7c86f5;
+  --discord-soft: rgba(88, 101, 242, 0.14);
+  --discord-border: rgba(88, 101, 242, 0.50);
+  --faint: #6b7280;
+  --resizer: #374151;
+  --table-line: rgba(55, 65, 81, 0.70);
+  --chip-border: rgba(255, 255, 255, 0.16);
+  --panel-glass: rgba(0, 0, 0, 0.94);
+  --qr-bg: #ffffff;
+}
+
+/* ── neon: 인디고 글로우 — 퍼플 액센트, 보라빛 표면, 넉넉한 라운딩 ── */
+[data-theme="neon"] {
+  --bg: #08060f;
+  --panel: #120e22;
+  --panel-2: #1b1430;
+  --accent: #a855f7;
+  --inherited: #34d399;
+  --inherited-lite: #67e8f9;
+  --override: #f472b6;
+  --text: #f2eefc;
+  --muted: #a89fc4;
+  --border: #2c2148;
+  --radius: 18px;
+  --danger: #f87171;
+  --success: #34d399;
+  --warn: #fbbf24;
+  --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", sans-serif;
+  --base-font-size: 16px;
+  --accent-text: #ffffff;
+  --widget-padding: 20px;
+  --widget-gap: 18px;
+  --h1-size: 30px;
+
+  /* recommend.css 세트 */
+  --bg-canvas: #070510;
+  --bg-media: #0c0818;
+  --bg-surface-1: #120e22;
+  --bg-surface-2: #1b1430;
+  --bg-surface-3: #251b42;
+  --bg-glass: rgba(18, 14, 34, 0.90);
+  --bg-glass-heavy: rgba(14, 10, 28, 0.96);
+  --bg-backdrop: rgba(4, 2, 12, 0.82);
+  --border-subtle: rgba(168, 159, 196, 0.14);
+  --border-default: #2c2148;
+  --border-strong: #3f2f66;
+  --border-focus: #a855f7;
+  --text-primary: #f2eefc;
+  --text-secondary: #d4cbe8;
+  --text-muted: #a89fc4;
+  --text-disabled: #5e5478;
+  --text-on-accent: #ffffff;
+  --accent-hover: #c084fc;
+  --accent-soft: rgba(168, 85, 247, 0.16);
+  --accent-border: rgba(168, 85, 247, 0.50);
+  --accent-glow: 0 0 0 3px rgba(168, 85, 247, 0.30);
+  --accent-flash: rgba(168, 85, 247, 0.35);
+  --selection-bg: rgba(168, 85, 247, 0.45);
+  --row-hover: rgba(168, 85, 247, 0.08);
+  --success-border: rgba(74, 222, 128, 0.6);
+  --success-soft: rgba(74, 222, 128, 0.12);
+  --success-strong: #4ade80;
+  --warn-border: rgba(250, 204, 21, 0.6);
+  --warn-soft: rgba(250, 204, 21, 0.12);
+  --warn-soft-strong: rgba(250, 204, 21, 0.2);
+  --warn-border-strong: rgba(250, 204, 21, 0.7);
+  --warn-soft-faint: rgba(250, 204, 21, 0.08);
+  --danger-text: #fca5a5;
+  --danger-border: rgba(248, 113, 113, 0.6);
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --danger-soft-faint: rgba(248, 113, 113, 0.1);
+  --danger-soft-strong: rgba(248, 113, 113, 0.2);
+  --danger-border-strong: rgba(248, 113, 113, 0.7);
+  --danger-soft-text: #fca5a5;
+  --progress-gradient: linear-gradient(90deg, #4ade80, #facc15, #fb7185);
+  --selection-text: #ffffff;
+  --scrollbar-thumb: rgba(168, 85, 247, 0.35);
+  --domain-inherited-tag: #34d399;
+  --domain-inherited-prop: #67e8f9;
+  --domain-inherited-prop-soft: rgba(103, 232, 249, 0.12);
+  --domain-inherited-prop-border: rgba(103, 232, 249, 0.45);
+  --domain-override: #f472b6;
+  --domain-override-soft: rgba(244, 114, 182, 0.12);
+  --domain-override-border: rgba(244, 114, 182, 0.45);
+  --shadow-sm: 0 2px 10px rgba(5, 2, 15, 0.55);
+  --shadow-md: 0 10px 28px rgba(5, 2, 15, 0.65);
+  --shadow-lg: 0 18px 44px rgba(5, 2, 15, 0.75);
+  --shadow-xl: 0 26px 68px rgba(5, 2, 15, 0.85);
+  /* 글래스 서피스 — 인디고 글래스 */
+  --surface-menu: rgba(18, 14, 34, 0.98);
+  --surface-float: rgba(18, 14, 34, 0.96);
+  --surface-nav: rgba(18, 14, 34, 0.92);
+  --surface-row-action: rgba(27, 20, 48, 0.96);
+  --shadow-float: 0 12px 32px rgba(5, 2, 15, 0.65);
+  --shadow-menu: 0 16px 40px rgba(5, 2, 15, 0.75), 0 0 36px rgba(168, 85, 247, 0.12);
+  --shadow-drag: 0 10px 24px rgba(5, 2, 15, 0.70);
+  --shadow-raised: 0 4px 14px rgba(5, 2, 15, 0.65);
+  --shadow-chip: 0 2px 8px rgba(5, 2, 15, 0.60);
+  --shadow-lightbox: 0 20px 60px rgba(5, 2, 15, 0.80), 0 0 80px rgba(168, 85, 247, 0.18);
+  --danger-soft-text: #fca5a5;
+  --override-soft: rgba(125, 211, 252, 0.20);
+  --override-soft-faint: rgba(125, 211, 252, 0.10);
+  --override-border: rgba(125, 211, 252, 0.55);
+  --override-ring: rgba(125, 211, 252, 0.40);
+  --override-gradient: linear-gradient(180deg, #7dd3fc, #38bdf8);
+  --inherited-lite-soft: rgba(94, 234, 212, 0.14);
+  --inherited-lite-border: rgba(94, 234, 212, 0.55);
+  --discord: #8b93f8;
+  --discord-soft: rgba(139, 147, 248, 0.14);
+  --discord-border: rgba(139, 147, 248, 0.50);
+  --faint: #a78bfa;
+  --resizer: #a855f7;
+  --table-line: rgba(168, 85, 247, 0.28);
+  --chip-border: rgba(216, 180, 254, 0.45);
+  --panel-glass: rgba(10, 4, 20, 0.94);
+  --qr-bg: #ffffff;
+}
+
+/* ── terminal: 모노 그린 — 헤어카피 각진 프레임, 등폭 폰트, 2px 라운딩 ── */
+[data-theme="terminal"] {
+  --bg: #060906;
+  --panel: #0a0f0a;
+  --panel-2: #0f150f;
+  --accent: #4ade80;
+  --inherited: #4ade80;
+  --inherited-lite: #86efac;
+  --override: #a3e635;
+  --text: #c8e6c8;
+  --muted: #6f8f6f;
+  --border: #1c2a1c;
+  --radius: 2px;
+  --danger: #f87171;
+  --success: #4ade80;
+  --warn: #eab308;
+  --font-body: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, "D2Coding", monospace;
+  --base-font-size: 15px;
+  --accent-text: #06120a;
+  --widget-padding: 14px;
+  --widget-gap: 12px;
+  --h1-size: 24px;
+
+  /* recommend.css 세트 */
+  --bg-canvas: #050805;
+  --bg-media: #090e09;
+  --bg-surface-1: #0a0f0a;
+  --bg-surface-2: #0f150f;
+  --bg-surface-3: #162116;
+  --bg-glass: rgba(8, 13, 8, 0.92);
+  --bg-glass-heavy: rgba(5, 8, 5, 0.96);
+  --bg-backdrop: rgba(2, 4, 2, 0.85);
+  --border-subtle: rgba(200, 230, 200, 0.08);
+  --border-default: #1c2a1c;
+  --border-strong: #2a3f2a;
+  --border-focus: #4ade80;
+  --text-primary: #c8e6c8;
+  --text-secondary: #a3c9a3;
+  --text-muted: #6f8f6f;
+  --text-disabled: #3c553c;
+  --text-on-accent: #06120a;
+  --accent-hover: #86efac;
+  --accent-soft: rgba(74, 222, 128, 0.14);
+  --accent-border: rgba(74, 222, 128, 0.45);
+  --accent-glow: 0 0 0 3px rgba(74, 222, 128, 0.22);
+  --accent-flash: rgba(74, 222, 128, 0.30);
+  --selection-bg: rgba(74, 222, 128, 0.35);
+  --row-hover: rgba(74, 222, 128, 0.07);
+  --success-border: rgba(74, 222, 128, 0.55);
+  --success-soft: rgba(74, 222, 128, 0.1);
+  --success-strong: #4ade80;
+  --warn-border: rgba(250, 204, 21, 0.55);
+  --warn-soft: rgba(250, 204, 21, 0.1);
+  --warn-soft-strong: rgba(250, 204, 21, 0.18);
+  --warn-border-strong: rgba(250, 204, 21, 0.65);
+  --warn-soft-faint: rgba(250, 204, 21, 0.08);
+  --danger-text: #f87171;
+  --danger-border: rgba(248, 113, 113, 0.55);
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --danger-soft-faint: rgba(248, 113, 113, 0.1);
+  --danger-soft-strong: rgba(248, 113, 113, 0.2);
+  --danger-border-strong: rgba(248, 113, 113, 0.65);
+  --danger-soft-text: #fecaca;
+  --progress-gradient: linear-gradient(90deg, #4ade80, #eab308, #f87171);
+  --selection-text: #06120a;
+  --scrollbar-thumb: rgba(74, 222, 128, 0.30);
+  --domain-inherited-tag: #4ade80;
+  --domain-inherited-prop: #86efac;
+  --domain-inherited-prop-soft: rgba(134, 239, 172, 0.10);
+  --domain-inherited-prop-border: rgba(134, 239, 172, 0.40);
+  --domain-override: #a3e635;
+  --domain-override-soft: rgba(163, 230, 53, 0.10);
+  --domain-override-border: rgba(163, 230, 53, 0.40);
+  --radius-xs: 0px;
+  --radius-sm: 2px;
+  --radius-md: 2px;
+  --radius-lg: 3px;
+  --radius-xl: 4px;
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.55);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.65);
+  --shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.75);
+  --shadow-xl: 0 26px 68px rgba(0, 0, 0, 0.85);
+  /* 글래스 서피스 — 터미널 그린 글래스 */
+  --surface-menu: rgba(8, 13, 8, 0.98);
+  --surface-float: rgba(8, 13, 8, 0.96);
+  --surface-nav: rgba(8, 13, 8, 0.92);
+  --surface-row-action: rgba(15, 21, 15, 0.96);
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.65);
+  --shadow-menu: 0 16px 40px rgba(0, 0, 0, 0.75), 0 0 36px rgba(74, 222, 128, 0.10);
+  --shadow-drag: 0 10px 24px rgba(0, 0, 0, 0.70);
+  --shadow-raised: 0 4px 14px rgba(0, 0, 0, 0.65);
+  --shadow-chip: 0 2px 8px rgba(0, 0, 0, 0.60);
+  --shadow-lightbox: 0 20px 60px rgba(0, 0, 0, 0.80), 0 0 70px rgba(74, 222, 128, 0.12);
+  --danger-soft-text: #fca5a5;
+  --override-soft: rgba(74, 222, 128, 0.14);
+  --override-soft-faint: rgba(74, 222, 128, 0.08);
+  --override-border: rgba(74, 222, 128, 0.50);
+  --override-ring: rgba(74, 222, 128, 0.35);
+  --override-gradient: linear-gradient(180deg, #4ade80, #16a34a);
+  --inherited-lite-soft: rgba(94, 234, 212, 0.12);
+  --inherited-lite-border: rgba(94, 234, 212, 0.50);
+  --discord: #4ade80;
+  --discord-soft: rgba(74, 222, 128, 0.10);
+  --discord-border: rgba(74, 222, 128, 0.40);
+  --faint: #4ade80;
+  --resizer: #22c55e;
+  --table-line: rgba(74, 222, 128, 0.20);
+  --chip-border: rgba(74, 222, 128, 0.40);
+  --panel-glass: rgba(4, 10, 5, 0.94);
+  --qr-bg: #ffffff;
+}
+
+/* ── 테마 전환 애니메이션 ─────────────────────────────────────
+ * js/theme.js 가 전환 직전에 <html>.theme-switching 를 잠깐 붙였다 뗀다.
+ * 기본 화면에는 이 클래스가 없으므로 기존 호버/애니메이션 타이밍에 영향 없음. */
+html.theme-switching body,
+html.theme-switching .app,
+html.theme-switching .widget,
+html.theme-switching .btn,
+html.theme-switching .badge,
+html.theme-switching .bottom-nav,
+html.theme-switching .modal-content,
+html.theme-switching .settings-card {
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}

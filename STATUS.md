@@ -95,6 +95,28 @@
   - 기존 테스트의 `fake_sync` 스텁이 새 `should_stop` 인자를 받도록 시그니처를 맞췄다(테스트 코드만 수정, 동작 변화 없음).
   - 다음 후보: 업로드 방향 진행률(전송 바이트 기준) 표시, 중지 후 재개 지점 안내 문구, `/api/peer/sync` 수동 모드에도 중지 버튼 연결, 소스별 마지막 성공 시각 기록.
 
+## UI 스타일 버전 작업 이력 (branch ui/style-versions, 담당: UI 전담 에이전트)
+- 2026-11-30 08:25 KST — 미커밋 WIP 정리 + 개선안 6건을 1버전=1커밋로 반영. 런북 준수: dark 기본 테마 100% 보존(fallback/스코프 Aeron), 로컬 검증은 18080 별도 포트만 사용, 운영 서버 17363·data·lafhvst.db 미접속.
+  - `121c4eb` 설정 테마 카드 6종 미리보기 스와치 + light/paper 그림자 토큰 2차 + app.js 모듈 init try/catch 화 + 캐시 v68
+  - `550028f` 주황 하드코딩 17곳 → --accent-soft/border/glow/flash 토큰, --shadow-lightbox 신설, oled/neon/terminal 그림자·글로우 토큰 + 캐시 v69
+  - `4244a81` ::selection 토큰화(dark는 시스템 기본), 비-dark 전용 얇은 스크롤바, 키보드 :focus-visible 아ウト라인, prefers-reduced-motion対応 + 캐시 v70
+  - `b525574` 모달·라이트박스 --bg-backdrop, .btn:hover --border-strong, 행 hover --row-hover 등 토큰화 + 캐시 v71
+  - `7ff42c8` 비-dark 전용 호버 마이크로 인터랙션(위젯 리프트·버튼·DB카드) — `[data-theme]:not([data-theme=dark])` 스코프 + 캐시 v72
+  - `3c7c184` 테마 스와치 키보드 내비(화살표/Home/End)·lafhvst:themechange 이벤트 + 캐시 v73
+- 2026-11-30 10:11 KST — 개선안 v7 반영 (절감 모드: 검증 1회 묶음). 상태색 시맨틱 토큰화.
+  - `1ff7e82` style.css 상태색 하드코딩 25곳 → --success/warn/danger-soft/border/soft-text/strong 토큰 + --progress-gradient (dark는 fallback이라 100% 동일), 비-dark 5테마에 테마별 상태색 정의 + 캐시 v74·sw v13
+  - 검증: `node --check` JS 통과, CSS brace 균형(559/559·8/8), 18080 로컬 스모크 1회 — 전 리소스 200 + v74·신규 토큰 확인. 미커밋 0.
+  - 검증: `node --check` 전체 JS 통과, CSS brace 균형(559/559·8/8), 18080 로컬 스모크 전 페이지 200 + 토큰/버전 참조 확인. 미커밋 0.
+- 2026-11-30 12:59 KST — 개선안 v8 반영 (절감 모드: 검증 1회 묶음). 보조 시맨틱 컬러 토큰화.
+  - `450e98c` style.css 잔여 하드코딩 18곳 → --override-soft/soft-faint/border/ring/gradient, --inherited-lite-soft/border, --discord/soft/border, --muted, --faint, --resizer, --table-line, --chip-border, --panel-glass, --qr-bg 토큰 (dark는 fallback이라 100% 동일, style.css 내 raw 컬러 0건), 비-dark 5테마에 테마별 16종 정의(terminal 그린 모노톤·neon 퍼플 글로우) + 캐시 v75·sw v14
+  - 검증: `node --check` 전체 JS 통과, CSS brace 균형(559/559·8/8), 18080 로컬 스모크 1회 — index 200 + ?v=75 확인(v74 잔여 0) + 전 리소스 200 + 신규 토큰/사용 확인. 미커밋 0.
+
+- 2026-11-30 14:00 KST — 개선안 v9~v11 반영 (속도 정책 2배: 검증 자유 수행). 모션·모서리 반경·z-index 스케일 토큰화 — style.css 내 하드코딩 리터럴 0건.
+  - `f893447` (v9) transition/animation 18줄 → --dur-fast/med/base/slow/slower/spin/flash, --ease/--ease-linear 토큰 (:root 정의=현행값이라 dark 100% 동일) + 캐시 v76·sw v15
+  - `26cc020` (v10) border-radius 97줄 → --radius-xs/sm/md/lg/xl/2xl/3xl/4xl/pill/full 토큰 + 캐시 v77·sw v16
+  - `a5eee1f` (v11) z-index 19줄 → --z-0..--z-9999 레이어 토큰 + 캐시 v78·sw v17
+  - 검증: `node --check` JS 통과, CSS brace 균형(559/559·8/8), 18080 로컬 스모크 — 전 리소스 10개 200 + index ?v=78 x21(v77 잔여 0) + 신규 토큰 정의/사용 확인 + sw shell-v17. 미커밋 0.
+
 ## 점검이력 (7h)
 - 2026-11-30 14:05 — **원격 제어 QR 페어링 완성도 3건** (사용자 지시: STATUS 다음 항목 진행, 소비 속도 2배·턴당 몰아 처리). ① **기기 이름 구분**: 페어링 링크의 `n` 은 호스트 이름(`LAFhvst`)인데 페이지가 그 값을 기기 이름으로 되돌려 보내 **등록된 폰이 모두 같은 이름**이었다 → 기기 목록에서 어느 기기를 회수할지 고를 수 없다(회수는 보안 조작인데 추측이 된다). `remote_access.device_label_from_agent()` 로 UA 에서 `iPhone · Safari` 같은 이름을 만들고, 이름이 없으면 `claim()` 이 그 값을 쓴다(명시 이름 우선). `pair.html` 은 호스트 라벨을 보내지 않고 자기 UA 라벨을 보낸다. 회귀: `test_pair_claim_names_device_from_user_agent`, `test_device_label_from_agent`, `pair_paste` ⑭. ② **'링크 복사' 실동작**: 데스크톱은 보통 `http://192.168.x.x`(비보안 컨텍스트)라 `navigator.clipboard` 가 없고, 예전 코드는 prompt 창만 띄워 실제 복사가 안 됐다 → 클립보드 API → `execCommand('copy')`(링크 입력란 선택) → 링크 선택 + "Ctrl+C" 안내 순 폴백. `ui_remote_panel` ⑧(3분기). ③ **연동 러너 [8]**: 릴레이를 통과시켜 창 안의 실패 401 / 초과분 `429`+`Retry-After`(헤더 확인) / **차단 후에도 새 링크로 등록 성공**(토큰 미소모)을 실제 경로로 검증 — 러너 44 → 49 항목(`call()` 에 `capture_headers` 추가). 셸 캐시 `v8→v9`·자산 `?v=66`. 검증: `pytest tests` **136 passed**(+2), node 8종 전부 green(pair_paste 52·ui 30·base_path 9·sse 13·pairing_link 14·e2e 54·sw_offline 9·install_prompt 24), 연동 러너 **49/49 exit 0**(SSE 단계는 알려진 loopback 플레이크로 1회 재실행), `py_compile`·`node --check` 통과. 커밋 `2c2b031` `b416fd1` `c49cb47` `2e24d46`(워크트리 브랜치 `plan/hvst-remote-control-qr-pairing`). 17363 상주 앱 코드는 바뀌지 않아 재시작 불필요. 남은 것: QR 패널·설치 배너 육안 확인(브라우저 호스트 없음), Capacitor 래퍼 범위 결정, VPS `relay/` 갱신.
 
