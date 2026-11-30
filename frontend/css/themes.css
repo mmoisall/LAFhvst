@@ -137,6 +137,22 @@
   --shadow-chip: 0 2px 8px rgba(15, 23, 42, 0.16);
   --shadow-lightbox: 0 20px 60px rgba(15, 23, 42, 0.35);
   --danger-soft-text: #b91c1c;
+  --override-soft: rgba(2, 132, 199, 0.14);
+  --override-soft-faint: rgba(2, 132, 199, 0.08);
+  --override-border: rgba(2, 132, 199, 0.45);
+  --override-ring: rgba(2, 132, 199, 0.35);
+  --override-gradient: linear-gradient(180deg, #0ea5e9, #0284c7);
+  --inherited-lite-soft: rgba(13, 148, 136, 0.10);
+  --inherited-lite-border: rgba(13, 148, 136, 0.50);
+  --discord: #5865f2;
+  --discord-soft: rgba(88, 101, 242, 0.10);
+  --discord-border: rgba(88, 101, 242, 0.40);
+  --faint: #94a3b8;
+  --resizer: #cbd5e1;
+  --table-line: rgba(100, 116, 139, 0.35);
+  --chip-border: rgba(255, 255, 255, 0.40);
+  --panel-glass: rgba(255, 255, 255, 0.92);
+  --qr-bg: #ffffff;
 }
 
 /* ── paper: 세피아 편집 디자인 — 크림 페이퍼, 세리프 타이포, 각진 프레임 ── */
@@ -232,6 +248,22 @@
   --shadow-chip: 0 2px 8px rgba(59, 50, 39, 0.18);
   --shadow-lightbox: 0 20px 60px rgba(59, 50, 39, 0.35);
   --danger-soft-text: #b91c1c;
+  --override-soft: rgba(2, 132, 199, 0.12);
+  --override-soft-faint: rgba(2, 132, 199, 0.07);
+  --override-border: rgba(2, 132, 199, 0.40);
+  --override-ring: rgba(2, 132, 199, 0.30);
+  --override-gradient: linear-gradient(180deg, #0ea5e9, #0284c7);
+  --inherited-lite-soft: rgba(13, 148, 136, 0.10);
+  --inherited-lite-border: rgba(13, 148, 136, 0.45);
+  --discord: #4f55d8;
+  --discord-soft: rgba(88, 101, 242, 0.10);
+  --discord-border: rgba(88, 101, 242, 0.38);
+  --faint: #a8a29e;
+  --resizer: #d6cfc7;
+  --table-line: rgba(120, 113, 108, 0.35);
+  --chip-border: rgba(255, 255, 255, 0.45);
+  --panel-glass: rgba(250, 247, 242, 0.94);
+  --qr-bg: #ffffff;
 }
 
 /* ── oled: 순흑 AMOLED — 패널도 검정, 헤어라인 테두리, 그림자 최소 ── */
@@ -322,6 +354,22 @@
   --shadow-chip: 0 2px 8px rgba(0, 0, 0, 0.60);
   --shadow-lightbox: 0 20px 60px rgba(0, 0, 0, 0.85);
   --danger-soft-text: #fecaca;
+  --override-soft: rgba(125, 211, 252, 0.18);
+  --override-soft-faint: rgba(125, 211, 252, 0.10);
+  --override-border: rgba(125, 211, 252, 0.45);
+  --override-ring: rgba(125, 211, 252, 0.30);
+  --override-gradient: linear-gradient(180deg, #7dd3fc, #38bdf8);
+  --inherited-lite-soft: rgba(94, 234, 212, 0.10);
+  --inherited-lite-border: rgba(94, 234, 212, 0.45);
+  --discord: #7c86f5;
+  --discord-soft: rgba(88, 101, 242, 0.14);
+  --discord-border: rgba(88, 101, 242, 0.50);
+  --faint: #6b7280;
+  --resizer: #374151;
+  --table-line: rgba(55, 65, 81, 0.70);
+  --chip-border: rgba(255, 255, 255, 0.16);
+  --panel-glass: rgba(0, 0, 0, 0.94);
+  --qr-bg: #ffffff;
 }
 
 /* ── neon: 인디고 글로우 — 퍼플 액센트, 보라빛 표면, 넉넉한 라운딩 ── */
@@ -413,6 +461,22 @@
   --shadow-chip: 0 2px 8px rgba(5, 2, 15, 0.60);
   --shadow-lightbox: 0 20px 60px rgba(5, 2, 15, 0.80), 0 0 80px rgba(168, 85, 247, 0.18);
   --danger-soft-text: #fca5a5;
+  --override-soft: rgba(125, 211, 252, 0.20);
+  --override-soft-faint: rgba(125, 211, 252, 0.10);
+  --override-border: rgba(125, 211, 252, 0.55);
+  --override-ring: rgba(125, 211, 252, 0.40);
+  --override-gradient: linear-gradient(180deg, #7dd3fc, #38bdf8);
+  --inherited-lite-soft: rgba(94, 234, 212, 0.14);
+  --inherited-lite-border: rgba(94, 234, 212, 0.55);
+  --discord: #8b93f8;
+  --discord-soft: rgba(139, 147, 248, 0.14);
+  --discord-border: rgba(139, 147, 248, 0.50);
+  --faint: #a78bfa;
+  --resizer: #a855f7;
+  --table-line: rgba(168, 85, 247, 0.28);
+  --chip-border: rgba(216, 180, 254, 0.45);
+  --panel-glass: rgba(10, 4, 20, 0.94);
+  --qr-bg: #ffffff;
 }
 
 /* ── terminal: 모노 그린 — 헤어카피 각진 프레임, 등폭 폰트, 2px 라운딩 ── */
@@ -509,6 +573,22 @@
   --shadow-chip: 0 2px 8px rgba(0, 0, 0, 0.60);
   --shadow-lightbox: 0 20px 60px rgba(0, 0, 0, 0.80), 0 0 70px rgba(74, 222, 128, 0.12);
   --danger-soft-text: #fca5a5;
+  --override-soft: rgba(74, 222, 128, 0.14);
+  --override-soft-faint: rgba(74, 222, 128, 0.08);
+  --override-border: rgba(74, 222, 128, 0.50);
+  --override-ring: rgba(74, 222, 128, 0.35);
+  --override-gradient: linear-gradient(180deg, #4ade80, #16a34a);
+  --inherited-lite-soft: rgba(94, 234, 212, 0.12);
+  --inherited-lite-border: rgba(94, 234, 212, 0.50);
+  --discord: #4ade80;
+  --discord-soft: rgba(74, 222, 128, 0.10);
+  --discord-border: rgba(74, 222, 128, 0.40);
+  --faint: #4ade80;
+  --resizer: #22c55e;
+  --table-line: rgba(74, 222, 128, 0.20);
+  --chip-border: rgba(74, 222, 128, 0.40);
+  --panel-glass: rgba(4, 10, 5, 0.94);
+  --qr-bg: #ffffff;
 }
 
 /* ── 테마 전환 애니메이션 ─────────────────────────────────────
