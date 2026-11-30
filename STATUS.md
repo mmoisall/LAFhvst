@@ -76,6 +76,9 @@
   - `1ff7e82` style.css 상태색 하드코딩 25곳 → --success/warn/danger-soft/border/soft-text/strong 토큰 + --progress-gradient (dark는 fallback이라 100% 동일), 비-dark 5테마에 테마별 상태색 정의 + 캐시 v74·sw v13
   - 검증: `node --check` JS 통과, CSS brace 균형(559/559·8/8), 18080 로컬 스모크 1회 — 전 리소스 200 + v74·신규 토큰 확인. 미커밋 0.
   - 검증: `node --check` 전체 JS 통과, CSS brace 균형(559/559·8/8), 18080 로컬 스모크 전 페이지 200 + 토큰/버전 참조 확인. 미커밋 0.
+- 2026-11-30 12:59 KST — 개선안 v8 반영 (절감 모드: 검증 1회 묶음). 보조 시맨틱 컬러 토큰화.
+  - `450e98c` style.css 잔여 하드코딩 18곳 → --override-soft/soft-faint/border/ring/gradient, --inherited-lite-soft/border, --discord/soft/border, --muted, --faint, --resizer, --table-line, --chip-border, --panel-glass, --qr-bg 토큰 (dark는 fallback이라 100% 동일, style.css 내 raw 컬러 0건), 비-dark 5테마에 테마별 16종 정의(terminal 그린 모노톤·neon 퍼플 글로우) + 캐시 v75·sw v14
+  - 검증: `node --check` 전체 JS 통과, CSS brace 균형(559/559·8/8), 18080 로컬 스모크 1회 — index 200 + ?v=75 확인(v74 잔여 0) + 전 리소스 200 + 신규 토큰/사용 확인. 미커밋 0.
 
 ## 점검이력 (7h)
 - 2026-11-13 07:30 재확인 — settings/diag 200, pid 29828. pool 3회 샘플 `in_use 1→2→3→2→2`, 세션 나이 ≤3.2s, `slow 0` → 장기 점유/누수 없음. 원인은 UI 폴링(`/api/settings`·`/api/watcher/status`·`/api/watcher/events?since=2`)이 `server.out`에 연속 기록됨. 스케줄러 0/8, 큐 0, gallery-dl 0. `server.err` 4줄 유지. 조치 없음.
