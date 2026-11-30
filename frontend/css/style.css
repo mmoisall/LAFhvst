@@ -13,6 +13,15 @@
   --danger: #ef4444;
   --success: #22c55e;
   --warn: #eab308;
+  --dur-fast: 0.15s;
+  --dur-med: 0.18s;
+  --dur-base: 0.2s;
+  --dur-slow: 0.25s;
+  --dur-slower: 0.3s;
+  --dur-spin: 0.8s;
+  --dur-flash: 2.4s;
+  --ease: ease;
+  --ease-linear: linear;
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
@@ -114,7 +123,7 @@ body.home-view .app {
 
 .widget-clickable {
   cursor: pointer;
-  transition: border-color 0.15s ease, transform 0.15s ease;
+  transition: border-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
 
 .widget-clickable:hover {
@@ -191,7 +200,7 @@ body.home-view .app {
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 26px;
-  transition: background 0.18s ease;
+  transition: background var(--dur-med) var(--ease);
 }
 
 .toggle-slider::before {
@@ -203,7 +212,7 @@ body.home-view .app {
   top: 2px;
   background: var(--muted, #94a3b8);
   border-radius: 50%;
-  transition: transform 0.18s ease, background 0.18s ease;
+  transition: transform var(--dur-med) var(--ease), background var(--dur-med) var(--ease);
 }
 
 .toggle-switch input:checked + .toggle-slider {
@@ -244,7 +253,7 @@ body.home-view .app {
   max-width: 28px;
   background: var(--override-gradient, linear-gradient(180deg, #7dd3fc, #38bdf8));
   border-radius: 4px 4px 0 0;
-  transition: height 0.2s ease;
+  transition: height var(--dur-base) var(--ease);
 }
 
 .trend-bar.zero {
@@ -277,7 +286,7 @@ body.home-view .app {
   border: 2px solid var(--override-ring, rgba(125, 211, 252, 0.3));
   border-top-color: var(--accent, #7dd3fc);
   border-radius: 50%;
-  animation: spin 0.8s linear infinite;
+  animation: spin var(--dur-spin) var(--ease-linear) infinite;
   flex: 0 0 auto;
 }
 
@@ -326,7 +335,7 @@ body.home-view .app {
   height: 100%;
   background: var(--progress-gradient, linear-gradient(90deg, #34d399, #fbbf24, #f87171));
   border-radius: 999px;
-  transition: width 0.3s ease;
+  transition: width var(--dur-slower) var(--ease);
 }
 
 .hot-track {
@@ -802,7 +811,7 @@ body.db-view .app {
   width: 2px;
   border-radius: 2px;
   background: var(--resizer, #3b475a);
-  transition: background 0.15s ease;
+  transition: background var(--dur-fast) var(--ease);
 }
 
 #itemTable .resizer:hover::after,
@@ -938,7 +947,7 @@ body.db-view .app {
   gap: 4px;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.15s ease;
+  transition: opacity var(--dur-fast) var(--ease);
   z-index: 5;
 }
 
@@ -1214,7 +1223,7 @@ body.drag-active {
 .profile-card.locate-flash,
 .group-card.locate-flash,
 .profile-compact-row.locate-flash {
-  animation: locateFlash 2.4s ease;
+  animation: locateFlash var(--dur-flash) var(--ease);
 }
 
 @keyframes locateFlash {
@@ -1280,7 +1289,7 @@ body.drag-multiple .db-item.drag-source {
   color: var(--muted);
   font-size: 11px;
   cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
 .theme-swatch:hover {
@@ -1361,7 +1370,7 @@ body.drag-multiple .db-item.drag-source {
   padding: 10px 22px;
   border-radius: 999px;
   cursor: pointer;
-  transition: color 0.2s ease;
+  transition: color var(--dur-base) var(--ease);
 }
 
 .nav-btn.active {
@@ -1377,7 +1386,7 @@ body.drag-multiple .db-item.drag-source {
   z-index: 0;
   background: var(--accent);
   border-radius: 999px;
-  transition: transform 0.25s ease, width 0.25s ease;
+  transition: transform var(--dur-slow) var(--ease), width var(--dur-slow) var(--ease);
 }
 
 .modal {
@@ -1686,7 +1695,7 @@ body.drag-multiple .db-item.drag-source {
   backdrop-filter: blur(18px);
   opacity: 0;
   transform: translateX(24px);
-  transition: opacity 0.25s ease, transform 0.25s ease;
+  transition: opacity var(--dur-slow) var(--ease), transform var(--dur-slow) var(--ease);
 }
 
 .toast-visible {
@@ -1809,7 +1818,7 @@ body.drag-multiple .db-item.drag-source {
   height: 100%;
   width: 0;
   background: var(--success);
-  transition: width 0.3s ease, background 0.3s ease;
+  transition: width var(--dur-slower) var(--ease), background var(--dur-slower) var(--ease);
 }
 
 .progress-fill.warn {
@@ -3149,7 +3158,7 @@ body.remote-mode #serverModeBtn {
   height: 100%;
   width: 0;
   background: var(--accent);
-  transition: width 0.3s ease;
+  transition: width var(--dur-slower) var(--ease);
 }
 
 .peer-report-card {
@@ -3749,7 +3758,7 @@ body.remote-mode #serverModeBtn {
 
 /* --- 비-dark 테마 전용 호버 마이크로 인터랙션 (dark/무속성은 적용 안 됨) --- */
 [data-theme]:not([data-theme="dark"]) .widget {
-  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+  transition: transform var(--dur-med) var(--ease), box-shadow var(--dur-med) var(--ease), border-color var(--dur-med) var(--ease);
 }
 [data-theme]:not([data-theme="dark"]) .widget:hover {
   transform: translateY(-2px);
@@ -3757,7 +3766,7 @@ body.remote-mode #serverModeBtn {
   box-shadow: var(--shadow-raised, 0 4px 14px rgba(0, 0, 0, 0.5));
 }
 [data-theme]:not([data-theme="dark"]) .btn {
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
 [data-theme]:not([data-theme="dark"]) .btn:hover {
   background: var(--accent-soft, var(--panel-2));
@@ -3767,7 +3776,7 @@ body.remote-mode #serverModeBtn {
   border-color: var(--accent-hover, var(--accent));
 }
 [data-theme]:not([data-theme="dark"]) .db-grid-card {
-  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: transform var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 [data-theme]:not([data-theme="dark"]) .db-grid-card:hover {
   transform: translateY(-2px);
