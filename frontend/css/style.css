@@ -3169,6 +3169,12 @@ body.drag-multiple .db-item.drag-source {
   border-bottom: 0;
 }
 
+.remote-device-actions {
+  display: flex;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
 /* 원격 기기 모드: 데스크톱 전용 탭을 숨긴다 */
 body.remote-mode .nav-btn[data-tab="profiles"],
 body.remote-mode .nav-btn[data-tab="rules"],

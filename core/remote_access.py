@@ -382,6 +382,23 @@ class RemoteAccess:
         finally:
             session.close()
 
+    def rename(self, device_id: int, name: str) -> dict | None:
+        """기기 이름 변경. 없거나 회수된 기기면 None."""
+        label = (name or "").strip()[:120]
+        if not label:
+            return None
+        session = _session()
+        try:
+            row = session.get(models.RemoteDevice, int(device_id))
+            if row is None or row.revoked_at is not None:
+                return None
+            row.name = label
+            session.commit()
+            session.refresh(row)
+            return _device_dict(row)
+        finally:
+            session.close()
+
     def revoke(self, device_id: int) -> bool:
         session = _session()
         try:
@@ -427,6 +444,7 @@ touch = _access.touch
 list_devices = _access.list_devices
 device_count = _access.device_count
 revoke = _access.revoke
+rename = _access.rename
 revoke_all = _access.revoke_all
 record_failure = _access.record_failure
 retry_after = _access.retry_after

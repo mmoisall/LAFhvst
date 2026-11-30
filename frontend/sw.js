@@ -12,8 +12,8 @@
  * (캐시 이름이 같으면 activate 가 이전 셸을 지우지 않아 예전 JS 가 계속 서빙된다)
  */
 
-// 셸이 바뀐 병합 릴리스: v23(QR 병합) 을 넘어 v24 로 올린다(--tf-* 토큰화, style.css ?v=84, themes.css · js ?v=83).
-var SHELL_CACHE = "lafhvst-shell-v24";
+// 셸이 바뀐 병합 릴리스: v24(UI 병합) 를 넘어 v25 로 올린다(기기 감사·이름 변경, api.js ?v=85, remote.js ?v=84, style.css ?v=85).
+var SHELL_CACHE = "lafhvst-shell-v25";
 var IMAGE_CACHE = "lafhvst-img-v1";
 var IMAGE_LIMIT = 150;
 var CACHE_PREFIX = "lafhvst-";

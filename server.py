@@ -738,6 +738,54 @@ def _remote_manage_allowed(device: dict) -> bool:
     return bool(SETTINGS.get("remoteAllowDestructive"))
 
 
+_REMOTE_AUDIT_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+# 페어링/원격 관리는 각자 더 자세한 기록을 남긴다(중복 방지).
+_REMOTE_AUDIT_SKIP_PREFIXES = ("/api/pair/", "/api/remote/")
+
+
+def _audit_remote_write(method: str, path: str, status_code: int, device: dict) -> None:
+    """원격 기기가 일으킨 *변경* 작업을 감사 로그에 남긴다(설계 §8).
+
+    원격에서 시작한 수집 정지·삭제·설정 변경은 로컬 조작과 구분되지 않으면 나중에
+    "누가 했는가" 를 알 수 없다. 본문은 남기지 않는다(경로에 파일명·비밀값이 들어간다).
+    """
+    if method not in _REMOTE_AUDIT_METHODS or path.startswith(_REMOTE_AUDIT_SKIP_PREFIXES):
+        return
+    error_logger.log(
+        "INFO" if status_code < 400 else "WARN",
+        "remote",
+        "원격 기기 작업 · %s %s · %d · %s(id=%s)"
+        % (method, path[:120], status_code, device.get("name") or "-", device.get("id")),
+        scope="remote",
+        context={
+            "device_id": device.get("id"),
+            "device": device.get("name") or "",
+            "method": method,
+            "path": path[:200],
+            "status": status_code,
+        },
+        dedupe=False,  # 감사 기록은 병합하면 시각이 사라진다.
+    )
+
+
+async def _remote_finish(request: Request, device: dict, response):
+    """원격 요청의 감사 기록을 남기고 응답을 그대로 돌려준다.
+
+    조회(GET)·페어링/원격 관리 경로는 기록하지 않으므로, 스레드 홉을 만들기 전에
+    걸러낸다 — 원격 트래픽의 대부분이 썸네일·폴링 GET 이다.
+    """
+    if request.method in _REMOTE_AUDIT_METHODS and not request.url.path.startswith(
+        _REMOTE_AUDIT_SKIP_PREFIXES
+    ):
+        try:
+            await asyncio.to_thread(
+                _audit_remote_write, request.method, request.url.path, response.status_code, device
+            )
+        except Exception:  # 감사 로그 실패가 응답을 막지 않도록
+            pass
+    return response
+
+
 def _bearer_token(request: Request) -> str | None:
     header = request.headers.get("authorization") or ""
     if header[:7].lower() != "bearer ":
@@ -826,8 +874,10 @@ async def remote_guard(request: Request, call_next):
     if _remote_manage_required(request.method, request.url.path) and not _remote_manage_allowed(
         device
     ):
-        return JSONResponse(
-            {"detail": "원격 권한이 부족합니다: manage"}, status_code=403
+        return await _remote_finish(
+            request,
+            device,
+            JSONResponse({"detail": "원격 권한이 부족합니다: manage"}, status_code=403),
         )
     client_host = remote_access.valid_ip_literal(
         request.client.host if request.client else None
@@ -841,7 +891,7 @@ async def remote_guard(request: Request, call_next):
         )
     except Exception:  # last_seen 갱신 실패가 요청을 막지 않도록
         pass
-    return await call_next(request)
+    return await _remote_finish(request, device, await call_next(request))
 
 
 def _require_local_only(request: Request) -> None:
@@ -1383,6 +1433,29 @@ def remote_revoke_all_devices(request: Request) -> dict:
             "INFO", "remote", "원격 기기를 모두 회수했습니다. · %d대" % revoked, scope="remote"
         )
     return {"ok": True, "revoked": revoked}
+
+
+@app.patch("/api/remote/devices/{device_id}")
+def remote_rename_device(device_id: int, payload: dict, request: Request) -> dict:
+    """기기 이름 변경(데스크톱 전용).
+
+    이름은 UA 에서 추정하므로(`iPhone · Safari`) 같은 기종이 둘이면 **구분되지 않는다**.
+    회수 대상은 사람이 고르는 값이라, 고를 수 있게 이름을 고칠 수 있어야 한다.
+    """
+    _require_local_client(request)
+    name = str((payload or {}).get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="기기 이름이 필요합니다.")
+    device = remote_access.rename(device_id, name)
+    if device is None:
+        raise HTTPException(status_code=404, detail="등록된 기기를 찾을 수 없습니다.")
+    error_logger.log(
+        "INFO",
+        "remote",
+        "원격 기기 이름을 바꿨습니다. · id=%d · %s" % (device_id, device["name"]),
+        scope="remote",
+    )
+    return {"ok": True, "device": device}
 
 
 QR_QUIET_ZONE_MODULES = 4    # QR 규격 최소 여백. 2 로 두면 폰 스캔이 흔들린다.
