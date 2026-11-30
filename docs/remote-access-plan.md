@@ -82,6 +82,8 @@
 28. **테스트 포트 격리**: 앱을 띄운 채 `pytest tests` 를 돌리면 E2E 픽스처가 `SERVER_PORT+1`(17364)에 바인딩하다 `WinError 10048`(TIME_WAIT 포함)로 실패해 5개 테스트가 401/503 으로 무너졌다 — 개발 중 가장 흔한 조합이다. 세션 픽스처 `_isolated_ports` 가 `SERVER_PORT`(와 그 +1)를 빈 포트로 옮겨, 실행 중인 앱과 무관하게 스위트가 통과한다(E2E 내부 홉이 `SERVER_PORT+1` 고정이라 두 포트를 함께 잡는다).
 29. **셸 캐시 무효화 + 페어링 토큰 노출 제거 + 상한 연동 검증**: ① `pair.html` 을 고쳤는데 셸 캐시 이름(`lafhvst-shell-v5`)이 그대로여서 **설치된 PWA 에는 예전 페어링 페이지가 계속 서빙**됐다 → `v6` 으로 올리고, 재발 방지용 테스트 2개(`test_pair_page_scripts_are_in_shell_cache` — pair.html 이 참조하는 JS/CSS 가 `SHELL_ASSETS` 에 있는지, `test_shell_cache_name_is_versioned`)를 추가했다. ② 페어링 토큰이 해시에 남아 주소창·방문 기록·스크린샷·복사로 새던 문제 → 토큰을 읽은 즉시 `history.replaceState` 로 주소를 `/pair.html` 로 정리하고(값은 메모리에 유지) 회귀 테스트 `tests/pair_paste.test.js` ⑫ 로 고정. ③ 일일 전송량 상한을 **실제 릴레이 경유**로 검증하는 연동 러너 항목 [7] 추가(본문 8바이트로 절단 → 429 → `/healthz.transfer` 계측) — 러너 39 → 44 항목.
 
+30. **보안 헤더 · 오프라인 셸 · 홈 화면 추가**: ① §8 의 "referrer/frame/cache" 항목을 실제로 넣었다 — 모든 응답에 `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `/api/*` 응답 기본값은 `Cache-Control: no-store`(썸네일처럼 자체 캐시 정책을 이미 정한 응답은 `setdefault` 로 보존). 회귀 테스트 `test_shell_sends_security_headers`, `test_api_responses_are_not_stored`. ② 서비스 워커의 탐색 폴백이 **무조건 `index.html`** 이어서, 설치된 앱을 `pair.html` 로 열면 오프라인에서 대시보드가 뜨고 등록 안내가 사라졌다 → 요청 URL → 스코프 루트 → `index.html` 순으로 폴백하고 셸 캐시를 `v7` 로 올렸다. `tests/sw_offline.test.js`(CacheStorage/fetch 스텁, 9검사). ③ "홈 화면에 추가하면 앱처럼" 이라고 **문구만** 있고 설치 유도가 없었다 → `frontend/js/install.js` 로 `beforeinstallprompt` 를 잡아 버튼 하나를 띄우고(클릭 제스처 안에서 `prompt()`), iOS 는 공유시트 안내, standalone 이면 아무것도 표시하지 않는다. `tests/install_prompt.test.js`(24검사). 검증: `pytest tests` 129 · `pytest relay/tests` 44 · node 8종(pair_paste 41·base_path 9·sse 13·ui 15·pairing_link 14·e2e 54·sw_offline 9·install_prompt 24) · 연동 러너 44/44 exit 0.
+
 ---
 
 ## 1. 목표 / 비목표
@@ -341,8 +343,8 @@ WS 바이너리 프레임 = 1바이트 타입 + 4바이트 스트림 ID + 페이
 
 - [ ] 무인증 인터넷 노출 금지: `remoteEnabled=true` + 유효 기기 0개 → 원격 API 전체 503(loopback 예외).
 - [ ] 페어링 토큰 5분 TTL·1회용·해시 저장·실패 사유 비구분·IP 레이트리밋.
-- [ ] 기기 토큰 `compare_digest` 비교, 회수 즉시 401.
-- [ ] 로그인/페어링 토큰이 URL 쿼리가 아니라 **fragment**로만 이동, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `/api/*` `Cache-Control: no-store`.
+- [x] 기기 토큰 `compare_digest` 비교(`core/remote_access.py`), 회수 즉시 401(`test_revoked_device_401`).
+- [x] 로그인/페어링 토큰이 URL 쿼리가 아니라 **fragment**로만 이동, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `/api/*` `Cache-Control: no-store`. (편차 29·30: 토큰은 읽은 즉시 주소에서 제거하고, 세 헤더는 서버 미들웨어가 모든 응답에 부여한다 — `test_shell_sends_security_headers`, `test_api_responses_are_not_stored`)
 - [ ] 원격 기본 스코프 control, `manage`는 명시적 옵트인(기본 off).
 - [ ] 신뢰 판정은 `remote_listener` 플래그만. 클라이언트 제공 헤더(`X-Forwarded-For` 등)로 권한·로컬 판정 금지.
 - [ ] 릴레이는 인증을 종단하지 않고 `Authorization`을 그대로 전달(단일 권한 주체 = 앱).
@@ -350,7 +352,7 @@ WS 바이너리 프레임 = 1바이트 타입 + 4바이트 스트림 ID + 페이
 - [ ] 파괴적 엔드포인트 원격 차단/옵트인, 모든 원격 변경 작업 감사 로그(`error_logger.log`, `scope="remote"`).
 - [ ] 원격 사용 불가 확인: `remote/disable` 후 공개 URL 접속 실패, 기존 기기 토큰도 401.
 - [ ] 기존 무인증 LAN 노출(0.0.0.0)도 M1에서 함께 해소 — 릴리스 노트에 명시(LAN 브라우저도 페어링 필요).
-- [ ] 릴레이 호스트당 요청 비율 제한 — 기본 600/분·버스트 60, 초과 시 `429` + `Retry-After` (편차 22).
+- [x] 릴레이 호스트당 요청 비율 제한 — 기본 600/분·버스트 60, 초과 시 `429` + `Retry-After` (편차 22, 구현·테스트 완료).
 - [x] 릴레이 일일 전송량 상한 — 호스트별 UTC 하루 1024 MiB(설정 `LAF_RELAY_DAILY_CAP_MB`), 초과 시 본문 절단 + 이후 `429` (편차 26).
 
 ---
