@@ -2015,3 +2015,132 @@ def test_friend_gaps_filter_is_remembered(local_client, friend_row):
 
     server._store_friend_gaps(friend_row, [])
     assert server._friend_gaps_sites(friend_row) == []
+
+
+# ---------------------------------------------------------------- 전송 진행률(바이트)
+def test_client_upload_reports_byte_progress(stub_server, tmp_path):
+    """업로드 진행률 콜백: 보낸 바이트가 파일 크기까지 단조 증가한다."""
+    url, httpd = stub_server
+    payload = b"p" * 64
+    src = tmp_path / "up.bin"
+    src.write_bytes(payload)
+    seen = []
+
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=5.0) as client:
+        client.upload("twitter", "k1", "up.bin", str(src), on_bytes=lambda d, t: seen.append((d, t)))
+
+    assert seen, "진행률 콜백이 호출되지 않았다"
+    assert seen[-1] == (len(payload), len(payload))
+    assert all(done <= total for done, total in seen)
+
+
+def test_client_upload_progress_survives_resume_offset(stub_server, tmp_path):
+    """이어 올리기(offset)에서도 진행률은 전체 파일 기준으로 보고한다."""
+    url, httpd = stub_server
+    payload = b"r" * (peer_sync.RESUME_PROBE_MIN + 4096)
+    src = tmp_path / "big.bin"
+    src.write_bytes(payload)
+    httpd.part = bytearray(payload[:8192])
+    seen = []
+
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=10.0) as client:
+        result = client.upload(
+            "twitter", "k1", "big.bin", str(src), on_bytes=lambda d, t: seen.append((d, t))
+        )
+
+    assert result["resumed"] is True
+    assert seen[-1] == (len(payload), len(payload))
+
+
+def test_client_download_reports_byte_progress(stub_server, tmp_path):
+    url, httpd = stub_server
+    dest = tmp_path / "a.jpg"
+    seen = []
+
+    with peer_sync.PeerClient(url, OWNER_TOKEN, timeout=5.0) as client:
+        result = client.download(
+            "twitter", "k1", "a.jpg", str(dest), on_bytes=lambda d, t: seen.append((d, t))
+        )
+
+    assert seen, "진행률 콜백이 호출되지 않았다"
+    assert seen[-1][0] == result["size"]
+    assert seen[-1][0] == seen[-1][1]
+
+
+def test_sync_peer_emits_byte_progress_events(stub_server, tmp_path, monkeypatch):
+    """동기화 진행 이벤트에 파일 단위 바이트 진행률이 실린다."""
+    url, httpd = stub_server
+    httpd.manifest_files = [{"rel": "a.jpg", "kind": "media", "size": 3}]
+
+    class _Session:
+        def close(self):
+            pass
+
+    pairs = _cancellable_pairs(tmp_path)
+    monkeypatch.setattr(peer_sync, "get_session", lambda: _Session())
+    monkeypatch.setattr(peer_sync, "local_sources", lambda session: [])
+    monkeypatch.setattr(peer_sync, "match_sources", lambda local, remote: (pairs, [], []))
+
+    events = []
+    peer_sync.sync_peer(
+        {"id": 7, "name": "stub", "url": url, "token": OWNER_TOKEN},
+        {"pull": True, "push": False, "timeout": 5.0},
+        progress=events.append,
+    )
+
+    byte_events = [item for item in events if item.get("bytes_total")]
+    assert byte_events
+    assert byte_events[-1]["bytes_done"] == byte_events[-1]["bytes_total"] > 0
+
+
+# ---------------------------------------------------------------- 중지 뒤 안내
+def test_cancel_copy_reports_pending_and_resume_hint():
+    note = peer_sync._cancel_note({"pending_files": 3, "pending_sources": 2})
+    assert "남은 소스 2개" in note and "남은 파일 3개" in note
+
+    hint = peer_sync._resume_hint({"pending_files": 3})
+    assert "3개 파일" in hint and "이어서" in hint
+    assert peer_sync._resume_hint({"pending_files": 0, "pending_sources": 0}) == ""
+
+
+def test_sync_peer_cancel_counts_pending_sources(stub_server, tmp_path, monkeypatch):
+    """중지되면 남은 소스 수와 재개 안내가 보고서에 남는다."""
+    url, httpd = stub_server
+
+    class _Session:
+        def close(self):
+            pass
+
+    pairs = _cancellable_pairs(tmp_path)
+    monkeypatch.setattr(peer_sync, "get_session", lambda: _Session())
+    monkeypatch.setattr(peer_sync, "local_sources", lambda session: [])
+    monkeypatch.setattr(peer_sync, "match_sources", lambda local, remote: (pairs, [], []))
+
+    report = peer_sync.sync_peer(
+        {"id": 7, "name": "stub", "url": url, "token": OWNER_TOKEN},
+        {"pull": True, "push": False, "timeout": 5.0},
+        should_stop=lambda: True,
+    )
+
+    assert report["cancelled"] is True
+    assert report["pending_sources"] == len(pairs)
+    assert "남은 소스 %d개" % len(pairs) in report["cancel_note"]
+    assert "이어서" in report["resume_hint"]
+
+
+def test_peer_sync_stop_endpoint_controls_manual_run(local_client):
+    """피어 목록의 수동 동기화도 같은 중지 엔드포인트로 멈춘다."""
+    server._PEER_STATE["running"] = False
+    server._PEER_STATE["stop_requested"] = False
+    try:
+        idle = local_client.post("/api/peer/sync/stop").json()
+        assert idle["ok"] is False and idle["stopping"] is False
+
+        server._PEER_STATE["running"] = True
+        started = local_client.post("/api/peer/sync/stop").json()
+        assert started == {"ok": True, "stopping": True}
+        assert local_client.get("/api/peer/status").json()["stopping"] is True
+    finally:
+        server._PEER_STATE["running"] = False
+        server._PEER_STATE["stop_requested"] = False
+

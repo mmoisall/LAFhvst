@@ -690,6 +690,9 @@
     peerStatus: function () {
       return request("/api/peer/status");
     },
+    peerSyncStop: function () {
+      return request("/api/peer/sync/stop", { method: "POST", body: {} });
+    },
 
     friendOverview: function () {
       return request("/api/friends");

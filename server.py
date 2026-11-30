@@ -4657,6 +4657,16 @@ def peer_status(request: Request) -> dict:
     }
 
 
+@app.post("/api/peer/sync/stop")
+def peer_sync_stop(request: Request) -> dict:
+    """수동(피어 목록) 동기화도 같은 방식으로 멈춘다 — 파일 경계에서 중단."""
+    _require_local_client(request)
+    if not _PEER_STATE.get("running"):
+        return {"ok": False, "stopping": False, "error": "실행 중인 동기화가 없습니다."}
+    _PEER_STATE["stop_requested"] = True
+    return {"ok": True, "stopping": True}
+
+
 # ============================================================ 친구 (friends)
 # 초대 링크 → 요청 → 수락 핸드셰이크로 성립한 친구끼리 접속 상태·소스 현황을 공유하고
 # 자료를 주고받거나(공백 채우기) 수집을 요청할 수 있다.
