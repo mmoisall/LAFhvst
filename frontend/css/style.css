@@ -10,6 +10,16 @@
   --muted: #94a3b8;
   --border: #263349;
   --radius: 16px;
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --radius-2xl: 12px;
+  --radius-3xl: 14px;
+  --radius-4xl: 26px;
+  --radius-pill: 999px;
+  --radius-full: 50%;
   --danger: #ef4444;
   --success: #22c55e;
   --warn: #eab308;
@@ -199,7 +209,7 @@ body.home-view .app {
   inset: 0;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 26px;
+  border-radius: var(--radius-4xl);
   transition: background var(--dur-med) var(--ease);
 }
 
@@ -211,7 +221,7 @@ body.home-view .app {
   left: 2px;
   top: 2px;
   background: var(--muted, #94a3b8);
-  border-radius: 50%;
+  border-radius: var(--radius-full);
   transition: transform var(--dur-med) var(--ease), background var(--dur-med) var(--ease);
 }
 
@@ -252,7 +262,7 @@ body.home-view .app {
   min-width: 6px;
   max-width: 28px;
   background: var(--override-gradient, linear-gradient(180deg, #7dd3fc, #38bdf8));
-  border-radius: 4px 4px 0 0;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
   transition: height var(--dur-base) var(--ease);
 }
 
@@ -276,7 +286,7 @@ body.home-view .app {
   gap: 10px;
   padding: 8px 10px;
   background: var(--panel-2);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   font-size: 13px;
 }
 
@@ -285,7 +295,7 @@ body.home-view .app {
   height: 14px;
   border: 2px solid var(--override-ring, rgba(125, 211, 252, 0.3));
   border-top-color: var(--accent, #7dd3fc);
-  border-radius: 50%;
+  border-radius: var(--radius-full);
   animation: spin var(--dur-spin) var(--ease-linear) infinite;
   flex: 0 0 auto;
 }
@@ -297,7 +307,7 @@ body.home-view .app {
 .badge {
   display: inline-block;
   padding: 1px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 11px;
   background: var(--panel-2);
   border: 1px solid var(--border);
@@ -312,7 +322,7 @@ body.home-view .app {
 .profile-row {
   padding: 8px 10px;
   background: var(--panel-2);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
 }
 
 .profile-row .profile-top {
@@ -326,7 +336,7 @@ body.home-view .app {
 .progress-bar {
   height: 6px;
   background: var(--panel);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   margin-top: 6px;
   overflow: hidden;
 }
@@ -334,7 +344,7 @@ body.home-view .app {
 .progress-fill {
   height: 100%;
   background: var(--progress-gradient, linear-gradient(90deg, #34d399, #fbbf24, #f87171));
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   transition: width var(--dur-slower) var(--ease);
 }
 
@@ -355,7 +365,7 @@ body.home-view .app {
   width: 150px;
   height: 150px;
   object-fit: cover;
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
   background: var(--panel-2);
   border: 1px solid var(--border);
 }
@@ -386,7 +396,7 @@ body.home-view .app {
   padding: 9px 12px;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   color: var(--text);
   text-decoration: none;
   font-size: 13px;
@@ -403,7 +413,7 @@ body.home-view .app {
   padding: 12px;
   background: var(--discord-soft, rgba(88, 101, 242, 0.15));
   border: 1px solid var(--discord-border, rgba(88, 101, 242, 0.5));
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
   color: var(--text);
   text-decoration: none;
   font-size: 13px;
@@ -420,7 +430,7 @@ body.home-view .app {
 .alert-item {
   padding: 8px 10px;
   background: var(--panel-2);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   font-size: 13px;
   border-left: 3px solid var(--border);
 }
@@ -454,7 +464,7 @@ body.home-view .app {
   background: var(--panel-2);
   color: var(--text);
   padding: 10px 16px;
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
   font-size: 14px;
   cursor: pointer;
   white-space: nowrap;
@@ -480,7 +490,7 @@ body.home-view .app {
 .btn-sm {
   padding: 6px 12px;
   font-size: 13px;
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
 }
 
 .icon-btn {
@@ -512,7 +522,7 @@ body.home-view .app {
   display: inline-block;
   margin-left: 4px;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 10px;
   font-weight: 600;
   color: var(--override);
@@ -525,7 +535,7 @@ body.home-view .app {
   display: inline-block;
   margin-left: 4px;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 10px;
   font-weight: 600;
   color: var(--inherited-lite);
@@ -598,7 +608,7 @@ body.home-view .app {
   padding: 6px 12px;
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
   overflow-x: auto;
 }
 
@@ -629,7 +639,7 @@ body.home-view .app {
   min-width: 160px;
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
   padding: 11px 14px;
   color: var(--text);
   outline: none;
@@ -679,7 +689,7 @@ body.home-view .app {
   background: var(--panel-2);
   border: 1px solid var(--border);
   color: var(--text);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   padding: 8px 10px;
 }
 
@@ -809,7 +819,7 @@ body.db-view .app {
   bottom: 9px;
   right: 0;
   width: 2px;
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
   background: var(--resizer, #3b475a);
   transition: background var(--dur-fast) var(--ease);
 }
@@ -874,7 +884,7 @@ body.db-view .app {
   min-width: 20px;
   height: 20px;
   padding: 0 5px;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.02em;
@@ -983,7 +993,7 @@ body.db-view .app {
 .tag-chip {
   display: inline-block;
   padding: 3px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 11px;
   background: var(--panel-2);
   border: 1px solid var(--border);
@@ -1000,7 +1010,7 @@ body.db-view .app {
 .status-badge {
   display: inline-block;
   padding: 3px 9px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 11px;
   font-weight: 600;
   border: 1px solid transparent;
@@ -1034,7 +1044,7 @@ body.db-view .app {
   flex: none;
   display: inline-block;
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
@@ -1046,7 +1056,7 @@ body.db-view .app {
 .count-badge {
   display: inline-block;
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 11px;
   background: var(--panel-2);
   border: 1px solid var(--border);
@@ -1086,7 +1096,7 @@ body.db-view .app {
   color: var(--accent-text, #0b0b0b);
   font-weight: 600;
   font-size: 13px;
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   transform: translate(12px, 12px);
   box-shadow: var(--shadow-drag, 0 10px 24px rgba(0, 0, 0, 0.6));
 }
@@ -1098,7 +1108,7 @@ body.db-view .app {
 .sortable-fallback {
   background: var(--accent);
   color: var(--accent-text, #0b0b0b);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   box-shadow: var(--shadow-drag, 0 10px 24px rgba(0, 0, 0, 0.6));
   opacity: 0.95;
   pointer-events: none;
@@ -1121,14 +1131,14 @@ body.drag-active {
   padding: 8px;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
 }
 
 .entity-log-row {
   border-left: 3px solid var(--danger);
   padding: 6px 8px;
   background: var(--panel);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -1189,7 +1199,7 @@ body.drag-active {
   gap: 2px;
   background: var(--surface-menu, rgba(17, 24, 39, 0.98));
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
   box-shadow: var(--shadow-menu, 0 16px 40px rgba(0, 0, 0, 0.65));
   backdrop-filter: blur(14px);
 }
@@ -1201,7 +1211,7 @@ body.drag-active {
   color: var(--text);
   text-align: left;
   padding: 9px 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   font-size: 13px;
   cursor: pointer;
   white-space: nowrap;
@@ -1238,7 +1248,7 @@ body.drag-multiple .db-item.drag-source {
 
 .breadcrumb-item.drag-hover-crumb {
   background: var(--accent-soft, rgba(249, 115, 22, 0.18));
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   padding: 1px 6px;
   color: var(--accent);
   outline: 1px solid var(--accent);
@@ -1266,7 +1276,7 @@ body.drag-multiple .db-item.drag-source {
   background: var(--panel-2);
   border: 1px solid var(--border);
   color: var(--text);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   padding: 8px 10px;
 }
 
@@ -1285,7 +1295,7 @@ body.drag-multiple .db-item.drag-source {
   padding: 8px;
   background: transparent;
   border: 2px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
   color: var(--muted);
   font-size: 11px;
   cursor: pointer;
@@ -1307,7 +1317,7 @@ body.drag-multiple .db-item.drag-source {
   width: 76px;
   height: 44px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   padding: 5px;
   overflow: hidden;
 }
@@ -1318,7 +1328,7 @@ body.drag-multiple .db-item.drag-source {
   bottom: 5px;
   width: 46px;
   height: 20px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 
 .swatch-dot {
@@ -1327,7 +1337,7 @@ body.drag-multiple .db-item.drag-source {
   right: 6px;
   width: 8px;
   height: 8px;
-  border-radius: 50%;
+  border-radius: var(--radius-full);
 }
 
 .swatch-label {
@@ -1353,7 +1363,7 @@ body.drag-multiple .db-item.drag-source {
   pointer-events: auto;
   background: var(--surface-nav, rgba(17, 24, 39, 0.92));
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   backdrop-filter: blur(20px);
   box-shadow: var(--shadow-float, 0 12px 32px rgba(0, 0, 0, 0.6));
 }
@@ -1368,7 +1378,7 @@ body.drag-multiple .db-item.drag-source {
   font-size: 14px;
   font-weight: 600;
   padding: 10px 22px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   cursor: pointer;
   transition: color var(--dur-base) var(--ease);
 }
@@ -1385,7 +1395,7 @@ body.drag-multiple .db-item.drag-source {
   width: 0;
   z-index: 0;
   background: var(--accent);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   transition: transform var(--dur-slow) var(--ease), width var(--dur-slow) var(--ease);
 }
 
@@ -1437,7 +1447,7 @@ body.drag-multiple .db-item.drag-source {
 .form-group textarea {
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   padding: 10px 12px;
   color: var(--text);
   outline: none;
@@ -1498,7 +1508,7 @@ body.drag-multiple .db-item.drag-source {
   padding: 8px 10px;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   cursor: grab;
 }
 
@@ -1614,7 +1624,7 @@ body.drag-multiple .db-item.drag-source {
     padding: 8px;
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: var(--radius-2xl);
     box-shadow: var(--shadow-float, 0 12px 32px rgba(0, 0, 0, 0.6));
     z-index: 60;
   }
@@ -1684,7 +1694,7 @@ body.drag-multiple .db-item.drag-source {
   min-width: 200px;
   max-width: 340px;
   padding: 12px 16px;
-  border-radius: 14px;
+  border-radius: var(--radius-3xl);
   background: var(--surface-float, rgba(17, 24, 39, 0.96));
   border: 1px solid var(--border);
   color: var(--text);
@@ -1793,7 +1803,7 @@ body.drag-multiple .db-item.drag-source {
 .stat-badge {
   display: inline-block;
   padding: 3px 9px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 11px;
   background: var(--panel-2);
   border: 1px solid var(--border);
@@ -1807,7 +1817,7 @@ body.drag-multiple .db-item.drag-source {
 .progress {
   position: relative;
   height: 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--panel-2);
   overflow: hidden;
   border: 1px solid var(--border);
@@ -1876,7 +1886,7 @@ body.drag-multiple .db-item.drag-source {
 .member-chip {
   display: inline-block;
   padding: 3px 9px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 11px;
   background: var(--panel-2);
   border: 1px solid var(--border);
@@ -1891,7 +1901,7 @@ body.drag-multiple .db-item.drag-source {
   padding: 8px;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
 }
 
 .group-profile-item {
@@ -1977,7 +1987,7 @@ body.drag-multiple .db-item.drag-source {
   background: var(--panel-2) !important;
   color: var(--text) !important;
   border: 1px solid var(--accent) !important;
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-drag, 0 10px 24px rgba(0, 0, 0, 0.6));
   opacity: 0.95;
 }
@@ -2036,7 +2046,7 @@ body.drag-multiple .db-item.drag-source {
   flex: 1 1 auto;
   max-width: 220px;
   height: 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: linear-gradient(90deg, var(--panel), var(--accent));
   border: 1px solid var(--border);
 }
@@ -2045,7 +2055,7 @@ body.drag-multiple .db-item.drag-source {
   display: inline-block;
   margin-left: 6px;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 10px;
   font-weight: 600;
   white-space: nowrap;
@@ -2119,7 +2129,7 @@ body.drag-multiple .db-item.drag-source {
 .keyword-chip {
   display: inline-block;
   padding: 3px 9px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 11px;
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
   background: var(--accent-soft, rgba(249, 115, 22, 0.12));
@@ -2168,7 +2178,7 @@ body.drag-multiple .db-item.drag-source {
   padding: 2px;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
 }
 
 .view-toggle .icon-btn {
@@ -2202,7 +2212,7 @@ body.drag-multiple .db-item.drag-source {
 .id-badge {
   display: inline-block;
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   background: var(--panel-2);
@@ -2289,7 +2299,7 @@ body.drag-multiple .db-item.drag-source {
   grid-auto-rows: 1fr;
   gap: 2px;
   height: 132px;
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   overflow: hidden;
   background: var(--panel-2);
   border: 1px solid var(--border);
@@ -2336,7 +2346,7 @@ body.drag-multiple .db-item.drag-source {
   flex: none;
   width: 40px;
   height: 40px;
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   overflow: hidden;
   background: var(--panel-2);
   border: 1px solid var(--border);
@@ -2375,7 +2385,7 @@ body.drag-multiple .db-item.drag-source {
 .image-lightbox img {
   max-width: 96vw;
   max-height: 92vh;
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lightbox, 0 20px 60px rgba(0, 0, 0, 0.7));
 }
 
@@ -2392,7 +2402,7 @@ body.drag-multiple .db-item.drag-source {
   gap: 10px;
   padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   background: var(--panel);
   font-size: 13px;
 }
@@ -2514,7 +2524,7 @@ body.drag-multiple .db-item.drag-source {
 .log-stat {
   display: inline-block;
   padding: 6px 12px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 12px;
   background: var(--panel-2);
   border: 1px solid var(--border);
@@ -2556,7 +2566,7 @@ body.drag-multiple .db-item.drag-source {
 .log-row {
   border: 1px solid var(--border);
   border-left-width: 4px;
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
   background: var(--panel);
   padding: 10px 14px;
   display: flex;
@@ -2597,7 +2607,7 @@ body.drag-multiple .db-item.drag-source {
   font-size: 11px;
   letter-spacing: 0.04em;
   padding: 2px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: var(--panel-2);
   border: 1px solid var(--border);
 }
@@ -2611,7 +2621,7 @@ body.drag-multiple .db-item.drag-source {
 .log-repeat {
   font-size: 11px;
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--panel-2);
   border: 1px solid var(--border);
   color: var(--muted);
@@ -2620,7 +2630,7 @@ body.drag-multiple .db-item.drag-source {
 .log-status {
   font-size: 11px;
   padding: 1px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border);
 }
 
@@ -2706,7 +2716,7 @@ body.drag-multiple .db-item.drag-source {
 .settings-savebar #settingsDirty {
   pointer-events: auto;
   padding: 6px 10px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--panel-glass, rgba(17, 24, 39, 0.94));
   border: 1px solid var(--border);
   backdrop-filter: blur(12px);
@@ -2783,7 +2793,7 @@ body.drag-multiple .db-item.drag-source {
   width: 100%;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   color: var(--text);
   padding: 10px 12px;
   font-family: ui-monospace, Consolas, monospace;
@@ -2802,7 +2812,7 @@ body.drag-multiple .db-item.drag-source {
   padding: 4px;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
   overflow-x: auto;
 }
 
@@ -2815,7 +2825,7 @@ body.drag-multiple .db-item.drag-source {
   font-size: 13px;
   font-weight: 600;
   padding: 8px 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   cursor: pointer;
   white-space: nowrap;
 }
@@ -2865,7 +2875,7 @@ body.drag-multiple .db-item.drag-source {
   justify-content: center;
   width: 16px;
   height: 16px;
-  border-radius: 50%;
+  border-radius: var(--radius-full);
   font-size: 11px;
   font-weight: 700;
   line-height: 1;
@@ -2889,7 +2899,7 @@ body.drag-multiple .db-item.drag-source {
   z-index: 3500;
   max-width: 320px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   background: var(--surface-menu, rgba(17, 24, 39, 0.98));
   border: 1px solid var(--accent);
   color: var(--text);
@@ -2920,7 +2930,7 @@ body.drag-multiple .db-item.drag-source {
   margin-top: 16px;
   padding: 12px 16px;
   border: 1px solid var(--accent);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   background: var(--accent-soft, rgba(249, 115, 22, 0.08));
 }
 
@@ -2953,7 +2963,7 @@ body.drag-multiple .db-item.drag-source {
   width: 180px;
   height: 180px;
   padding: 8px;
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
   background: var(--qr-bg, #ffffff);
 }
 
@@ -2969,7 +2979,7 @@ body.drag-multiple .db-item.drag-source {
   width: 100%;
   padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   background: var(--panel-2);
   color: var(--muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -3033,7 +3043,7 @@ body.remote-mode #serverModeBtn {
   font-size: 12px;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   padding: 8px 10px;
   word-break: break-all;
   white-space: pre-line;
@@ -3054,7 +3064,7 @@ body.remote-mode #serverModeBtn {
   margin: 12px 0 0;
   padding: 10px 12px;
   border: 1px solid var(--warn);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   background: var(--warn-soft-faint, rgba(234, 179, 8, 0.08));
   color: var(--text);
   font-size: 13px;
@@ -3115,7 +3125,7 @@ body.remote-mode #serverModeBtn {
 .peer-add-form input {
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   color: var(--text);
   padding: 8px 10px;
   font-size: 13px;
@@ -3149,7 +3159,7 @@ body.remote-mode #serverModeBtn {
 
 .peer-progress-track {
   height: 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--panel-2);
   overflow: hidden;
 }
@@ -3163,7 +3173,7 @@ body.remote-mode #serverModeBtn {
 
 .peer-report-card {
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
   padding: 12px 14px;
   margin-bottom: 12px;
   background: var(--panel-2);
@@ -3185,7 +3195,7 @@ body.remote-mode #serverModeBtn {
 .peer-badge {
   font-size: 11px;
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border);
   white-space: nowrap;
 }
@@ -3271,7 +3281,7 @@ body.remote-mode #serverModeBtn {
   font-size: 12px;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   padding: 2px 6px;
   word-break: break-all;
 }
@@ -3305,7 +3315,7 @@ body.remote-mode #serverModeBtn {
   width: 100%;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   color: var(--text);
   padding: 8px 10px;
   font-size: 13px;
@@ -3320,7 +3330,7 @@ body.remote-mode #serverModeBtn {
   margin-top: 14px;
   padding: 12px 14px;
   border: 1px solid var(--accent);
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
   background: var(--accent-soft, rgba(249, 115, 22, 0.08));
 }
 
@@ -3329,7 +3339,7 @@ body.remote-mode #serverModeBtn {
   margin: 8px 0;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   color: var(--text);
   padding: 8px 10px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -3360,7 +3370,7 @@ body.remote-mode #serverModeBtn {
   gap: 10px;
   padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   background: var(--panel-2);
   font-size: 13px;
 }
@@ -3381,7 +3391,7 @@ body.remote-mode #serverModeBtn {
   flex: 1 1 260px;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   color: var(--text);
   padding: 8px 10px;
   font-size: 13px;
@@ -3421,7 +3431,7 @@ body.remote-mode #serverModeBtn {
   gap: 10px;
   padding: 10px 12px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   background: var(--panel-2);
   margin-bottom: 8px;
 }
@@ -3449,7 +3459,7 @@ body.remote-mode #serverModeBtn {
 
 .friend-card {
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
   background: var(--panel-2);
   padding: 14px;
 }
@@ -3474,7 +3484,7 @@ body.remote-mode #serverModeBtn {
 .friend-name-input {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   color: var(--text);
   padding: 6px 10px;
   font-size: 14px;
@@ -3503,7 +3513,7 @@ body.remote-mode #serverModeBtn {
   font-size: 11px;
   font-weight: 600;
   padding: 3px 10px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border);
   white-space: nowrap;
 }
@@ -3538,7 +3548,7 @@ body.remote-mode #serverModeBtn {
 .friend-badge {
   font-size: 11px;
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border);
   white-space: nowrap;
 }
@@ -3594,7 +3604,7 @@ body.remote-mode #serverModeBtn {
   gap: 8px;
   padding: 6px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--panel);
   font-size: 13px;
 }
@@ -3603,7 +3613,7 @@ body.remote-mode #serverModeBtn {
   width: 80px;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   color: var(--text);
   padding: 4px 8px;
   font-size: 13px;
@@ -3621,7 +3631,7 @@ body.remote-mode #serverModeBtn {
   margin-top: 12px;
   padding: 10px 12px;
   border: 1px dashed var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   font-size: 13px;
 }
 
@@ -3647,7 +3657,7 @@ body.remote-mode #serverModeBtn {
 .friend-collect-grid input {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   color: var(--text);
   padding: 8px 10px;
   font-size: 13px;
@@ -3667,7 +3677,7 @@ body.remote-mode #serverModeBtn {
 .friend-advanced {
   margin-top: 16px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
   padding: 12px 14px;
   background: var(--panel);
 }
@@ -3692,7 +3702,7 @@ body.remote-mode #serverModeBtn {
   margin-left: 6px;
   min-width: 18px;
   padding: 0 5px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--danger);
   color: #fff;
   font-size: 11px;
@@ -3725,7 +3735,7 @@ body.remote-mode #serverModeBtn {
 }
 [data-theme]:not([data-theme="dark"]) ::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb, var(--border));
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   border: 2px solid transparent;
   background-clip: padding-box;
 }
