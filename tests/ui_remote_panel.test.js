@@ -54,6 +54,12 @@ function makeElement(id) {
       }
     },
     addEventListener() {},
+    focus() {
+      this._focused = true;
+    },
+    select() {
+      this._selected = true;
+    },
     removeAttribute(name) {
       if (name === "src") {
         this.src = "";
@@ -77,11 +83,19 @@ function byId(id) {
 }
 
 const timers = [];
+let execCalls = [];
+let execResult = true;
+let toasts = [];
+const navigatorStub = {};
 globalThis.document = {
   body: makeElement("body"),
   getElementById: (id) => (elements[id] === undefined ? null : elements[id]),
   querySelectorAll: () => [],
-  activeElement: null
+  activeElement: null,
+  execCommand(command) {
+    execCalls.push(command);
+    return execResult;
+  }
 };
 globalThis.window = globalThis;
 globalThis.setTimeout = (fn, ms) => {
@@ -92,7 +106,13 @@ globalThis.clearTimeout = () => {};
 globalThis.setInterval = () => 1;
 globalThis.clearInterval = () => {};
 globalThis.confirm = () => true;
-globalThis.Toast = { show: () => {} };
+// navigator 는 Node 에서 읽기 전용 전역이라 defineProperty 로 갈아 끼운다.
+Object.defineProperty(globalThis, "navigator", {
+  value: navigatorStub,
+  writable: true,
+  configurable: true
+});
+globalThis.Toast = { show: (message, kind) => { toasts.push({ message, kind }); } };
 
 // 필요한 요소를 미리 만들어 둔다(remote.js 는 byId 로만 접근).
 ["remoteStateText", "remoteToggleBtn", "remoteRotateBtn", "remoteCopyLinkBtn",
@@ -250,6 +270,59 @@ async function main() {
     await new Promise((resolve) => setImmediate(resolve));
   }
   ok(revokeAllCalled === 1, "전체 회수 API 호출: " + revokeAllCalled);
+
+  // ⑧ "링크 복사": 클립보드 API 가 없는 http LAN 접속에서도 실제로 복사한다.
+  elements.remoteCopyLinkBtn.addEventListener = function (name, handler) {
+    this._handler = handler;
+  };
+  globalThis.RemotePanel.init();
+  ok(typeof elements.remoteCopyLinkBtn._handler === "function", "링크 복사 핸들러 바인딩");
+  const linkBox = byId("remoteLinkText");
+
+  // (a) 클립보드 API 가 있으면 그것을 쓴다.
+  let clipboardText = "";
+  navigatorStub.clipboard = {
+    writeText: (text) => {
+      clipboardText = text;
+      return Promise.resolve();
+    }
+  };
+  execCalls = [];
+  toasts = [];
+  elements.remoteCopyLinkBtn._handler();
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  ok(clipboardText.indexOf("t=new") >= 0, "클립보드 API 로 링크 복사: " + clipboardText);
+  ok(execCalls.length === 0, "클립보드 API 가 있으면 execCommand 미사용");
+  ok(toasts.length > 0 && toasts[toasts.length - 1].kind === "success", "복사 성공 안내");
+
+  // (b) 클립보드 API 가 없으면(비보안 컨텍스트) execCommand 로 복사한다.
+  delete navigatorStub.clipboard;
+  execCalls = [];
+  execResult = true;
+  linkBox._selected = false;
+  toasts = [];
+  elements.remoteCopyLinkBtn._handler();
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  ok(execCalls.indexOf("copy") >= 0, "execCommand('copy') 폴백 호출: " + JSON.stringify(execCalls));
+  ok(linkBox._selected === true, "복사 전 링크 입력란 선택");
+  ok(toasts[toasts.length - 1].kind === "success", "폴백 복사 성공 안내");
+
+  // (c) 둘 다 막히면 링크를 선택해 두고 직접 복사하도록 안내한다(prompt 창 대신).
+  execCalls = [];
+  execResult = false;
+  linkBox._selected = false;
+  toasts = [];
+  elements.remoteCopyLinkBtn._handler();
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  ok(linkBox._selected === true, "수동 복사용 링크 선택");
+  ok(toasts[toasts.length - 1].kind === "info" && toasts[toasts.length - 1].message.indexOf("Ctrl+C") >= 0,
+     "수동 복사 안내: " + JSON.stringify(toasts[toasts.length - 1]));
 
   console.log("FAILURES: " + (failures.length ? failures.join(", ") : "none") + " (" + passed + " passed)");
   process.exitCode = failures.length ? 1 : 0;

@@ -253,22 +253,51 @@
     });
   }
 
+  /**
+   * 링크를 클립보드로 복사한다. 데스크톱 앱은 보통 `http://192.168.x.x`(보안 컨텍스트 아님)
+   * 로 열려 `navigator.clipboard` 가 없다 → 예전에는 prompt 창에 링크를 띄우는 것뿐이라
+   * 실질적으로 복사가 되지 않았다. execCommand('copy') 로 실제 복사를 시도한다.
+   */
+  function copyText(text) {
+    if (window.navigator && window.navigator.clipboard && window.navigator.clipboard.writeText) {
+      return window.navigator.clipboard.writeText(text);
+    }
+    var box = byId("remoteLinkText");
+    if (box && document.execCommand) {
+      try {
+        box.focus();
+        box.select();
+        if (document.execCommand("copy")) {
+          return Promise.resolve("execCommand");
+        }
+      } catch (error) {
+        /* 아래 폴백으로 넘어간다 */
+      }
+    }
+    return Promise.reject(new Error("clipboard-unavailable"));
+  }
+
   function copyLink() {
     var pair = state.status && state.status.pair;
     if (!pair) {
       toast("활성 페어링 링크가 없습니다.", "error");
       return;
     }
-    var text = pair.link;
-    if (window.navigator.clipboard && window.navigator.clipboard.writeText) {
-      window.navigator.clipboard.writeText(text).then(function () {
-        toast("페어링 링크를 복사했습니다.", "success");
-      }).catch(function () {
-        window.prompt("페어링 링크", text);
-      });
-      return;
-    }
-    window.prompt("페어링 링크", text);
+    copyText(pair.link).then(function () {
+      toast("페어링 링크를 복사했습니다.", "success");
+    }, function () {
+      // 자동 복사가 막혀 있으면 링크를 선택해 두고 직접 복사하도록 안내한다.
+      var box = byId("remoteLinkText");
+      if (box) {
+        try {
+          box.focus();
+          box.select();
+        } catch (error) {
+          /* 선택 실패는 무시 */
+        }
+      }
+      toast("자동 복사가 막혀 있습니다. 선택된 링크를 Ctrl+C 로 복사하세요.", "info");
+    });
   }
 
   function revokeDevice(id) {
