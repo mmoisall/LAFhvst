@@ -10,7 +10,7 @@
   <meta name="theme-color" content="#000000">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=66">
+  <link rel="stylesheet" href="css/style.css?v=67">
   <style>
     .pair-wrap {
       max-width: 420px;
@@ -75,12 +75,13 @@
       </div>
       <button class="btn primary hidden" id="pairGoBtn" type="button">제어 화면 열기</button>
       <button class="btn primary hidden" id="pairRetryBtn" type="button">다시 시도</button>
+      <button class="btn hidden" id="pairUnpairBtn" type="button">이 기기 연결 해제</button>
       <p class="muted" id="pairHint"></p>
     </section>
   </main>
 
-  <script src="js/pairing.js?v=66"></script>
-  <script src="js/e2e.js?v=66"></script>
+  <script src="js/pairing.js?v=67"></script>
+  <script src="js/e2e.js?v=67"></script>
   <script>
     (function () {
       "use strict";
@@ -105,6 +106,7 @@
       var pasteInput = document.getElementById("pairLinkInput");
       var pasteBtn = document.getElementById("pairPasteBtn");
       var retryBtn = document.getElementById("pairRetryBtn");
+      var unpairBtn = document.getElementById("pairUnpairBtn");
       var lastAttempt = null;
 
       function setStatus(text, kind) {
@@ -154,6 +156,28 @@
           }
         });
         return out;
+      }
+
+      /** 서버가 세션을 거부해 되돌려보낸 이유(`?reason=expired`). 없으면 빈 문자열. */
+      function queryReason() {
+        try {
+          return new window.URLSearchParams(window.location.search).get("reason") || "";
+        } catch (error) {
+          return "";
+        }
+      }
+
+      /** 이 기기에 저장된 페어링 정보를 지운다. 데스크톱 기기 목록은 그대로다(회수는 데스크톱에서). */
+      function clearLocalSession() {
+        var keys = [TOKEN_KEY, E2E_DEVICE_KEY, E2E_APP_PUBLIC_KEY, "lafE2EPrivateJwk", "lafE2EPublicB64"];
+        try {
+          keys.forEach(function (key) {
+            window.localStorage.removeItem(key);
+          });
+        } catch (error) {
+          return false;
+        }
+        return true;
       }
 
       function goToApp() {
@@ -382,6 +406,22 @@
           claim(attempt.token, attempt.name, attempt.appPublic);
         });
       }
+      if (unpairBtn) {
+        unpairBtn.addEventListener("click", function () {
+          var cleared = clearLocalSession();
+          unpairBtn.classList.add("hidden");
+          goBtn.classList.add("hidden");
+          if (retryBtn) {
+            retryBtn.classList.add("hidden");
+          }
+          showPaste(
+            cleared
+              ? "이 기기의 등록 정보를 지웠습니다.\n다시 연결하려면 데스크톱에서 새 링크를 발급해 붙여넣으세요. 데스크톱의 기기 목록에는 남아 있으니 그쪽에서 회수할 수 있습니다."
+              : "브라우저 저장소를 지우지 못했습니다(차단됨). 브라우저 설정에서 이 사이트의 데이터를 직접 삭제하세요.",
+            cleared ? "" : "error"
+          );
+        });
+      }
       if (pasteInput) {
         pasteInput.addEventListener("keydown", function (event) {
           if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -400,16 +440,30 @@
         });
       }
       if (!token) {
+        var reason = queryReason();
+        if (existing && reason) {
+          // 서버가 이 기기의 토큰을 거부했다(회수·만료). 저장본이 남아 있으면 "이미
+          // 페어링된 기기" 로 보여주며 제어 화면으로 다시 밀어넣어 왕복하게 되므로 지운다.
+          clearLocalSession();
+          existing = "";
+        }
         if (existing) {
-          setStatus("이미 페어링된 기기입니다.", "ok");
+          // 자동 이동하지 않는다 — 예전에는 0.8초 뒤 제어 화면으로 밀어냈는데, 그러면
+          // 새로 생긴 '이 기기 연결 해제' 를 누를 틈이 없다.
+          setStatus("이미 페어링된 기기입니다.\n제어 화면을 열거나 이 기기의 연결을 해제할 수 있습니다.", "ok");
           goBtn.classList.remove("hidden");
           goBtn.addEventListener("click", goToApp);
-          window.setTimeout(goToApp, 800);
+          if (unpairBtn) {
+            // 이 기기를 다른 사람에게 넘기거나 다시 등록할 때 스스로 끊을 수 있어야 한다.
+            unpairBtn.classList.remove("hidden");
+          }
         } else {
           // 외부망에서 처음 접속한 경우: 데스크톱이 보여주는 링크를 붙여넣어 등록한다.
           showPaste(
-            "이 기기는 아직 등록되지 않았습니다.\n데스크톱 앱 → 설정 → 원격 접속에서 링크를 복사해 붙여넣으세요.",
-            ""
+            reason
+              ? "이 기기의 연결이 해제되었거나 세션이 만료되었습니다.\n데스크톱 앱 → 설정 → 원격 접속에서 새 링크를 복사해 다시 등록하세요."
+              : "이 기기는 아직 등록되지 않았습니다.\n데스크톱 앱 → 설정 → 원격 접속에서 링크를 복사해 붙여넣으세요.",
+            reason ? "error" : ""
           );
         }
         return;

@@ -84,7 +84,7 @@ async function scenario() {
      "API 경로 프리픽스: " + globalThis.fetchCalls[0]);
 
   // ③ 401 → 서브패스의 페어링 화면으로 이동(릴레이 루트가 아니라)
-  ok(globalThis.__redirected === "https://relay.example.com/h/" + host + "/pair.html",
+  ok(globalThis.__redirected === "https://relay.example.com/h/" + host + "/pair.html?reason=expired",
      "401 리다이렉트: " + globalThis.__redirected);
 
   // QR/이미지 URL 도 같은 base 를 쓴다
@@ -98,7 +98,7 @@ async function scenario() {
   await api.getVersion().catch(() => {});
   ok(globalThis.fetchCalls[0] === "http://127.0.0.1:17363/api/version",
      "루트 API 경로: " + globalThis.fetchCalls[0]);
-  ok(globalThis.__redirected === "http://127.0.0.1:17363/pair.html",
+  ok(globalThis.__redirected === "http://127.0.0.1:17363/pair.html?reason=expired",
      "루트 401 리다이렉트: " + globalThis.__redirected);
 
   // ⑤ 스크립트 정보가 없으면 origin 으로 폴백한다(구형 브라우저·비표준 로더)
