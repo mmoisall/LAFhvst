@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="LAFhvst">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="css/style.css?v=64">
+  <link rel="stylesheet" href="css/style.css?v=65">
 </head>
 <body>
   <div id="installBanner" class="install-banner hidden" role="region" aria-label="홈 화면 추가 안내">
@@ -414,6 +414,9 @@
           </div>
           <div class="remote-pair">
             <img id="remoteQrImg" class="remote-qr hidden" alt="페어링 QR 코드">
+            <p id="remoteQrFallback" class="remote-qr-fallback hidden">
+              QR을 만들 수 없습니다.<br>아래 링크를 복사해 폰에서 붙여넣으세요.
+            </p>
             <div class="remote-pair-info">
               <p class="muted" id="remotePairMeta">활성 페어링 링크 없음</p>
               <p class="muted">공개 주소 <span id="remoteUrlText">-</span></p>
@@ -1062,24 +1065,24 @@
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-  <script src="js/vendor/Sortable.min.js?v=64"></script>
-  <script src="js/e2e.js?v=64"></script>
-  <script src="js/api.js?v=64"></script>
-  <script src="js/sites.js?v=64"></script>
-  <script src="js/help.js?v=64"></script>
-  <script src="js/urlsync.js?v=64"></script>
-  <script src="js/nav.js?v=64"></script>
-  <script src="js/modals.js?v=64"></script>
-  <script src="js/db.js?v=64"></script>
-  <script src="js/profiles.js?v=64"></script>
-  <script src="js/rules.js?v=64"></script>
-  <script src="js/watcher.js?v=64"></script>
-  <script src="js/logs.js?v=64"></script>
-  <script src="js/home.js?v=64"></script>
-  <script src="js/update.js?v=64"></script>
-  <script src="js/remote.js?v=64"></script>
-  <script src="js/install.js?v=64"></script>
-  <script src="js/app.js?v=64"></script>
+  <script src="js/vendor/Sortable.min.js?v=65"></script>
+  <script src="js/e2e.js?v=65"></script>
+  <script src="js/api.js?v=65"></script>
+  <script src="js/sites.js?v=65"></script>
+  <script src="js/help.js?v=65"></script>
+  <script src="js/urlsync.js?v=65"></script>
+  <script src="js/nav.js?v=65"></script>
+  <script src="js/modals.js?v=65"></script>
+  <script src="js/db.js?v=65"></script>
+  <script src="js/profiles.js?v=65"></script>
+  <script src="js/rules.js?v=65"></script>
+  <script src="js/watcher.js?v=65"></script>
+  <script src="js/logs.js?v=65"></script>
+  <script src="js/home.js?v=65"></script>
+  <script src="js/update.js?v=65"></script>
+  <script src="js/remote.js?v=65"></script>
+  <script src="js/install.js?v=65"></script>
+  <script src="js/app.js?v=65"></script>
   <script>
     // PWA: 보안 컨텍스트(https/localhost)에서만 등록된다.
     // 릴레이 서브패스(`/h/<host_id>/`)에서는 그 하위에서 등록해 스코프를 맞춘다.

@@ -216,6 +216,41 @@ def test_qr_requires_active_pair_link(local_client):
     assert local_client.get("/api/remote/qr.png").status_code == 404
 
 
+def _png_size(data: bytes) -> tuple[int, int]:
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    width = int.from_bytes(data[16:20], "big")
+    height = int.from_bytes(data[20:24], "big")
+    return width, height
+
+
+def test_qr_png_keeps_spec_quiet_zone(local_client):
+    """QR 규격은 심볼 주위 여백(quiet zone) 4모듈을 요구한다 — 2모듈은 스캔이 흔들린다."""
+    assert server.QR_QUIET_ZONE_MODULES >= 4
+    enable_remote(local_client)
+    link = local_client.get("/api/remote/status").json()["pair"]["link"]
+    data, meta = server._remote_qr_png(link)
+    assert meta["border"] == server.QR_QUIET_ZONE_MODULES
+    assert meta["size"] == meta["modules"] * meta["scale"]
+    assert _png_size(data) == (meta["size"], meta["size"])
+    # 표시 폭(180px)의 2배 근처 — 모듈이 1~2px 로 눌리지 않는다.
+    assert 300 <= meta["size"] <= 600
+    assert meta["scale"] >= server.QR_MIN_SCALE
+
+
+def test_qr_png_scale_follows_link_length(local_client):
+    """E2E 공개키가 붙어 링크가 길어져도 모듈 크기(픽셀)는 유지된다."""
+    short, short_meta = server._remote_qr_png("http://192.168.0.10:17363/pair.html#t=abc")
+    long_link = "http://192.168.0.10:17363/pair.html#t=" + ("A" * 120) + "&pk=" + ("B" * 88)
+    long, long_meta = server._remote_qr_png(long_link)
+    assert short_meta["modules"] < long_meta["modules"]
+    assert long_meta["scale"] < short_meta["scale"]  # 긴 링크는 더 작은 배율
+    assert long_meta["scale"] >= server.QR_MIN_SCALE
+    px_per_module = long_meta["size"] / long_meta["modules"]
+    assert px_per_module >= 4  # 모듈당 4px 이상 — 스캔 가능한 하한
+    assert short != long
+    assert server._remote_qr_png(long_link)[0] == long  # 같은 링크는 같은 PNG
+
+
 def test_status_reissues_expired_pair_link(local_client):
     """원격이 켜져 있으면 만료된 링크를 상태 조회 때 자동 재발급한다(막다른 길 제거)."""
     enable_remote(local_client)

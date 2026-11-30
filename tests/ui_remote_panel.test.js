@@ -98,7 +98,7 @@ globalThis.Toast = { show: () => {} };
 ["remoteStateText", "remoteToggleBtn", "remoteRotateBtn", "remoteCopyLinkBtn",
  "remoteRevokeAllBtn", "remoteQrImg", "remoteLinkText", "remoteUrlText",
  "remoteRelayUrlInput", "remoteDeviceList", "remoteLocalActions", "remotePairMeta",
- "view-settings"].forEach(byId);
+ "remoteQrFallback", "view-settings"].forEach(byId);
 
 // --- API 스텁 --------------------------------------------------------------
 let mode = "ok";
@@ -225,7 +225,21 @@ async function main() {
      "QR 주소가 새 만료 시각으로 갱신: " + byId("remoteQrImg").src);
   ok(statusCalls >= 2, "만료 시 상태 재조회 발생: " + statusCalls);
 
-  // ⑥ "기기 모두 회수" 버튼 → 전체 회수 API 1회 호출
+  // ⑥ QR 생성 실패(segno 미설치 503 / 링크 만료 404) → 깨진 이미지 대신 안내 + 링크 복사 유도
+  const qrImg = byId("remoteQrImg");
+  const qrFallback = byId("remoteQrFallback");
+  ok(typeof qrImg.onerror === "function", "QR 로드 실패 핸들러 바인딩");
+  qrImg.onerror();
+  ok(qrImg.classList._set.has("hidden"), "QR 실패 시 이미지 숨김");
+  ok(!qrFallback.classList._set.has("hidden"), "QR 실패 시 안내 노출");
+  ok(typeof qrImg.onload === "function", "QR 로드 성공 핸들러 바인딩");
+  qrImg.onload();
+  ok(qrFallback.classList._set.has("hidden"), "QR 성공 시 안내 숨김");
+  const indexHtml = fs.readFileSync(path.join(REPO, "frontend", "index.html"), "utf8");
+  ok(/id="remoteQrFallback"/.test(indexHtml) && indexHtml.indexOf("링크를 복사") >= 0,
+     "index.html 에 QR 실패 안내 요소·문구 존재");
+
+  // ⑦ "기기 모두 회수" 버튼 → 전체 회수 API 1회 호출
   elements.remoteRevokeAllBtn.addEventListener = function (name, handler) {
     this._handler = handler;
   };

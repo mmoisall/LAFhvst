@@ -96,6 +96,7 @@
     var stateText = byId("remoteStateText");
     var toggleBtn = byId("remoteToggleBtn");
     var qr = byId("remoteQrImg");
+    var qrFallback = byId("remoteQrFallback");
     var linkBox = byId("remoteLinkText");
     var urlText = byId("remoteUrlText");
     var relayInput = byId("remoteRelayUrlInput");
@@ -132,6 +133,18 @@
       linkBox.value = status.pair ? status.pair.link : "";
     }
     if (qr) {
+      // QR 생성이 실패하면(segno 미설치 503, 링크 만료 404) 깨진 이미지 대신 안내를 띄운다.
+      qr.onerror = function () {
+        qr.classList.add("hidden");
+        if (qrFallback) {
+          qrFallback.classList.remove("hidden");
+        }
+      };
+      qr.onload = function () {
+        if (qrFallback) {
+          qrFallback.classList.add("hidden");
+        }
+      };
       if (status.pair) {
         var qrKey = window.API.remoteQrUrl(status.pair.expires_at);
         if (state.qrKey !== qrKey) {
@@ -143,6 +156,9 @@
         state.qrKey = "";
         qr.removeAttribute("src");
         qr.classList.add("hidden");
+        if (qrFallback) {
+          qrFallback.classList.add("hidden");
+        }
       }
     }
     renderCountdown();

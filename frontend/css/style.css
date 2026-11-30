@@ -2880,6 +2880,23 @@ body.drag-multiple .db-item.drag-source {
   padding: 8px;
   border-radius: 12px;
   background: #ffffff;
+  /* QR 모듈이 뭉개지지 않게(브라우저 스무딩 금지) — 스캔 성공률이 올라간다. */
+  image-rendering: pixelated;
+}
+
+.remote-qr-fallback {
+  width: 180px;
+  height: 180px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.5;
+  opacity: 0.75;
 }
 
 .remote-pair-info {

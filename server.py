@@ -1188,6 +1188,34 @@ def remote_revoke_all_devices(request: Request) -> dict:
     return {"ok": True, "revoked": revoked}
 
 
+QR_QUIET_ZONE_MODULES = 4    # QR 규격 최소 여백. 2 로 두면 폰 스캔이 흔들린다.
+QR_TARGET_PIXELS = 360       # 패널 표시 폭(180px)의 2배 — 고해상도 폰에서도 모듈이 뭉개지지 않게.
+QR_MIN_SCALE = 4
+QR_MAX_SCALE = 16
+
+
+def _remote_qr_png(link: str) -> tuple[bytes, dict]:
+    """페어링 링크를 QR PNG 로 만든다. 모듈(픽셀) 크기는 링크 길이에 맞춰 정한다.
+
+    링크는 E2E 공개키가 붙으면 길어져 심볼 버전이 올라간다. 픽셀 크기를 고정하면
+    긴 링크에서 모듈이 1~2px 로 눌려 스캔이 안 되고, 짧은 링크는 흐릿하게 확대되므로
+    표시 폭의 2배에 가깝게 스케일을 계산한다.
+    """
+    import segno
+
+    qr = segno.make(link, error="m")
+    modules = qr.symbol_size(scale=1, border=QR_QUIET_ZONE_MODULES)[0]
+    scale = max(QR_MIN_SCALE, min(QR_MAX_SCALE, int(round(QR_TARGET_PIXELS / modules))))
+    buffer = io.BytesIO()
+    qr.save(buffer, kind="png", scale=scale, border=QR_QUIET_ZONE_MODULES)
+    return buffer.getvalue(), {
+        "scale": scale,
+        "border": QR_QUIET_ZONE_MODULES,
+        "modules": modules,
+        "size": modules * scale,
+    }
+
+
 @app.get("/api/remote/qr.png")
 def remote_qr(request: Request) -> Response:
     _require_local_client(request)
@@ -1195,13 +1223,11 @@ def remote_qr(request: Request) -> Response:
     if payload is None:
         raise HTTPException(status_code=404, detail="활성 페어링 링크가 없습니다.")
     try:
-        import segno
-    except Exception:
+        data, _meta = _remote_qr_png(payload["link"])
+    except ImportError:
         raise HTTPException(status_code=503, detail="segno 패키지가 필요합니다.")
-    buffer = io.BytesIO()
-    segno.make(payload["link"], error="m").save(buffer, kind="png", scale=6, border=2)
     return Response(
-        buffer.getvalue(),
+        data,
         media_type="image/png",
         headers={"Cache-Control": "no-store"},
     )
