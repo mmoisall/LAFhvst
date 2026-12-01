@@ -93,6 +93,12 @@
   - `4442692` (v16) transform 9곳(키프레임 rotate 포함, text-transform 제외) → --tf-lift/shift/none-x/center-y/offset/spin 토큰 + 캐시 v83·sw v22
   - 검증: `node --check` JS 통과, CSS brace 균형(559/559·8/8), 18080 로컬 스모크 — 전 리소스 200 + index ?v=83 x21(구버전 잔여 0) + 신규 토큰 정의/사용 확인 + sw shell-v22. 미커밋 0.
 
+- 2026-12-01 10:27 KST — 개선안 v17 반영 (절감 모드: 검증 1회 묶음). 토큰 이름 충돌(회귀) 수정 + 페이지 캐시 버전 정합.
+  - **발견(회귀)**: `recommend.css`의 `:root`가 `--radius-xs/sm/md/lg/xl/pill`을 style.css와 다른 값(6/8/10/14/18/9999px)으로 재정의. `/recommend`는 `style.css → recommend.css` 순으로 로드되므로 v10 반경 토큰화 이후 이 페이지의 style.css 규칙(버튼·모달·카드 등)이 전부 부풀려진 반경으로 렌더되고 있었다. v10~v16 검증이 `node --check`/brace/200 응답 위주라 놓친 항목.
+  - `(v17)` `recommend.css` 자체 반경 토큰 41참조를 `--rec-radius-*`로 네임스페이스 분리(정의 6 + 사용 35). 값·용도 100% 동일 → recommend 페이지 자체 룩 불변, style.css 규칙은 의도한 스케일로 복귀. dark 기본 테마는 `index.html`이 recommend.css를 로드하지 않으므로 무영향.
+  - `(v17)` 캐시 버전 정합: `recommend.html`·`pair.html`이 각각 `?v=48`·`?v=73`에 멈춰 있어 구버전 CSS/JS가 서빙될 수 있었다 → `?v=84`로 통일(index/캐시 규칙과 동일), `sw.js` `lafhvst-shell-v22`→`v23`.
+  - 검증: `pytest tests -q` **163 passed**, `py_compile` OK, `node --check` 전체 JS 통과, CSS brace 균형(559/559·8/8·189/189), 18080 로컬 정적 스모크 — 11개 리소스 전부 200 + recommend.css `--rec-radius-` 41/`--radius-` 0 + index `?v=84` x21 + sw `shell-v23`. 미커밋 0, 17363·data 미접속.
+
 ## 점검이력 (7h)
 - 2026-11-13 07:30 재확인 — settings/diag 200, pid 29828. pool 3회 샘플 `in_use 1→2→3→2→2`, 세션 나이 ≤3.2s, `slow 0` → 장기 점유/누수 없음. 원인은 UI 폴링(`/api/settings`·`/api/watcher/status`·`/api/watcher/events?since=2`)이 `server.out`에 연속 기록됨. 스케줄러 0/8, 큐 0, gallery-dl 0. `server.err` 4줄 유지. 조치 없음.
 - 2026-11-13 07:00 #39 — settings/diag 200. **pool**: `checkout 13,289,035 == checkin 13,289,035`, `in_use 0`, `slow 0`, `open_connections []` → 누수 0. 스케줄러 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 4줄(기동만, reset 0), `server.out` 500 0. `gallery-dl_error.log` 1.45MB. 디스크 C 679G·D 538G. 코드 변경 없음.
