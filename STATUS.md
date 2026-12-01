@@ -99,6 +99,11 @@
   - `(v17)` 캐시 버전 정합: `recommend.html`·`pair.html`이 각각 `?v=48`·`?v=73`에 멈춰 있어 구버전 CSS/JS가 서빙될 수 있었다 → `?v=84`로 통일(index/캐시 규칙과 동일), `sw.js` `lafhvst-shell-v22`→`v23`.
   - 검증: `pytest tests -q` **163 passed**, `py_compile` OK, `node --check` 전체 JS 통과, CSS brace 균형(559/559·8/8·189/189), 18080 로컬 정적 스모크 — 11개 리소스 전부 200 + recommend.css `--rec-radius-` 41/`--radius-` 0 + index `?v=84` x21 + sw `shell-v23`. 미커밋 0, 17363·data 미접속.
 
+
+- 2026-12-01 10:41 KST — 개선안 v18 반영 (절감 모드: 검증 1회 묶음). recommend.css 컴포넌트 리터럴 토큰화.
+  - `(v18)` recommend.css `:root` 밖 raw 컬러 13줄·모션 리터럴 8줄 → `--rec-wash-accent/inherited`, `--rec-hero-deep`, `--rec-uploader-deep`, `--rec-badge-new-bg/text/border`, `--rec-text-pure`, `--rec-gauge-end`, `--rec-strip-empty-bg`, `--rec-state-bg`, `--rec-danger-border/soft`, `--rec-dur-140/150/180/240/280`, `--rec-dur-shimmer` (값 100% 현행 유지, 렌더 변화 0). `:root` 밖 raw 컬러 0건(감소: 13→0), `prefers-reduced-motion`의 `0.01ms`만 의도적 리터럴로 잔존.
+  - 캐시 v85·sw shell-v24. 파일 개행 CRLF 정규화(LF 혼입 21줄 → 0).
+  - 검증: `pytest tests -q` **163 passed**, `py_compile` OK, `node --check` 전체 JS 통과, CSS brace 균형(559/559·8/8·189/189), 18080 로컬 스모크 — 7개 리소스 200 + index `?v=85` x21(v84 잔여 0) + recommend.css 신규 토큰 50참조 + sw `shell-v24`.
 ## 점검이력 (7h)
 - 2026-11-13 07:30 재확인 — settings/diag 200, pid 29828. pool 3회 샘플 `in_use 1→2→3→2→2`, 세션 나이 ≤3.2s, `slow 0` → 장기 점유/누수 없음. 원인은 UI 폴링(`/api/settings`·`/api/watcher/status`·`/api/watcher/events?since=2`)이 `server.out`에 연속 기록됨. 스케줄러 0/8, 큐 0, gallery-dl 0. `server.err` 4줄 유지. 조치 없음.
 - 2026-11-13 07:00 #39 — settings/diag 200. **pool**: `checkout 13,289,035 == checkin 13,289,035`, `in_use 0`, `slow 0`, `open_connections []` → 누수 0. 스케줄러 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 4줄(기동만, reset 0), `server.out` 500 0. `gallery-dl_error.log` 1.45MB. 디스크 C 679G·D 538G. 코드 변경 없음.
