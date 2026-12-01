@@ -104,6 +104,13 @@
   - `(v18)` recommend.css `:root` 밖 raw 컬러 13줄·모션 리터럴 8줄 → `--rec-wash-accent/inherited`, `--rec-hero-deep`, `--rec-uploader-deep`, `--rec-badge-new-bg/text/border`, `--rec-text-pure`, `--rec-gauge-end`, `--rec-strip-empty-bg`, `--rec-state-bg`, `--rec-danger-border/soft`, `--rec-dur-140/150/180/240/280`, `--rec-dur-shimmer` (값 100% 현행 유지, 렌더 변화 0). `:root` 밖 raw 컬러 0건(감소: 13→0), `prefers-reduced-motion`의 `0.01ms`만 의도적 리터럴로 잔존.
   - 캐시 v85·sw shell-v24. 파일 개행 CRLF 정규화(LF 혼입 21줄 → 0).
   - 검증: `pytest tests -q` **163 passed**, `py_compile` OK, `node --check` 전체 JS 통과, CSS brace 균형(559/559·8/8·189/189), 18080 로컬 스모크 — 7개 리소스 200 + index `?v=85` x21(v84 잔여 0) + recommend.css 신규 토큰 50참조 + sw `shell-v24`.
+
+- 2026-12-01 11:24 KST — 개선안 v19 반영 (절감 모드: 게이트 1회 묶음). recommend.css 수치 리터럴 토큰화 + 스케일 확장.
+  - `(v19)` recommend.css `:root` 밖 px 리터럴 296곳 치환 → 선언 리터럴 301 → 2(`env(safe-area-inset-bottom, 0px)` 폴백). `margin: -1px`(.sr-only 클립용) 1건은 의도적 잔존, `@media` 전제 2곳은 `var()` 미지원이라 리터럴 유지.
+  - style.css `:root`에 확장 스텝 추가(기존 정의 불변, 순수 추가): `--fs-10_5/11_5/12_5/13_5/14_5/19/21/22/24/34`, `--sp-15/26/30/38/96`, `--sz-1/4/11/22/52/56/88/130/224/280/360/980`, `--blur-8/16`, `--radius-20/--radius-4`, `--tf-shift-2/--tf-lift-3`.
+  - **회귀 차단**: `--radius-xs..xl`은 `themes.css`가 paper(2/3/4/5/6px)·terminal(0/2/2/3/4px) 테마에서 재정의한다. recommend.html은 `style.css → recommend.css → themes.css` 순으로 로드해 테마 값이 최종 승리하므로, 리터럴을 `--radius-sm`으로 바꾸면 paper에서 4px→3px로 바뀐다. 초안의 `.wb-util-card code` 치환 1건이 검증 스크립트에 적발되어 테마 불변 신규 토큰 `--radius-4`로 교체. recommend.css 본문은 테마 가변 토큰을 신규 참조하지 않는다(0건).
+  - 검증: **var() 전개 선언값 대조** — 캐스케이드 순서(themes 마지막) 기준 924개 선언 전수 비교, 해석값 diff 0 / 선언 수 동일 / 미정의 토큰 참조 0. `node --check` JS 21파일 실패 0, `pytest tests -q` **163 passed**, CSS brace 균형 559/559·189/189, CRLF 단일(LF 혼입 0). 18080 스모크는 정적 값 대조로 대체해 생략(서버 기동 없음).
+  - 캐시 v86(3페이지 31참조, v85 잔여 0)·sw `shell-v25`.
 ## 점검이력 (7h)
 - 2026-11-13 07:30 재확인 — settings/diag 200, pid 29828. pool 3회 샘플 `in_use 1→2→3→2→2`, 세션 나이 ≤3.2s, `slow 0` → 장기 점유/누수 없음. 원인은 UI 폴링(`/api/settings`·`/api/watcher/status`·`/api/watcher/events?since=2`)이 `server.out`에 연속 기록됨. 스케줄러 0/8, 큐 0, gallery-dl 0. `server.err` 4줄 유지. 조치 없음.
 - 2026-11-13 07:00 #39 — settings/diag 200. **pool**: `checkout 13,289,035 == checkin 13,289,035`, `in_use 0`, `slow 0`, `open_connections []` → 누수 0. 스케줄러 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 4줄(기동만, reset 0), `server.out` 500 0. `gallery-dl_error.log` 1.45MB. 디스크 C 679G·D 538G. 코드 변경 없음.
