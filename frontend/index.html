@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <script>/* 테마 FOUC 방지: 첫 페인트 전에 data-theme 적용 (js/theme.js 참조) */try{var __lafTheme=localStorage.getItem("lafhvst-theme");if(__lafTheme){document.documentElement.setAttribute("data-theme",__lafTheme);}}catch(e){}</script>
   <link rel="stylesheet" href="css/style.css?v=85">
-  <link rel="stylesheet" href="css/themes.css?v=83">
+  <link rel="stylesheet" href="css/themes.css?v=84">
 </head>
 <body>
   <div id="installBanner" class="install-banner hidden" role="region" aria-label="홈 화면 추가 안내">
@@ -373,6 +373,10 @@
             <label class="setting-row">
               <span class="label-help">Twitter 키를 handle(id)로 자동 정규화<span class="help-icon" role="button" tabindex="0" data-help="숫자 ID·핸들·handle(id)를 모두 읽고, 핸들과 ID를 알면 handle(id)로 저장합니다. 하이퍼링크는 핸들을 사용하며, 수집 메타데이터에서 핸들 변경을 감지하면 자동 갱신합니다.">?</span></span>
               <input type="checkbox" id="twitterCanonicalKeysToggle" checked>
+            </label>
+            <label class="setting-row">
+              <span class="label-help">Twitter 인증 실패 잠금 재시험 (분)<span class="help-icon" role="button" tabindex="0" data-help="인증 오류(AuthRequired 등)로 프로필이 잠길 때 자동으로 풀리는 대기시간입니다(5~240분). 이 시간 동안 잠긴 프로필의 소스는 쿠키 없이 실행하지 않고 건너뜁니다. 브라우저로 재로그인하면 즉시 해제됩니다.">?</span></span>
+              <input type="number" id="twitterAuthLockMinutesInput" value="45" min="5" max="240">
             </label>
             <label class="setting-row">
               <span class="label-help">DB 그리드/컴팩트 썸네일 표시<span class="help-icon" role="button" tabindex="0" data-help="DB 탭의 그리드/컴팩트 보기에서 다운로드 이미지 썸네일을 표시합니다.">?</span></span>
@@ -1370,27 +1374,27 @@
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-  <script src="js/vendor/Sortable.min.js?v=83"></script>
-  <script src="js/e2e.js?v=83"></script>
-  <script src="js/theme.js?v=83"></script>
+  <script src="js/vendor/Sortable.min.js?v=84"></script>
+  <script src="js/e2e.js?v=84"></script>
+  <script src="js/theme.js?v=84"></script>
   <script src="js/api.js?v=85"></script>
-  <script src="js/sites.js?v=83"></script>
-  <script src="js/help.js?v=83"></script>
-  <script src="js/urlsync.js?v=83"></script>
-  <script src="js/nav.js?v=83"></script>
-  <script src="js/modals.js?v=83"></script>
-  <script src="js/db.js?v=83"></script>
-  <script src="js/profiles.js?v=83"></script>
-  <script src="js/rules.js?v=83"></script>
-  <script src="js/watcher.js?v=83"></script>
-  <script src="js/logs.js?v=83"></script>
-  <script src="js/trash.js?v=83"></script>
+  <script src="js/sites.js?v=84"></script>
+  <script src="js/help.js?v=84"></script>
+  <script src="js/urlsync.js?v=84"></script>
+  <script src="js/nav.js?v=84"></script>
+  <script src="js/modals.js?v=84"></script>
+  <script src="js/db.js?v=84"></script>
+  <script src="js/profiles.js?v=84"></script>
+  <script src="js/rules.js?v=84"></script>
+  <script src="js/watcher.js?v=84"></script>
+  <script src="js/logs.js?v=84"></script>
+  <script src="js/trash.js?v=84"></script>
   <script src="js/peer.js?v=84"></script>
-  <script src="js/home.js?v=83"></script>
-  <script src="js/update.js?v=83"></script>
+  <script src="js/home.js?v=84"></script>
+  <script src="js/update.js?v=84"></script>
   <script src="js/remote.js?v=84"></script>
-  <script src="js/install.js?v=83"></script>
-  <script src="js/app.js?v=83"></script>
+  <script src="js/install.js?v=84"></script>
+  <script src="js/app.js?v=84"></script>
   <script>
     // PWA: 보안 컨텍스트(https/localhost)에서만 등록된다.
     // 릴레이 서브패스(`/h/<host_id>/`)에서는 그 하위에서 등록해 스코프를 맞춘다.

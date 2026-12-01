@@ -867,10 +867,20 @@ def _db_group_rate_limit(group_id, profile_id):
         session.close()
 
 
-def _db_set_status(profile_id, status):
+def _db_lock_profile(profile_id, source_id):
     session = get_session()
     try:
-        return models.update_profile(session, profile_id, {"status": status})
+        return models.lock_profile_for_auth(session, profile_id, source_id=source_id)
+    finally:
+        session.close()
+
+
+def _db_profile_lock_state(profile_id, group_id):
+    session = get_session()
+    try:
+        return models.profile_lock_state(
+            session, profile_id=profile_id, group_id=group_id
+        )
     finally:
         session.close()
 
@@ -992,6 +1002,27 @@ async def collect_with_failover(
             else:
                 profile = await _wait_for_profile(group_id, wait_cap_seconds)
 
+            if profile is None:
+                # 잠금(auth 실패) 상태면 쿠키 없이 실행하지 않는다. 그대로 돌리면
+                # 인증 오류만 반복하며 로그가 폭증한다(소스 수만큼 매 주기).
+                lock_state = await asyncio.to_thread(
+                    _db_profile_lock_state, profile_id, group_id
+                )
+                if lock_state.get("all_locked"):
+                    return {
+                        "ok": False,
+                        "skipped": True,
+                        "skip_reason": "profile_locked",
+                        "locked": lock_state,
+                        "returncode": None,
+                        "errors": [],
+                        "rate_limited": False,
+                        "profile": None,
+                        "attempts": attempts,
+                        "failovers": failovers,
+                        "usage_delta": 0,
+                    }
+
             command_options = list(options)
             if profile:
                 cookie_path = browser_manager.cookie_file_path(
@@ -1101,7 +1132,7 @@ async def collect_with_failover(
                 continue
 
             if kind == "auth" and profile and attempts <= max_failovers:
-                await asyncio.to_thread(_db_set_status, profile["id"], "잠금")
+                await asyncio.to_thread(_db_lock_profile, profile["id"], source.get("id"))
                 if log_errors is not None:
                     await log_errors(
                         source.get("id"),

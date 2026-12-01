@@ -135,6 +135,7 @@ DEFAULT_SETTINGS = {
     "itemTitleAsName": True,
     "itemNameUpdateOnCollect": True,
     "twitterCanonicalKeys": True,
+    "twitterAuthLockMinutes": 45,
     "recommendRangeDays": 30,
     "recommendIncludeSensitive": False,
     "recommendMinEngagement": 0,
@@ -3159,7 +3160,15 @@ async def launch_profile(
 
     async def _run_launch():
         try:
-            await browser_manager.launch_profile_browser(profile_id, url=url)
+            result = await browser_manager.launch_profile_browser(profile_id, url=url)
+            if result.get("auth_unlocked"):
+                error_logger.log(
+                    "INFO",
+                    "auth",
+                    "재로그인으로 프로필 잠금을 해제했습니다(연속 오류 초기화). 다음 수집에서 쿠키로 재시도합니다.",
+                    profile_id=profile_id,
+                    scope="profile",
+                )
         except Exception as exc:  # pragma: no cover - 사용자 환경 의존
             error_logger.log(
                 "ERROR", "browser", "프로파일 브라우저 실행 실패 · " + str(exc),
@@ -3776,6 +3785,33 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             )
             await asyncio.sleep(max(0.0, retry_delay))
         engine["retries"] = retries
+
+        if engine.get("skipped"):
+            # 쿠키 없이 돌리지 않고 건너뛴 경우: 실패로 기록하지 않는다(로그 폭증 방지).
+            locked = engine.get("locked") or {}
+            await asyncio.to_thread(
+                error_logger.log,
+                "WARN",
+                "auth",
+                "수집 건너뜀 · 프로필 잠금 상태입니다(재로그인하면 즉시 해제, 또는 잠금 해제 시각 이후 자동 재시도).",
+                source_id=source_id,
+                profile_id=profile_id,
+                folder_id=source.get("folder_id"),
+                scope="source",
+                context={
+                    "skip_reason": engine.get("skip_reason"),
+                    "resume_at": locked.get("resume_at"),
+                    "members": locked.get("members"),
+                },
+            )
+            return {
+                "id": source_id,
+                "name": source.get("name"),
+                "status": "skipped",
+                "skip_reason": engine.get("skip_reason"),
+                "resume_at": locked.get("resume_at"),
+                "directory": directory,
+            }
 
         if engine.get("cancelled"):
             await asyncio.to_thread(

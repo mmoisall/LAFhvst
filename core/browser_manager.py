@@ -395,6 +395,34 @@ def _db_profile(profile_id) -> dict | None:
         session.close()
 
 
+def release_lock_after_login(profile_id, cookie_path) -> dict | None:
+    """로그인 창에서 쿠키를 실제로 얻었으면 잠금을 풀고 연속 오류를 초기화한다.
+
+    auth 실패로 잠긴 프로필은 지금까지 프로필 편집 API 로만 복구할 수 있었다.
+    재로그인(=cookies.txt 갱신)만 하면 잠금도 함께 풀리도록 여기서 연결한다.
+    쿠키 파일이 없거나 비어 있으면(로그인 취소/즉시 닫힘) 상태를 건드리지 않는다.
+    """
+    if not cookie_path:
+        return None
+    try:
+        if not os.path.isfile(cookie_path) or os.path.getsize(cookie_path) <= 0:
+            return None
+    except OSError:
+        return None
+    session = get_session()
+    try:
+        current = session.get(models.Profile, profile_id)
+        was_locked = bool(
+            current is not None
+            and (current.status or models.DEFAULT_PROFILE_STATUS)
+            == models.PROFILE_STATUS_LOCKED
+        )
+        released = models.release_profile_lock(session, profile_id, reason="relogin")
+        return {"released": was_locked, "profile": released}
+    finally:
+        session.close()
+
+
 def _is_http(value) -> bool:
     text = str(value or "").strip()
     return text.startswith("http://") or text.startswith("https://")
@@ -443,6 +471,7 @@ async def launch_profile_browser(profile_id, url: str | None = None, headless: b
     context_dir = profile["context_dir"]
     await asyncio.to_thread(utils.ensure_dir, context_dir)
     cookie_path = cookie_file_path(context_dir, profile["id"])
+    relogin = None
 
     async with async_playwright() as playwright:
         context = await launch_context(
@@ -474,6 +503,9 @@ async def launch_profile_browser(profile_id, url: str | None = None, headless: b
             except asyncio.CancelledError:
                 pass
             await export_context_cookies(context, cookie_path)
+            relogin = await asyncio.to_thread(
+                release_lock_after_login, profile["id"], cookie_path
+            )
             try:
                 await context.close()
             except Exception:
@@ -485,4 +517,6 @@ async def launch_profile_browser(profile_id, url: str | None = None, headless: b
         "name": profile["name"],
         "context_dir": context_dir,
         "cookies": cookie_path,
+        "auth_unlocked": bool((relogin or {}).get("released")),
+        "profile": (relogin or {}).get("profile"),
     }

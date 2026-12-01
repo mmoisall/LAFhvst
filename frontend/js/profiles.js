@@ -116,6 +116,15 @@
     return "profile-status-normal";
   }
 
+  function lockTitle(profile) {
+    if (!profile || !profile.locked_until) {
+      return "";
+    }
+    var text = "잠금 해제 예정: " + String(profile.locked_until).replace("T", " ").slice(0, 16) +
+      " (재로그인하면 즉시 해제)";
+    return ' title="' + escapeHtml(text) + '"';
+  }
+
   function kindLabel(kind) {
     if (kind === "rate_limit") {
       return "88 한도";
@@ -178,7 +187,7 @@
         '<span class="id-badge">ID ' + escapeHtml(profile.id) + "</span>" +
         (profile.is_site_default ? '<span class="default-badge" title="사이트 디폴트">⭐</span>' : "") +
         '<h3>' + escapeHtml(profile.name || "(이름 없음)") + "</h3>" +
-        '<span class="status-badge ' + statusClass(profile.status) + '">' +
+        '<span class="status-badge ' + statusClass(profile.status) + '"' + lockTitle(profile) + '>' +
           escapeHtml(profile.status || "정상") + "</span>" +
         cookieBadge(profile) +
       "</header>" +
@@ -270,7 +279,7 @@
       '<span class="compact-title">' + escapeHtml(profile.name || "(이름 없음)") + "</span>" +
       (profile.is_site_default ? '<span class="default-badge" title="사이트 디폴트">⭐</span>' : "") +
       '<span class="muted compact-meta">' + escapeHtml(profile.site || "-") + "</span>" +
-      '<span class="status-badge ' + statusClass(profile.status) + '">' +
+      '<span class="status-badge ' + statusClass(profile.status) + '"' + lockTitle(profile) + '>' +
         escapeHtml(profile.status || "정상") + "</span>" +
       cookieBadge(profile) +
       '<span class="muted compact-meta">한도 ' + escapeHtml(profile.learned_capacity) +

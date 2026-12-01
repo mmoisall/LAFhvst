@@ -132,8 +132,17 @@ def with_explicit(config: dict, field: str, enabled: bool) -> dict:
 
 
 DEFAULT_PROFILE_STATUS = "정상"
+PROFILE_STATUS_LOCKED = "잠금"
 DEFAULT_LEARNED_CAPACITY = 500
 DEFAULT_LEARNED_COOLDOWN_MINUTES = 15
+
+# --- auth 실패 잠금(시한부) ------------------------------------------------
+# AuthRequired 같은 인증 실패는 '영구 잠금'이 아니라 재시험 대기시간이 지나면
+# 자동으로 풀린다(사용자가 재로그인하면 즉시 해제). 대기시간은 설정값
+# `twitterAuthLockMinutes`(기본 45분)에서 읽고 아래 범위로 제한한다.
+DEFAULT_AUTH_LOCK_MINUTES = 45
+AUTH_LOCK_MIN_MINUTES = 5
+AUTH_LOCK_MAX_MINUTES = 240
 
 # --- 유기적 적응 제어기 하이퍼파라미터 ---------------------------------------
 CAPACITY_ALPHA_MIN = 0.08          # 관측이 쌓일수록 학습률 하한
@@ -316,6 +325,8 @@ class Profile(Base):
     consecutive_errors: Mapped[int] = mapped_column(Integer, default=0)
     last_error_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_stable_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # auth 실패로 잠긴 경우의 자동 재시험 시각(None 이면 시한 없음 = 수동 잠금).
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     # --- 유기적 학습 상태 ---------------------------------------------------
     observations: Mapped[int] = mapped_column(Integer, default=0)
@@ -1694,6 +1705,8 @@ def profile_to_dict(session, profile: Profile) -> dict:
         ratio = min(1.0, max(0.0, usage / float(capacity)))
     observations = int(profile.observations or 0)
     probe_at = _naive(profile.cooldown_probe_at)
+    locked = _naive(profile.locked_until)
+    locked_seconds = int((locked - now).total_seconds()) if locked and locked > now else 0
     return {
         "id": profile.id,
         "name": profile.name,
@@ -1723,6 +1736,9 @@ def profile_to_dict(session, profile: Profile) -> dict:
         "capacity_hi": int(profile.capacity_hi if profile.capacity_hi is not None else capacity),
         "observed_recovery_minutes": int(profile.observed_recovery_minutes or 0),
         "last_error_kind": profile.last_error_kind,
+        "locked_until": _iso(profile.locked_until),
+        "locked_seconds": max(0, locked_seconds),
+        "auth_locked": (profile.status or DEFAULT_PROFILE_STATUS) == PROFILE_STATUS_LOCKED,
         "probe_at": _iso(profile.cooldown_probe_at),
         "probe_pending": bool(probe_at is not None and cooldown_seconds <= 0),
         "window_started_at": _iso(profile.window_started_at),
@@ -2021,6 +2037,137 @@ def _maybe_reset_window(session, profile: Profile, now: datetime) -> bool:
     return False
 
 
+def auth_lock_minutes() -> int:
+    """auth 실패 잠금의 재시험 대기시간(분). 설정값을 5~240분으로 제한."""
+    try:
+        value = int(get_app_settings().get("twitterAuthLockMinutes"))
+    except (TypeError, ValueError):
+        value = DEFAULT_AUTH_LOCK_MINUTES
+    return int(_clamp(value, AUTH_LOCK_MIN_MINUTES, AUTH_LOCK_MAX_MINUTES))
+
+
+def _maybe_release_auth_lock(session, profile: Profile, now: datetime) -> bool:
+    """시한이 지난 auth 잠금을 자동 해제한다(수집 시점 lazy 해제).
+
+    ``locked_until`` 이 없는 잠금은 사용자가 직접 건 수동 잠금으로 보고 건드리지 않는다.
+    """
+    if (profile.status or DEFAULT_PROFILE_STATUS) != PROFILE_STATUS_LOCKED:
+        return False
+    locked = _naive(profile.locked_until)
+    if locked is None or locked > now:
+        return False
+    profile.status = DEFAULT_PROFILE_STATUS
+    profile.locked_until = None
+    profile.last_error_kind = None
+    profile.cooldown_probe_at = now
+    _record_learning_event(session, profile, kind="auth_unlock", ended_at=now)
+    return True
+
+
+def lock_profile_for_auth(session, profile_id, source_id=None, minutes=None) -> dict | None:
+    """auth 계열 실패(AuthRequired 등)로 프로필을 '잠금' 상태로 만든다.
+
+    영구 잠금이 아니다: ``locked_until`` 이 지나면 다음 수집 주기에 자동으로 '정상'
+    으로 돌아가 쿠키로 다시 시험하고, 재로그인(쿠키 export) 성공 시에는 즉시 풀린다.
+    잠금 시각·사유는 ``last_error_at``/``last_error_kind='auth'`` 에 남는다.
+    """
+    profile = session.get(Profile, profile_id)
+    if profile is None:
+        return None
+    now = _now()
+    wait = int(minutes) if minutes else auth_lock_minutes()
+    profile.status = PROFILE_STATUS_LOCKED
+    profile.locked_until = now + timedelta(minutes=wait)
+    profile.last_error_at = now
+    profile.last_error_kind = "auth"
+    profile.consecutive_errors = int(profile.consecutive_errors or 0) + 1
+    profile.success_streak = 0
+    _record_learning_event(
+        session,
+        profile,
+        source_id=source_id,
+        kind="auth_lock",
+        cooldown_minutes=wait,
+        ended_at=now,
+    )
+    session.commit()
+    session.refresh(profile)
+    return profile_to_dict(session, profile)
+
+
+def release_profile_lock(session, profile_id, reason="relogin") -> dict | None:
+    """잠금을 즉시 해제한다(재로그인 성공 · 수동 해제).
+
+    '잠금' 상태만 '정상' 으로 되돌린다(사용자가 '중지' 등으로 둔 프로필은 건드리지 않음).
+    새 쿠키를 얻은 직후 호출되므로 연속 오류/잠금 시각을 초기화하고 다음 주기에 바로 시도한다.
+    """
+    profile = session.get(Profile, profile_id)
+    if profile is None:
+        return None
+    now = _now()
+    was_locked = (profile.status or DEFAULT_PROFILE_STATUS) == PROFILE_STATUS_LOCKED
+    if was_locked:
+        profile.status = DEFAULT_PROFILE_STATUS
+        profile.cooldown_probe_at = now
+        profile.last_error_kind = None
+    profile.locked_until = None
+    profile.consecutive_errors = 0
+    if was_locked:
+        _record_learning_event(
+            session, profile, kind="auth_unlock", ended_at=now,
+        )
+    session.commit()
+    session.refresh(profile)
+    return profile_to_dict(session, profile)
+
+
+def profile_lock_state(session, profile_id=None, group_id=None) -> dict:
+    """소스에 배정된 프로필(또는 그룹 구성원) 중 지금 쓸 수 없는 상태를 요약한다.
+
+    ``collect_with_failover`` 가 쿠키 없이 gallery-dl 을 실행해 인증 오류를
+    무한 반복하던 경로를 막기 위한 판정용. 잠금이 풀릴 시각(``resume_at``)도 알려준다.
+    """
+    profiles: list[Profile] = []
+    if profile_id:
+        single = session.get(Profile, profile_id)
+        if single is not None:
+            profiles.append(single)
+    elif group_id:
+        group = session.get(ProfileGroup, group_id)
+        if group is not None:
+            profiles = list(group.profiles)
+    now = _now()
+    blocked: list[dict] = []
+    resume_at = None
+    all_locked = bool(profiles)
+    for profile in profiles:
+        status = profile.status or DEFAULT_PROFILE_STATUS
+        if status == DEFAULT_PROFILE_STATUS:
+            all_locked = False
+            continue
+        if status != PROFILE_STATUS_LOCKED:
+            all_locked = False
+        locked = _naive(profile.locked_until)
+        if locked and locked > now:
+            resume_at = locked if resume_at is None else min(resume_at, locked)
+        blocked.append(
+            {
+                "id": profile.id,
+                "name": profile.name,
+                "status": status,
+                "locked_until": _iso(profile.locked_until),
+            }
+        )
+    return {
+        "configured": len(profiles),
+        "blocked": len(blocked),
+        "all_blocked": bool(profiles) and len(blocked) == len(profiles),
+        "all_locked": bool(profiles) and all_locked and len(blocked) == len(profiles),
+        "members": blocked,
+        "resume_at": _iso(resume_at),
+    }
+
+
 def _record_learning_event(
     session, profile, *, source_id=None, kind="", usage_delta=0, capacity_before=0,
     capacity_after=0, cooldown_minutes=0, rate_per_hour=0.0, started_at=None, ended_at=None,
@@ -2063,6 +2210,8 @@ def acquire_profile_for_group(session, group_id, site=None) -> dict | None:
     changed = False
     for profile in group.profiles:
         if _maybe_reset_window(session, profile, now):
+            changed = True
+        if _maybe_release_auth_lock(session, profile, now):
             changed = True
     if changed:
         session.commit()
@@ -2130,7 +2279,10 @@ def acquire_single_profile(session, profile_id) -> dict | None:
     if profile is None:
         return None
     now = _now()
-    if _maybe_reset_window(session, profile, now):
+    changed = _maybe_reset_window(session, profile, now)
+    if _maybe_release_auth_lock(session, profile, now):
+        changed = True
+    if changed:
         session.commit()
     if (profile.status or DEFAULT_PROFILE_STATUS) != DEFAULT_PROFILE_STATUS:
         return None

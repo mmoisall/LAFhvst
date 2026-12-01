@@ -188,6 +188,7 @@ _MIGRATIONS = {
         "success_streak": "INTEGER DEFAULT 0",
         "observed_recovery_minutes": "INTEGER",
         "last_error_kind": "VARCHAR(40)",
+        "locked_until": "DATETIME",
         "order_index": "INTEGER",
     },
     "profile_groups": {

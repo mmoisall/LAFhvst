@@ -55,6 +55,10 @@
       if (twitterKeys) {
         twitterKeys.checked = settings.twitterCanonicalKeys !== false;
       }
+      var authLock = document.getElementById("twitterAuthLockMinutesInput");
+      if (authLock && settings.twitterAuthLockMinutes != null) {
+        authLock.value = settings.twitterAuthLockMinutes;
+      }
       var dbThumbnails = document.getElementById("dbThumbnailsToggle");
       if (dbThumbnails) {
         dbThumbnails.checked = settings.dbThumbnails !== false;
@@ -244,6 +248,8 @@
       twitterCanonicalKeys: document.getElementById("twitterCanonicalKeysToggle")
         ? document.getElementById("twitterCanonicalKeysToggle").checked
         : true,
+      twitterAuthLockMinutes:
+        parseInt((document.getElementById("twitterAuthLockMinutesInput") || {}).value, 10) || 45,
       dbThumbnails: document.getElementById("dbThumbnailsToggle")
         ? document.getElementById("dbThumbnailsToggle").checked
         : true,
