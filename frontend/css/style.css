@@ -211,6 +211,11 @@
   --blur-16: 16px;
   --radius-20: 20px;
   --radius-4: 4px;
+  --radius-10: 10px;
+  --sp-40: 40px;
+  --sz-72: 72px;
+  --sz-420: 420px;
+  --fs-20: 20px;
 }
 
 * {

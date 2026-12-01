@@ -11,32 +11,32 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <script>/* 테마 FOUC 방지: 첫 페인트 전에 data-theme 적용 (js/theme.js 참조) */try{var __lafTheme=localStorage.getItem("lafhvst-theme");if(__lafTheme){document.documentElement.setAttribute("data-theme",__lafTheme);}}catch(e){}</script>
-  <link rel="stylesheet" href="css/style.css?v=86">
-  <link rel="stylesheet" href="css/themes.css?v=86">
+  <link rel="stylesheet" href="css/style.css?v=87">
+  <link rel="stylesheet" href="css/themes.css?v=87">
   <style>
     .pair-wrap {
-      max-width: 420px;
+      max-width: var(--sz-420);
       margin: 0 auto;
-      padding: 40px 20px calc(40px + var(--safe-bottom));
+      padding: var(--sp-40) var(--sp-20) calc(var(--sp-40) + var(--safe-bottom));
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: var(--sp-16);
     }
     .pair-card {
       background: var(--panel);
-      border: 1px solid var(--border);
+      border: var(--bw-thin) solid var(--border);
       border-radius: var(--radius);
-      padding: 20px;
+      padding: var(--sp-20);
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: var(--sp-12);
     }
     .pair-card h1 {
       margin: 0;
-      font-size: 20px;
+      font-size: var(--fs-20);
     }
     .pair-status {
-      font-size: 14px;
+      font-size: var(--fs-lg);
       color: var(--muted);
       white-space: pre-line;
     }
@@ -45,18 +45,18 @@
     .pair-paste {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: var(--sp-8);
     }
     .pair-paste textarea {
       width: 100%;
-      min-height: 72px;
-      padding: 10px;
-      border: 1px solid var(--border);
-      border-radius: 10px;
+      min-height: var(--sz-72);
+      padding: var(--sp-10);
+      border: var(--bw-thin) solid var(--border);
+      border-radius: var(--radius-10);
       background: var(--panel-2);
       color: var(--text);
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 12px;
+      font-size: var(--fs-sm);
       resize: vertical;
     }
     .pair-paste.hidden { display: none; }
@@ -80,9 +80,9 @@
     </section>
   </main>
 
-  <script src="js/pairing.js?v=86"></script>
-  <script src="js/e2e.js?v=86"></script>
-  <script src="js/theme.js?v=86"></script>
+  <script src="js/pairing.js?v=87"></script>
+  <script src="js/e2e.js?v=87"></script>
+  <script src="js/theme.js?v=87"></script>
   <script>
     (function () {
       "use strict";

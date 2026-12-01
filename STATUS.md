@@ -111,6 +111,13 @@
   - **회귀 차단**: `--radius-xs..xl`은 `themes.css`가 paper(2/3/4/5/6px)·terminal(0/2/2/3/4px) 테마에서 재정의한다. recommend.html은 `style.css → recommend.css → themes.css` 순으로 로드해 테마 값이 최종 승리하므로, 리터럴을 `--radius-sm`으로 바꾸면 paper에서 4px→3px로 바뀐다. 초안의 `.wb-util-card code` 치환 1건이 검증 스크립트에 적발되어 테마 불변 신규 토큰 `--radius-4`로 교체. recommend.css 본문은 테마 가변 토큰을 신규 참조하지 않는다(0건).
   - 검증: **var() 전개 선언값 대조** — 캐스케이드 순서(themes 마지막) 기준 924개 선언 전수 비교, 해석값 diff 0 / 선언 수 동일 / 미정의 토큰 참조 0. `node --check` JS 21파일 실패 0, `pytest tests -q` **163 passed**, CSS brace 균형 559/559·189/189, CRLF 단일(LF 혼입 0). 18080 스모크는 정적 값 대조로 대체해 생략(서버 기동 없음).
   - 캐시 v86(3페이지 31참조, v85 잔여 0)·sw `shell-v25`.
+
+- 2026-12-01 18:11 KST — 개선안 v20 반영 (절감 모드: 게이트 1회 묶음). pair.html 인라인 스타일 리터럴 토큰화.
+  - `(v20)` `pair.html` 인라인 `<style>` px 리터럴 16 → 0 (14줄). `--sz-420`(max-width), `--sp-40/20/16/12/10/8`, `--bw-thin`, `--fs-20/--fs-lg/--fs-sm`, `--sz-72`(min-height), `--radius-10`. `calc(40px + var(--safe-bottom))`는 `calc(var(--sp-40) + ...)`로 유지.
+  - style.css 추가분: `--sp-40`, `--sz-72`, `--sz-420`, `--fs-20`, `--radius-10` (모두 themes.css 미정의 → 테마 불변, 기존 값 불변).
+  - `border-radius: 10px`는 `--radius-xl`(10px) 대신 `--radius-10` 사용 — `--radius-xl`은 paper(6px)/terminal(4px) 테마에서 재정의되므로 v19와 동일한 회귀를 피한다.
+  - 검증: pair.html 캐스케이드(style → themes) 기준 34개 선언 var() 전개 대조 **diff 0**, 미정의 토큰 0. `node --check` JS 21파일 실패 0, `pytest tests -q` **163 passed**, brace 559/559·189/189·72/72, CRLF 단일.
+  - 캐시 v87(31참조, v86 잔여 0)·sw `shell-v26`. 잔여 raw px는 `themes.css`(테마 정의 원본 151)와 `recommend.css`의 `env()` 폴백 2건·`.sr-only` `-1px` 1건뿐.
 ## 점검이력 (7h)
 - 2026-11-13 07:30 재확인 — settings/diag 200, pid 29828. pool 3회 샘플 `in_use 1→2→3→2→2`, 세션 나이 ≤3.2s, `slow 0` → 장기 점유/누수 없음. 원인은 UI 폴링(`/api/settings`·`/api/watcher/status`·`/api/watcher/events?since=2`)이 `server.out`에 연속 기록됨. 스케줄러 0/8, 큐 0, gallery-dl 0. `server.err` 4줄 유지. 조치 없음.
 - 2026-11-13 07:00 #39 — settings/diag 200. **pool**: `checkout 13,289,035 == checkin 13,289,035`, `in_use 0`, `slow 0`, `open_connections []` → 누수 0. 스케줄러 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 4줄(기동만, reset 0), `server.out` 500 0. `gallery-dl_error.log` 1.45MB. 디스크 C 679G·D 538G. 코드 변경 없음.
