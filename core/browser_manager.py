@@ -134,6 +134,11 @@ def build_launch_options(
         "timezone_id": "Asia/Seoul",
         "viewport": None,
     }
+    if not headless:
+        # Python API 에서 viewport=None 은 "기본 1280x720 뷰포트" 를 뜻한다(에뮬레이션 비활성화 아님).
+        # 실제 창이 1280x720 보다 작으면 페이지가 창보다 커져 오른쪽/아래가 잘린다.
+        # 로그인 브라우저는 실제 창 크기를 그대로 쓰도록 뷰포트 에뮬레이션을 끈다.
+        options["no_viewport"] = True
     if headless:
         # 헤드리스에서 UA에 HeadlessChrome이 노출되는 것을 막는다(감시 브라우저용)
         major = _installed_chrome_major() or "154"
