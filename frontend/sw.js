@@ -13,7 +13,7 @@
  */
 
 // 셸이 바뀐 병합 릴리스: v24(UI 병합) 를 넘어 v25 로 올린다(기기 감사·이름 변경, api.js ?v=85, remote.js ?v=84, style.css ?v=85).
-var SHELL_CACHE = "lafhvst-shell-v25";
+var SHELL_CACHE = "lafhvst-shell-v26";
 var IMAGE_CACHE = "lafhvst-img-v1";
 var IMAGE_LIMIT = 150;
 var CACHE_PREFIX = "lafhvst-";

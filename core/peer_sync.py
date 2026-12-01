@@ -45,6 +45,8 @@ CONFLICT_POLICIES = ("skip", "pull", "push")
 RESUME_PROBE_MIN = 1024 * 1024
 # 전송 중 진행률(바이트) 알림 간격 — 이보다 자주 알리면 UI 폴링보다 빨라 의미가 없다.
 BYTES_EMIT_SECONDS = 0.5
+# 전송 속도/남은 시간을 잴 때 되돌아보는 시간 창(초). 짧으면 들쭉날쭉하고, 길면 둔해진다.
+RATE_WINDOW_SECONDS = 4.0
 
 
 class PeerError(RuntimeError):
@@ -980,6 +982,32 @@ def _byte_notifier(callback, interval: float = BYTES_EMIT_SECONDS):
     return notify
 
 
+def byte_rate(done: int, total: int, now: float, samples: list) -> tuple[float, float]:
+    """전송 바이트 표본에서 초당 속도와 남은 시간(초)을 계산한다.
+
+    ``samples`` 는 ``[(시각, 바이트)]`` 목록으로 호출 사이에 유지된다(호출자가 소유).
+    파일이 바뀌어 ``done`` 이 줄거나 시계가 되돌아가면 표본을 비우고 새로 잰다.
+    표본이 하나뿐이거나 속도를 알 수 없으면 ``(0.0, 0.0)`` — UI 는 이때 표시를 생략한다.
+    """
+    done = max(0, int(done))
+    total = max(0, int(total))
+    if samples and (done < samples[-1][1] or now < samples[-1][0]):
+        samples.clear()
+    samples.append((now, done))
+    while len(samples) > 2 and now - samples[0][0] > RATE_WINDOW_SECONDS:
+        samples.pop(0)
+    rate = 0.0
+    if len(samples) >= 2:
+        first_at, first_done = samples[0]
+        elapsed = now - first_at
+        if elapsed > 0:
+            rate = max(0.0, (done - first_done) / elapsed)
+    if rate <= 0:
+        return (0.0, 0.0)
+    eta = max(0.0, (total - done) / rate) if total > done else 0.0
+    return (rate, eta)
+
+
 # ------------------------------------------------------------------ 동기화 실행
 def _emit(progress, **event) -> None:
     if progress is None:
@@ -1198,8 +1226,10 @@ def sync_peer(
     def byte_report(phase: str, site: str, key: str, rel: str, step: int, total_files: int, size: int):
         """파일 하나를 옮기는 동안의 진행률 콜백(바이트 기준)."""
         label = "당겨오기 " if phase == "pull" else "밀어주기 "
+        samples: list = []
 
         def report(done: int, total: int) -> None:
+            rate, eta = byte_rate(done, total or size, time.monotonic(), samples)
             _emit(
                 progress,
                 phase=phase,
@@ -1211,6 +1241,8 @@ def sync_peer(
                 message=label + rel,
                 bytes_done=done,
                 bytes_total=total or size,
+                bytes_per_sec=int(rate),
+                eta_seconds=int(eta),
             )
 
         return report
@@ -1223,10 +1255,18 @@ def sync_peer(
         except Exception:  # 중지 판정이 실패해도 동기화는 계속한다.
             return False
 
+    def pending_keys_from(index: int) -> list[str]:
+        """``index`` 번째 소스부터 남은 소스 키 — '이어서 동기화' 의 필터로 쓴다.
+
+        진행 중이던 소스도 포함한다(남은 파일부터 다시 확인하므로 안전하다).
+        """
+        return [text for text in (key_text(pair[0]) for pair in pairs[index:]) if text]
+
     for index, (local_item, remote_item) in enumerate(pairs):
         if stopping():
             report["cancelled"] = True
             report["pending_sources"] = total_pairs - index
+            report["pending_keys"] = pending_keys_from(index)
             break
         site = str(local_item.get("site") or "").strip()
         key = str(local_item.get("key") or "")
@@ -1292,6 +1332,7 @@ def sync_peer(
                     report["cancelled"] = True
                     report["pending_files"] = (len(planned_pull) - step + 1) + len(planned_push)
                     report["pending_sources"] = total_pairs - index - 1
+                    report["pending_keys"] = pending_keys_from(index)
                     break
                 dest = safe_join(directory, item["rel"])
                 if dest is None:
@@ -1326,6 +1367,7 @@ def sync_peer(
                     report["cancelled"] = True
                     report["pending_files"] = len(planned_push) - step + 1
                     report["pending_sources"] = total_pairs - index - 1
+                    report["pending_keys"] = pending_keys_from(index)
                     break
                 src = safe_join(directory, item["rel"])
                 if src is None:

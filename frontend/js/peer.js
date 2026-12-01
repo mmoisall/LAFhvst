@@ -102,6 +102,18 @@
     return n.toFixed(1) + " " + units[i];
   }
 
+  function fmtDuration(value) {
+    var seconds = Math.max(0, Math.round(Number(value) || 0));
+    if (seconds < 60) {
+      return seconds + "초";
+    }
+    var minutes = Math.floor(seconds / 60);
+    if (minutes < 60) {
+      return minutes + "분 " + (seconds % 60) + "초";
+    }
+    return Math.floor(minutes / 60) + "시간 " + (minutes % 60) + "분";
+  }
+
   function maskToken(token) {
     var text = String(token || "");
     if (!text) {
@@ -1301,6 +1313,14 @@
     if (transfer) {
       var inner = Math.min(1, bytesDone / bytesTotal);
       parts.push(fmtBytes(bytesDone) + " / " + fmtBytes(bytesTotal) + " (" + Math.round(inner * 100) + "%)");
+      var rate = Number(progress.bytes_per_sec || 0);
+      var eta = Number(progress.eta_seconds || 0);
+      if (rate > 0) {
+        parts.push(fmtBytes(rate) + "/s");
+        if (eta > 0) {
+          parts.push("남은 " + fmtDuration(eta));
+        }
+      }
       // 전체 진행률 = 끝난 파일 + 지금 파일의 전송 비율
       var base = Math.max(0, doneFiles - 1);
       ratio = files > 0 ? (base + inner) / files : inner;
@@ -1487,6 +1507,13 @@
     if (report.cancel_note) {
       policyText = (policyText ? policyText + " · " : "") + report.cancel_note;
     }
+    // 중지된 친구 동기화는 남은 소스만 다시 실행할 수 있게 버튼을 붙인다.
+    var resumeBtnHtml = "";
+    var resumeMatch = /^friend:(\d+)$/.exec(String(peer.id || ""));
+    if (resumeMatch && report.cancelled && (report.pending_keys || []).length) {
+      resumeBtnHtml = '<button class="btn peer-resume-btn" data-friend="' + resumeMatch[1] + '">' +
+        "이어서 동기화 (" + fmtNumber(report.pending_keys.length) + " 소스)</button>";
+    }
 
     return '<article class="peer-report-card">' +
       '<header class="peer-report-head"><div><b>' +
@@ -1498,6 +1525,7 @@
       reportTotalsHtml(report) +
       (policyText ? '<p class="muted">' + escapeHtml(policyText) + "</p>" : "") +
       (report.resume_hint ? '<p class="muted">' + escapeHtml(report.resume_hint) + "</p>" : "") +
+      (resumeBtnHtml ? '<p class="peer-resume-row">' + resumeBtnHtml + "</p>" : "") +
       errorsHtml +
       adoptedHtml +
       skippedHtml +
@@ -2264,6 +2292,10 @@
     if (stop) {
       stop.addEventListener("click", stopFriendSync);
     }
+    var reportBox = byId("friendReport");
+    if (reportBox) {
+      reportBox.addEventListener("click", handleReportClick);
+    }
   }
 
   function stopFriendSync() {
@@ -2290,6 +2322,55 @@
     }).catch(function (error) {
       showToast(error.message || "중지 요청 실패", "error");
     });
+  }
+
+  function resumeKeysFor(friendId) {
+    // 중지된 마지막 보고서가 남긴 소스 키 — 이어서 동기화의 필터로 쓴다.
+    var sync = (state.status && state.status.sync) || {};
+    var wrap = sync.report || {};
+    var target = "friend:" + friendId;
+    var keys = [];
+    (wrap.reports || []).some(function (report) {
+      var peer = (report && report.peer) || {};
+      if (peer.id === target && report.cancelled && (report.pending_keys || []).length) {
+        keys = report.pending_keys.slice();
+        return true;
+      }
+      return false;
+    });
+    return keys;
+  }
+
+  function resumeFriendSync(button) {
+    var friendId = parseInt(button.getAttribute("data-friend"), 10);
+    if (!friendId) {
+      return;
+    }
+    var keys = resumeKeysFor(friendId);
+    if (!keys.length) {
+      showToast("이어서 진행할 소스가 없습니다. 다시 동기화해 주세요.", "info");
+      return;
+    }
+    button.disabled = true;
+    window.API.friendSync(friendId, { sites: keys }).then(function (result) {
+      if (result && result.ok) {
+        showToast("남은 " + fmtNumber(keys.length) + "개 소스를 이어서 동기화합니다.", "info");
+      } else if (result && result.error) {
+        showToast(result.error, "error");
+      }
+      return reload();
+    }).catch(function (error) {
+      button.disabled = false;
+      showToast(error.message || "이어서 동기화 실패", "error");
+    });
+  }
+
+  function handleReportClick(event) {
+    var target = event.target;
+    var button = target && target.closest ? target.closest(".peer-resume-btn") : null;
+    if (button) {
+      resumeFriendSync(button);
+    }
   }
 
   function bindAdvanced() {

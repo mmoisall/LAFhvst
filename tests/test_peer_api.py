@@ -2144,3 +2144,85 @@ def test_peer_sync_stop_endpoint_controls_manual_run(local_client):
         server._PEER_STATE["running"] = False
         server._PEER_STATE["stop_requested"] = False
 
+
+
+# ---------------------------------------------------------------- 속도/남은 시간
+def test_byte_rate_reports_speed_and_eta():
+    """표본 두 개면 초당 속도와 남은 시간이 나온다."""
+    samples = []
+    assert peer_sync.byte_rate(0, 1000, 0.0, samples) == (0.0, 0.0)
+    rate, eta = peer_sync.byte_rate(250, 1000, 1.0, samples)
+    assert rate == 250.0
+    assert eta == 3.0
+
+
+def test_byte_rate_ignores_stalled_and_restarts_on_new_file():
+    """속도가 0이면 표시하지 않고, 파일이 바뀌어 바이트가 줄면 다시 잰다."""
+    samples = []
+    peer_sync.byte_rate(100, 100, 0.0, samples)
+    assert peer_sync.byte_rate(100, 100, 1.0, samples) == (0.0, 0.0)
+
+    rate, eta = peer_sync.byte_rate(10, 60, 2.0, samples)
+    assert rate == 0.0 and eta == 0.0  # 새 파일의 첫 표본
+    rate, eta = peer_sync.byte_rate(40, 60, 3.0, samples)
+    assert rate == 30.0
+    assert eta == 0.0 or eta <= 1.0
+
+
+def test_byte_rate_clips_samples_to_window():
+    """창(4초)보다 오래된 표본은 버려 최근 속도만 반영한다."""
+    samples = []
+    assert peer_sync.byte_rate(0, 10_000, 0.0, samples)[0] == 0.0
+    assert peer_sync.byte_rate(1_000, 10_000, 5.0, samples)[0] == 200.0
+    assert peer_sync.byte_rate(9_000, 10_000, 6.0, samples)[0] == 8000.0
+
+
+def test_sync_peer_emits_speed_and_eta_fields(stub_server, tmp_path, monkeypatch):
+    """진행 이벤트에 속도/남은 시간 필드가 실린다(표본이 적으면 0)."""
+    url, httpd = stub_server
+    httpd.manifest_files = [{"rel": "a.jpg", "kind": "media", "size": 3}]
+
+    class _Session:
+        def close(self):
+            pass
+
+    pairs = _cancellable_pairs(tmp_path)
+    monkeypatch.setattr(peer_sync, "get_session", lambda: _Session())
+    monkeypatch.setattr(peer_sync, "local_sources", lambda session: [])
+    monkeypatch.setattr(peer_sync, "match_sources", lambda local, remote: (pairs, [], []))
+
+    events = []
+    peer_sync.sync_peer(
+        {"id": 7, "name": "stub", "url": url, "token": OWNER_TOKEN},
+        {"pull": True, "push": False, "timeout": 5.0},
+        progress=events.append,
+    )
+
+    byte_events = [item for item in events if item.get("bytes_total")]
+    assert byte_events
+    for event in byte_events:
+        assert isinstance(event.get("bytes_per_sec"), int)
+        assert isinstance(event.get("eta_seconds"), int)
+
+
+def test_cancel_report_lists_pending_keys(stub_server, tmp_path, monkeypatch):
+    """중지 보고서가 남은 소스 키를 알려 준다(이어서 동기화의 필터)."""
+    url, httpd = stub_server
+
+    class _Session:
+        def close(self):
+            pass
+
+    pairs = _cancellable_pairs(tmp_path)
+    monkeypatch.setattr(peer_sync, "get_session", lambda: _Session())
+    monkeypatch.setattr(peer_sync, "local_sources", lambda session: [])
+    monkeypatch.setattr(peer_sync, "match_sources", lambda local, remote: (pairs, [], []))
+
+    report = peer_sync.sync_peer(
+        {"id": 7, "name": "stub", "url": url, "token": OWNER_TOKEN},
+        {"pull": True, "push": False, "timeout": 5.0},
+        should_stop=lambda: True,
+    )
+
+    assert report["cancelled"] is True
+    assert report["pending_keys"] == [peer_sync.key_text(pairs[0][0])]
