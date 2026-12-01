@@ -1931,6 +1931,10 @@ body.drag-multiple .db-item.drag-source {
   font-size: var(--fs-sm);
 }
 
+.profile-site {
+  font-size: var(--fs-lg);
+}
+
 .profile-path {
   overflow: hidden;
   text-overflow: ellipsis;
