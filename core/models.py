@@ -3030,6 +3030,108 @@ class FriendRequest(Base):
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class Artist(Base):
+    """작가(아티스트) 마스터.
+
+    확정 설계(2026-12-01 사용자 정정):
+    - 지역 분류는 별도 컬럼이 아니라 ``artist_tags``(namespace='region') 태그다.
+      지역 미상은 "미분류" 태그를 남기지 않고 **태그 없음**으로 표현하며, 조회는
+      태그 부재로 처리한다(나중에 확정되면 태그만 추가).
+    - 상태는 태그가 아니라 이 테이블의 단일 enum(ACTIVE/ENDED/DELETED/RISK)이다.
+      상호배타이고 기계가 갱신한다. RISK 는 수집주기 단축 트리거,
+      ENDED·DELETED 는 수집 중단 트리거다.
+    - ``source``(human/auto) · ``review_status``(pending/approved/rejected) ·
+      ``confidence``(0..1) 로 출처·검토 상태·신뢰도를 남긴다.
+    """
+
+    __tablename__ = "artists"
+    __table_args__ = (
+        UniqueConstraint("dedupe_key", name="uq_artists_dedupe_key"),
+        Index("ix_artists_status", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(255), default="")
+    """표시 이름(원본 표기 유지)."""
+    dedupe_key: Mapped[str] = mapped_column(String(255), default="")
+    """동일인 판별용 정규화 키(공백·대소문자·구분기호 통일). 유일."""
+    status: Mapped[str] = mapped_column(String(16), default="ACTIVE")
+    """ACTIVE / ENDED / DELETED / RISK — 단일값·상호배타."""
+    status_changed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    status_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    """상태를 바꾼 근거(계정 소실 감지, 삭제 위험 감지 등)."""
+    confidence: Mapped[float] = mapped_column(Float, default=1.0)
+    source: Mapped[str] = mapped_column(String(16), default="human")
+    review_status: Mapped[str] = mapped_column(String(16), default="approved")
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+    accounts: Mapped[list["ArtistAccount"]] = relationship(
+        back_populates="artist", cascade="all, delete-orphan"
+    )
+    tags: Mapped[list["ArtistTag"]] = relationship(
+        back_populates="artist", cascade="all, delete-orphan"
+    )
+
+
+class ArtistAccount(Base):
+    """작가의 사이트 계정(작가 1 : 계정 N). 계정은 한 작가에만 붙는다."""
+
+    __tablename__ = "artist_accounts"
+    __table_args__ = (
+        UniqueConstraint("site", "account_key", name="uq_artist_accounts_site_key"),
+        Index("ix_artist_accounts_artist", "artist_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    artist_id: Mapped[int] = mapped_column(
+        ForeignKey("artists.id", ondelete="CASCADE"), nullable=False
+    )
+    site: Mapped[str] = mapped_column(String(100), default="")
+    account_key: Mapped[str] = mapped_column(String(200), default="")
+    url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    confidence: Mapped[float] = mapped_column(Float, default=1.0)
+    source: Mapped[str] = mapped_column(String(16), default="human")
+    review_status: Mapped[str] = mapped_column(String(16), default="approved")
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+    artist: Mapped["Artist"] = relationship(back_populates="accounts")
+
+
+class ArtistTag(Base):
+    """작가 태그. 지역 분류(namespace='region')가 1단계 용도다.
+
+    ``source`` 는 human(사람 확정) / auto(자동 분류 워커 제안) 두 값만 쓴다.
+    auto 태그는 승인 전까지 확정 태그와 구분되고, 승인 시 human 으로 전환된다.
+    상태(ACTIVE/ENDED/DELETED/RISK)는 태그가 아니라 ``artists.status`` 다.
+    """
+
+    __tablename__ = "artist_tags"
+    __table_args__ = (
+        UniqueConstraint(
+            "artist_id", "namespace", "value", name="uq_artist_tags_artist_ns_value"
+        ),
+        Index("ix_artist_tags_namespace_value", "namespace", "value"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    artist_id: Mapped[int] = mapped_column(
+        ForeignKey("artists.id", ondelete="CASCADE"), nullable=False
+    )
+    namespace: Mapped[str] = mapped_column(String(40), default="region")
+    value: Mapped[str] = mapped_column(String(80), default="")
+    source: Mapped[str] = mapped_column(String(16), default="human")
+    confidence: Mapped[float] = mapped_column(Float, default=1.0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+    artist: Mapped["Artist"] = relationship(back_populates="tags")
+
+
 def normalize_twitter_source(session, source: Source, directory: str | None = None) -> bool:
     """Rewrite one Twitter source key to `handle(id)` when both parts are known."""
     if source is None or (source.site or "").lower() not in ("twitter", "x"):
