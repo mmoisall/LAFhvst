@@ -709,17 +709,21 @@ def classify_error(errors) -> str:
     return "other"
 
 
-async def wait_process_streaming(process, timeout: int | None = None, rate_limit_probe=None) -> dict:
+async def wait_process_streaming(
+    process, timeout: int | None = None, rate_limit_probe=None, on_line=None
+) -> dict:
     """stdout/stderr를 한 줄씩 읽으며 진행 중 한도 초과(Code 88)를 조기 감지한다.
 
     감지 즉시 프로세스를 종료(kill)하여 남은 요청을 차단하고,
     수집된 출력으로 gallery-dl 결과를 파싱한다.
+    `on_line` 은 stdout 줄 단위 진행 콜백(다운로드/건너뜀 집계용)이다.
+    stderr 는 오류 로그라 집계 대상이 아니다.
     """
     stdout_lines: list[str] = []
     stderr_lines: list[str] = []
     state = {"rate_limited": False}
 
-    async def _read(stream, sink):
+    async def _read(stream, sink, progress: bool = False):
         if stream is None:
             return
         while True:
@@ -731,6 +735,11 @@ async def wait_process_streaming(process, timeout: int | None = None, rate_limit
                 break
             text = raw.decode("utf-8", "replace")
             sink.append(text)
+            if progress and on_line is not None:
+                try:
+                    on_line(text)
+                except Exception:  # 진행 콜백 실패가 수집을 막지 않도록
+                    pass
             if rate_limit_probe and not state["rate_limited"] and rate_limit_probe(text):
                 state["rate_limited"] = True
                 try:
@@ -738,7 +747,7 @@ async def wait_process_streaming(process, timeout: int | None = None, rate_limit
                 except (ProcessLookupError, RuntimeError):
                     pass
 
-    readers = [asyncio.create_task(_read(process.stdout, stdout_lines))]
+    readers = [asyncio.create_task(_read(process.stdout, stdout_lines, progress=True))]
     if process.stderr is not None:
         readers.append(asyncio.create_task(_read(process.stderr, stderr_lines)))
     timed_out = False
@@ -972,6 +981,7 @@ async def collect_with_failover(
     limit_rate: str | None = None,
     metadata_yaml: bool = False,
     cancel_token: "CancelToken | None" = None,
+    on_line=None,
 ) -> dict:
     """단일 소스 수집을 프로파일 로테이션과 유기적 한도 학습 루프로 감싼다.
 
@@ -1056,7 +1066,9 @@ async def collect_with_failover(
             if on_started is not None:
                 await on_started(source.get("id"), command)
             try:
-                result = await wait_process_streaming(process, rate_limit_probe=is_rate_limit_text)
+                result = await wait_process_streaming(
+                    process, rate_limit_probe=is_rate_limit_text, on_line=on_line
+                )
             finally:
                 if cancel_token is not None:
                     cancel_token.unbind(process)

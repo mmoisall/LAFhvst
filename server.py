@@ -233,6 +233,9 @@ _tasks: set = set()
 # semaphore 를 보유해 실제로 실행 중인 소스. `_running` 은 세마포어 대기까지 포함한다.
 _active: set[int] = set()
 
+# 실행 중 소스의 진행 상황(다운로드/건너뜀 집계). 대시보드 폴링이 읽는다.
+_progress: dict[int, dict] = {}
+
 _collect_sem: asyncio.Semaphore | None = None
 _collect_sem_limit: int | None = None
 
@@ -1910,17 +1913,18 @@ def _build_dashboard() -> dict:
     name_by_id = {row["id"]: row.get("name") for row in sources}
 
     # 작업 큐: 실행 중(세마포어 보유) + 대기(_running 이지만 아직 시작 전)
-    queue = [
-        {
+    queue = []
+    for sid in running_ids:
+        is_running = sid in active_set
+        token = _cancel_tokens.get(sid)
+        item = {
             "id": sid,
             "name": name_by_id.get(sid) or ("소스 #%d" % sid),
-            "state": "running" if sid in active_set else "queued",
-            "stopping": bool(
-                _cancel_tokens.get(sid) is not None and _cancel_tokens[sid].cancelled
-            ),
+            "state": "running" if is_running else "queued",
+            "stopping": bool(token is not None and token.cancelled),
         }
-        for sid in running_ids
-    ]
+        item.update(_queue_progress(sid, is_running))
+        queue.append(item)
 
     # 다음 순번: 서버 스케줄러 upcoming 재사용
     sched = scheduler_status()
@@ -3682,6 +3686,54 @@ def _warn_auth_setup(source, profile_id, source_id) -> None:
     )
 
 
+def _expected_item_count(source_id: int) -> int:
+    """이전 실행에서 처리한 아이템 수(진행률 추정 분모). 없으면 0."""
+    session = get_session()
+    try:
+        row = (
+            session.execute(
+                select(models.GdlErrorLog)
+                .where(models.GdlErrorLog.source_id == source_id)
+                .where(models.GdlErrorLog.level == "SUCCESS")
+                .where(models.GdlErrorLog.category == "run")
+                .order_by(models.GdlErrorLog.id.desc())
+                .limit(1)
+            )
+            .scalars()
+            .first()
+        )
+        raw_context = getattr(row, "context", None) if row is not None else None
+    finally:
+        session.close()
+    if not raw_context:
+        return 0
+    try:
+        context = json.loads(raw_context)
+    except (TypeError, ValueError):
+        return 0
+    try:
+        return max(0, int((context or {}).get("items_processed") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _queue_progress(source_id: int, is_running: bool) -> dict:
+    """작업 큐 항목의 진행 정보(다운로드 수 + 이전 실행 기준 추정 진행률)."""
+    progress = _progress.get(source_id) or {}
+    downloaded = max(0, int(progress.get("downloaded") or 0))
+    processed = max(0, int(progress.get("processed") or 0))
+    expected = max(0, int(progress.get("expected") or 0))
+    percent = None
+    if is_running and expected > 0 and processed > 0:
+        percent = min(99, int(round(processed * 100.0 / expected)))
+    return {
+        "downloaded": downloaded,
+        "processed": processed,
+        "expected": expected,
+        "percent": percent,
+    }
+
+
 async def _collect_source(source_id: int, overrides: dict | None = None) -> dict:
     if source_id in _running:
         return {"id": source_id, "status": "running"}
@@ -3769,6 +3821,31 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
         async def _log_errors(sid, errors):
             await asyncio.to_thread(error_logger.log_errors, sid, errors)
 
+        progress = {
+            "downloaded": 0,
+            "skipped": 0,
+            "processed": 0,
+            "expected": await asyncio.to_thread(_expected_item_count, source_id),
+        }
+        _progress[source_id] = progress
+
+        def _on_line(line: str) -> None:
+            """gallery-dl 출력 한 줄 → 다운로드/건너뜀 집계.
+
+            `# <path>` 는 건너뜀(이미 존재·필터), 그 외 경로 한 줄은 다운로드 완료다.
+            `[site][level] ...` 로그 줄은 집계에서 제외한다.
+            """
+            text = (line or "").strip()
+            if not text:
+                return
+            if text.startswith("#"):
+                progress["skipped"] += 1
+            elif text.startswith("[") or text.startswith("{"):
+                return
+            else:
+                progress["downloaded"] += 1
+            progress["processed"] = progress["downloaded"] + progress["skipped"]
+
         retry_delay = float(config.get("retry_delay") if config.get("retry_delay") is not None
                             else models.item_retry_delay())
         max_retries = int(config.get("max_retries") if config.get("max_retries") is not None else 2)
@@ -3792,6 +3869,7 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
                 limit_rate=limit_rate_val,
                 metadata_yaml=bool(config.get("metadata_yaml", gdl_defaults.get("metadata_yaml"))),
                 cancel_token=cancel_token,
+                on_line=_on_line,
             )
             if engine.get("ok") or engine.get("cancelled"):
                 break
@@ -3912,6 +3990,8 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
                     "attempts": engine.get("attempts"),
                     "profile": (engine.get("profile") or {}).get("name"),
                     "directory": directory,
+                    "items_processed": progress["processed"],
+                    "items_downloaded": progress["downloaded"],
                 },
             )
             await _notify(
@@ -3994,6 +4074,7 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
         _active.discard(source_id)
         _cancel_tokens.pop(source_id, None)
         _running.discard(source_id)
+        _progress.pop(source_id, None)
 
 
 @app.get("/api/explorer/running")

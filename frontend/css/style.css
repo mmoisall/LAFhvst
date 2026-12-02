@@ -556,6 +556,60 @@ body.home-view .app {
   flex: 0 0 auto;
 }
 
+.queue-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-progress {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  flex: 0 0 auto;
+}
+
+.queue-bar {
+  position: relative;
+  overflow: hidden;
+  width: var(--sz-76);
+  height: var(--sz-5);
+  background: var(--border);
+  border-radius: var(--radius-pill);
+}
+
+.queue-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent, #7dd3fc);
+  border-radius: inherit;
+  transition: width var(--dur-base) var(--ease);
+}
+
+.queue-bar.indeterminate::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 40%;
+  background: var(--accent, #7dd3fc);
+  border-radius: var(--radius-pill);
+  animation: queue-bar-slide 1.2s var(--ease-linear) infinite;
+}
+
+.queue-stat {
+  font-size: var(--fs-xs);
+  color: var(--muted, #94a3b8);
+  white-space: nowrap;
+}
+
+@keyframes queue-bar-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(250%); }
+}
+
 @keyframes spin {
   to { transform: var(--tf-spin); }
 }

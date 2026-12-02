@@ -260,7 +260,7 @@ def test_collect_runs_normally_when_profile_is_usable(monkeypatch, tmp_path, pro
 
         return _Process()
 
-    async def fake_wait(process, rate_limit_probe=None):
+    async def fake_wait(process, rate_limit_probe=None, on_line=None):
         return {"returncode": 0, "stdout": "", "stderr": "", "timeout": False}
 
     monkeypatch.setattr(gdl_executor, "start_process", fake_start_process)

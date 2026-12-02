@@ -233,6 +233,19 @@
   }
 
   // -------------------------------------------------------- Live queue
+  function queueProgress(item) {
+    var downloaded = Math.max(0, Number(item.downloaded) || 0);
+    var percent = (item.percent == null) ? null : Math.max(0, Math.min(99, item.percent));
+    var label = "↓ " + downloaded + "개" + (percent == null ? "" : " · " + percent + "%");
+    var fill = percent == null
+      ? ""
+      : '<span class="queue-bar-fill" style="width:' + percent + '%"></span>';
+    return '<span class="queue-progress">' +
+      '<span class="queue-bar' + (percent == null ? " indeterminate" : "") + '">' + fill + '</span>' +
+      '<span class="queue-stat">' + label + '</span>' +
+      '</span>';
+  }
+
   function renderQueue(live) {
     var box = byId("liveQueueList");
     if (!box) {
@@ -257,6 +270,7 @@
       return '<div class="queue-item">' +
         (isRunning ? '<span class="mini-spinner"></span>' : '') +
         '<span class="queue-name">' + esc(item.name || item.id) + '</span>' +
+        (isRunning ? queueProgress(item) : '') +
         badge + stopBtn + '</div>';
     }).join("");
   }
