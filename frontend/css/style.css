@@ -1932,7 +1932,7 @@ body.drag-multiple .db-item.drag-source {
 }
 
 .profile-site {
-  font-size: var(--fs-lg);
+  font-size: var(--fs-2xl);
 }
 
 .profile-path {
@@ -3939,13 +3939,9 @@ body.remote-mode #serverModeBtn {
 /* 모바일 하단 내비게이션이 화면 밖으로 잘리지 않게 */
 @media (max-width: 560px) {
   .nav-track {
+    flex-wrap: wrap;
+    justify-content: center;
     max-width: calc(100vw - 16px);
-    gap: 2px;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .nav-track::-webkit-scrollbar {
-    display: none;
   }
   .nav-btn {
     padding: 9px 8px;
