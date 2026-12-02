@@ -125,6 +125,35 @@
     return ' title="' + escapeHtml(text) + '"';
   }
 
+  var SITE_HOME_URL = {
+    twitter: "https://x.com",
+    pixiv: "https://www.pixiv.net",
+    bluesky: "https://bsky.app",
+    tumblr: "https://www.tumblr.com",
+    instagram: "https://www.instagram.com",
+    naver: "https://blog.naver.com",
+    naverwebtoon: "https://comic.naver.com",
+    deviantart: "https://www.deviantart.com",
+    artstation: "https://www.artstation.com",
+    furaffinity: "https://www.furaffinity.net",
+    e621: "https://e621.net",
+    danbooru: "https://danbooru.donmai.us",
+    gelbooru: "https://gelbooru.com",
+    sankaku: "https://sankakucomplex.com",
+    baraag: "https://baraag.net",
+    kemono: "https://kemono.cr",
+    "the-collection": "https://the-collection.booru.org",
+    rule34: "https://rule34.xxx"
+  };
+
+  function siteIconHtml(site) {
+    if (!site || !(window.DBExplorer && window.DBExplorer.siteChipHtml)) {
+      return "";
+    }
+    var url = SITE_HOME_URL[String(site).toLowerCase()] || "";
+    return window.DBExplorer.siteChipHtml(site, url);
+  }
+
   function kindLabel(kind) {
     if (kind === "rate_limit") {
       return "88 한도";
@@ -191,7 +220,7 @@
           escapeHtml(profile.status || "정상") + "</span>" +
         cookieBadge(profile) +
       "</header>" +
-      '<p class="muted profile-meta profile-site">' + escapeHtml(profile.site || "사이트 미지정") + proxy + "</p>" +
+      '<p class="muted profile-meta profile-site">' + siteIconHtml(profile.site) + escapeHtml(profile.site || "사이트 미지정") + proxy + "</p>" +
       '<div class="capacity-badges">' +
         '<span class="stat-badge">예측 한도 <b>' + escapeHtml(profile.learned_capacity) + "</b></span>" +
         '<span class="stat-badge">구간 <b>' + escapeHtml(profile.capacity_lo) + "-" + escapeHtml(profile.capacity_hi) + "</b></span>" +
@@ -249,7 +278,7 @@
         '<h3>' + escapeHtml(group.name || "(이름 없음)") + "</h3>" +
         '<span class="count-badge">' + (group.profiles || []).length + "개 계정</span>" +
       "</header>" +
-      '<p class="muted profile-meta profile-site">' + escapeHtml(group.site || "사이트 미지정") + "</p>" +
+      '<p class="muted profile-meta profile-site">' + siteIconHtml(group.site) + escapeHtml(group.site || "사이트 미지정") + "</p>" +
       '<div class="capacity-badges">' +
         '<span class="stat-badge">동시 <b>' + escapeHtml(group.concurrent_limit) + "</b></span>" +
         '<span class="stat-badge">pace <b>' + escapeHtml(group.pace_seconds) + "s</b></span>" +
@@ -278,7 +307,7 @@
       '<span class="id-badge">' + escapeHtml(profile.id) + "</span>" +
       '<span class="compact-title">' + escapeHtml(profile.name || "(이름 없음)") + "</span>" +
       (profile.is_site_default ? '<span class="default-badge" title="사이트 디폴트">⭐</span>' : "") +
-      '<span class="muted compact-meta profile-site">' + escapeHtml(profile.site || "-") + "</span>" +
+      '<span class="muted compact-meta profile-site">' + siteIconHtml(profile.site) + escapeHtml(profile.site || "-") + "</span>" +
       '<span class="status-badge ' + statusClass(profile.status) + '"' + lockTitle(profile) + '>' +
         escapeHtml(profile.status || "정상") + "</span>" +
       cookieBadge(profile) +
@@ -306,7 +335,7 @@
       '<span class="seq-badge">#' + ((index || 0) + 1) + "</span>" +
       '<span class="id-badge">' + escapeHtml(group.id) + "</span>" +
       '<span class="compact-title">' + escapeHtml(group.name || "(이름 없음)") + "</span>" +
-      '<span class="muted compact-meta profile-site">' + escapeHtml(group.site || "-") + "</span>" +
+      '<span class="muted compact-meta profile-site">' + siteIconHtml(group.site) + escapeHtml(group.site || "-") + "</span>" +
       '<span class="count-badge">' + (group.profiles || []).length + "개</span>" +
       '<span class="cooldown-line ' + (group.in_cooldown ? "cooling" : "ready") + '">' +
         escapeHtml(cooldown) + "</span>" +

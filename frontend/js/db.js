@@ -2548,7 +2548,8 @@
     setColumnConfig: setColumnConfig,
     getColumnDef: columnDef,
     goToSource: goToSource,
-    goToFolder: goToFolder
+    goToFolder: goToFolder,
+    siteChipHtml: siteChipHtml
   };
   window.DB = window.DBExplorer;
 })(window, document);
