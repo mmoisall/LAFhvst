@@ -10,16 +10,21 @@
 - **상태 = enum**: 태그가 아니라 ``artists.status`` 단일값(ACTIVE/ENDED/DELETED/RISK).
   상호배타이며 기계가 갱신한다. RISK=수집주기 단축, ENDED·DELETED=수집 중단.
   태그 namespace 로 상태를 넣는 경로는 ``_check_namespace`` 가 막는다.
+- **노출 등급 = 계정 단위 + 작가 태그**: rating(safe/questionable/explicit)은
+  ``artist_accounts.rating``(원본, 계정마다 1개)에 쓰고, 작가 단위는
+  ``artist_tags``(namespace='rating')로 계정 중 최고 등급을 auto 로 올린다.
+  미분류는 값이 아니라 **등급 없음**이다(지역과 같은 원칙).
 """
 
 from __future__ import annotations
 
 import csv
+import json
 import re
 import unicodedata
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 
 from . import site_url
 from .models import Artist, ArtistAccount, ArtistTag
@@ -309,6 +314,497 @@ def region_counts(session) -> dict[str, int]:
     return {value: int(count) for value, count in rows}
 
 
+# --- 노출 등급(rating) ------------------------------------------------------
+# 지역과 같은 원칙: 미분류는 값이 아니라 **태그 없음**이다. 다만 성격이 다르다.
+# - 등급은 상호배타(safe ⊂ questionable ⊂ explicit 순서)라 작가·계정당 1개만 유지한다.
+# - 계정 단위가 원본이고(같은 작가가 일반 계정·19금 계정을 함께 운영), 작가 단위
+#   태그는 계정 중 최고 등급을 auto 로 올린 집계다.
+RATING_NAMESPACE = "rating"
+#: 등급 고정 어휘(강도 순). "미분류"는 저장하지 않는다.
+RATING_VALUES = ("safe", "questionable", "explicit")
+RATING_LABELS = {"safe": "S", "questionable": "Q", "explicit": "E"}
+_RATING_RANK = {"safe": 1, "questionable": 2, "explicit": 3}
+
+RATING_ALIASES = {
+    "safe": "safe",
+    "s": "safe",
+    "g": "safe",
+    "general": "safe",
+    "all": "safe",
+    "일반": "safe",
+    "전체": "safe",
+    "전체이용가": "safe",
+    "questionable": "questionable",
+    "q": "questionable",
+    "선정적": "questionable",
+    "선정": "questionable",
+    "후방주의": "questionable",
+    "suggestive": "questionable",
+    "ecchi": "questionable",
+    "에치": "questionable",
+    "explicit": "explicit",
+    "e": "explicit",
+    "19": "explicit",
+    "19금": "explicit",
+    "19+": "explicit",
+    "r18": "explicit",
+    "r-18": "explicit",
+    "nsfw": "explicit",
+    "성인": "explicit",
+    "성인물": "explicit",
+    "야한": "explicit",
+    "야짤": "explicit",
+    "adult": "explicit",
+    "hentai": "explicit",
+    "": None,
+    "-": None,
+    "?": None,
+    "unknown": None,
+    "미상": None,
+    UNCLASSIFIED_LABEL: None,
+}
+
+#: 사이트 자체가 성인물 전용이거나 등급이 섞인 곳의 기본 추정값.
+SITE_RATING_DEFAULTS = {
+    "e621": "explicit",
+    "rule34": "explicit",
+    "rule34.paheal": "explicit",
+    "baraag": "explicit",
+    "the-collection": "explicit",
+    "gelbooru": "questionable",
+    "danbooru": "questionable",
+    "sankaku": "questionable",
+}
+
+_EXPLICIT_HINTS = (
+    "🔞",
+    "19금",
+    "19+",
+    "r-18",
+    "r18",
+    "nsfw",
+    "성인",
+    "adult",
+    "hentai",
+    "야짤",
+)
+_QUESTIONABLE_HINTS = ("선정", "후방", "suggestive", "ecchi", "에치")
+
+#: 색인된 게시물 태그에서 성인 등급을 뜻하는 표기(픽시브 R-18, 부루 계열 nsfw 등).
+_ADULT_TAG_HINTS = (
+    "r-18",
+    "r18",
+    "r-18g",
+    "18+",
+    "19금",
+    "nsfw",
+    "explicit",
+    "adult",
+    "성인",
+    "야짤",
+)
+
+
+def normalize_rating(value) -> str | None:
+    """등급 표기를 고정 어휘로 정규화한다. 미분류/빈 값은 **None**(태그 없음)."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    key = text.lower()
+    if key in RATING_ALIASES:
+        return RATING_ALIASES[key]
+    raise ValueError("허용되지 않은 등급입니다: %r" % (value,))
+
+
+def rating_rank(value) -> int:
+    """노출 강도 비교용 순위(safe 1 < questionable 2 < explicit 3, 미분류 0)."""
+    return _RATING_RANK.get(normalize_rating(value) or "", 0)
+
+
+def rating_label(value) -> str:
+    """UI 표기용 한 글자 등급(E/Q/S). 미분류는 빈 문자열."""
+    return RATING_LABELS.get(normalize_rating(value) or "", "")
+
+
+def strongest_rating(values) -> str | None:
+    """계정 등급들 중 최고 등급(작가 단위 집계). 전부 미분류이면 None."""
+    best = None
+    for value in values or ():
+        try:
+            normalized = normalize_rating(value)
+        except ValueError:
+            continue
+        if normalized and rating_rank(normalized) > rating_rank(best):
+            best = normalized
+    return best
+
+
+def detect_rating(*, site=None, text=None, sensitive_ratio=None, adult_tag_ratio=None) -> tuple:
+    """계정 하나의 노출 등급 추정 → ``(rating, confidence, reasons)``.
+
+    근거가 하나도 없으면 ``(None, 0.0, [])`` — 미분류로 남기고 사람 검토에 맡긴다.
+    판정 순서: 이름/메모 표기 → 민감 표시 비율 → 게시물 성인 태그(R-18) 비율 → 사이트 기본값.
+    """
+    haystack = str(text or "").lower()
+    if haystack:
+        if any(hint in haystack for hint in _EXPLICIT_HINTS):
+            return "explicit", 0.9, ["이름/메모에 19금 표기"]
+        if any(hint in haystack for hint in _QUESTIONABLE_HINTS):
+            return "questionable", 0.7, ["이름/메모에 선정 표기"]
+    ratio = None
+    if sensitive_ratio is not None:
+        try:
+            ratio = float(sensitive_ratio)
+        except (TypeError, ValueError):
+            ratio = None
+    if ratio is not None and ratio > 0:
+        reason = "게시물 민감 표시 %.0f%%" % (min(ratio, 1.0) * 100)
+        if ratio >= 0.5:
+            return "explicit", 0.8, [reason]
+        return "questionable", 0.6, [reason]
+    tag_ratio = None
+    if adult_tag_ratio is not None:
+        try:
+            tag_ratio = float(adult_tag_ratio)
+        except (TypeError, ValueError):
+            tag_ratio = None
+    if tag_ratio is not None and tag_ratio > 0:
+        reason = "게시물 성인 태그 %.0f%%" % (min(tag_ratio, 1.0) * 100)
+        if tag_ratio >= 0.3:
+            return "explicit", 0.75, [reason]
+        return "questionable", 0.55, [reason]
+    site_name = site_url.normalize_site(site)
+    default = SITE_RATING_DEFAULTS.get(site_name)
+    if default:
+        return default, 0.4, ["사이트 기본값(%s)" % (site_name,)]
+    return None, 0.0, []
+
+
+def _rating_tags(session, artist: Artist, *, source: str | None = None) -> list[ArtistTag]:
+    query = select(ArtistTag).where(
+        ArtistTag.artist_id == artist.id, ArtistTag.namespace == RATING_NAMESPACE
+    )
+    if source:
+        query = query.where(ArtistTag.source == source)
+    return list(session.execute(query.order_by(ArtistTag.id)).scalars().all())
+
+
+def set_rating(
+    session,
+    artist: Artist,
+    rating,
+    *,
+    source: str = "human",
+    confidence: float = 1.0,
+    commit: bool = False,
+) -> ArtistTag | None:
+    """작가 등급 태그를 **하나만** 남기도록 교체한다.
+
+    지역 태그와 같은 보호 규칙: auto(자동 집계)는 사람이 확정한 등급을 덮지 않는다.
+    미분류(None)는 기존 확정 등급을 지우지 않는다 — 지우려면 ``clear_rating``.
+    """
+    if source not in TAG_SOURCES:
+        raise ValueError("source 는 human/auto 만 허용됩니다: %r" % (source,))
+    value = normalize_rating(rating)
+    if value is None:
+        return None
+    if source == "auto" and _rating_tags(session, artist, source="human"):
+        return None
+    for tag in _rating_tags(session, artist):
+        if tag.value != value:
+            session.delete(tag)
+    tag = (
+        session.execute(
+            select(ArtistTag).where(
+                ArtistTag.artist_id == artist.id,
+                ArtistTag.namespace == RATING_NAMESPACE,
+                ArtistTag.value == value,
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if tag is not None:
+        tag.source = source
+        tag.confidence = max(0.0, min(1.0, float(confidence)))
+        tag.updated_at = _utcnow()
+    else:
+        tag = ArtistTag(
+            artist_id=artist.id,
+            namespace=RATING_NAMESPACE,
+            value=value,
+            source=source,
+            confidence=max(0.0, min(1.0, float(confidence))),
+        )
+        session.add(tag)
+    session.flush()
+    if commit:
+        session.commit()
+    return tag
+
+
+def clear_rating(session, artist: Artist, *, commit: bool = False) -> int:
+    """등급 태그 전부 제거 → 미분류로 되돌린다. 지운 개수를 돌려준다."""
+    tags = _rating_tags(session, artist)
+    for tag in tags:
+        session.delete(tag)
+    session.flush()
+    if commit:
+        session.commit()
+    return len(tags)
+
+
+def rating_values(session, artist: Artist, *, source: str = "human") -> list[str]:
+    return [tag.value for tag in _rating_tags(session, artist, source=source)]
+
+
+def artist_rating(session, artist: Artist, *, source: str | None = None) -> str | None:
+    """작가의 확정 등급(없으면 None). 태그가 여러 개면 최고 등급."""
+    return strongest_rating(tag.value for tag in _rating_tags(session, artist, source=source))
+
+
+def rating_counts(session) -> dict[str, int]:
+    rows = session.execute(
+        select(ArtistTag.value, func.count())
+        .where(ArtistTag.namespace == RATING_NAMESPACE, ArtistTag.source == "human")
+        .group_by(ArtistTag.value)
+        .order_by(ArtistTag.value)
+    ).all()
+    return {value: int(count) for value, count in rows}
+
+
+def set_account_rating(account: ArtistAccount, rating) -> str | None:
+    """계정 단위 등급(원본). 미분류(None)면 그대로 둔다."""
+    value = normalize_rating(rating)
+    if value is not None:
+        account.rating = value
+        account.updated_at = _utcnow()
+    return account.rating
+
+
+def account_rating(account: ArtistAccount) -> str | None:
+    return normalize_rating(getattr(account, "rating", None))
+
+
+def _artist_accounts(session, artist: Artist) -> list[ArtistAccount]:
+    """계정 목록은 관계 대신 질의로 읽는다(새로 add 한 행이 컬렉션에 안 보일 수 있다)."""
+    return list(
+        session.execute(
+            select(ArtistAccount)
+            .where(ArtistAccount.artist_id == artist.id)
+            .order_by(ArtistAccount.id)
+        )
+        .scalars()
+        .all()
+    )
+
+
+def refresh_artist_rating(session, artist: Artist, *, commit: bool = False) -> str | None:
+    """계정 중 최고 등급을 작가 등급(auto)으로 올린다. 근거 없으면 그대로 둔다."""
+    best = strongest_rating(
+        account_rating(row) for row in _artist_accounts(session, artist)
+    )
+    if best is None:
+        return artist_rating(session, artist)
+    set_rating(session, artist, best, source="auto", confidence=0.8)
+    if commit:
+        session.commit()
+    return best
+
+
+def _source_display_name(source) -> str:
+    """소스 표시 이름. 이름이 URL 이거나 쓸 수 없는 표기('.', '-')면 계정 키를 쓴다.
+
+    작가 이름으로 URL·구분기호만 있는 값을 쓰면 ``dedupe_key`` 가 비어 작가를 만들 수 없다.
+    """
+    name = str(getattr(source, "name", "") or "").strip()
+    if name and "://" not in name and dedupe_key(name):
+        return name
+    for candidate in (
+        getattr(source, "directory_key", None),
+        getattr(source, "key", None),
+    ):
+        text = str(candidate or "").strip()
+        if text:
+            return text
+    return name
+
+
+def _sensitive_ratios(session) -> dict[int, float]:
+    """소스별 민감 게시물 비율(색인된 게시물이 없으면 항목 자체가 없다)."""
+    from .models import PostIndex
+
+    rows = session.execute(
+        select(
+            PostIndex.source_id,
+            func.count(),
+            # Boolean 컬럼을 그대로 sum 하면 결과 타입이 Boolean 으로 강제되어
+            # True=1 로 접힌다(4/5 → 1/5). case 로 정수 합계를 만든다.
+            func.sum(case((PostIndex.sensitive.is_(True), 1), else_=0)),
+        )
+        .where(PostIndex.source_id.isnot(None))
+        .group_by(PostIndex.source_id)
+    ).all()
+    ratios = {}
+    for source_id, total, sensitive in rows:
+        if not total:
+            continue
+        count = int(sensitive or 0)
+        if count:
+            ratios[int(source_id)] = count / float(total)
+    return ratios
+
+
+def _adult_tag_ratios(session) -> dict[int, float]:
+    """소스별 성인 태그(R-18 등) 게시물 비율. 태그가 없는 소스는 항목이 없다."""
+    from .models import PostIndex
+
+    rows = session.execute(
+        select(PostIndex.source_id, PostIndex.tags).where(
+            PostIndex.source_id.isnot(None),
+            PostIndex.tags.isnot(None),
+            PostIndex.tags != "",
+            PostIndex.tags != "[]",
+        )
+    ).all()
+    totals: dict[int, int] = {}
+    hits: dict[int, int] = {}
+    for source_id, raw in rows:
+        if not raw:
+            continue
+        tags = raw
+        if isinstance(tags, str):
+            try:
+                tags = json.loads(tags)
+            except (TypeError, ValueError):
+                continue
+        if not isinstance(tags, (list, tuple)):
+            continue
+        source_key = int(source_id)
+        totals[source_key] = totals.get(source_key, 0) + 1
+        if any(
+            hint in str(tag).lower()
+            for tag in tags
+            for hint in _ADULT_TAG_HINTS
+        ):
+            hits[source_key] = hits.get(source_key, 0) + 1
+    return {sid: hits[sid] / float(totals[sid]) for sid in hits if totals.get(sid)}
+
+
+def import_source_ratings(session, *, dry_run: bool = False, commit: bool = True) -> dict:
+    """현재 수집 소스(sources)를 작가·계정으로 옮기고 노출 등급을 판정한다.
+
+    - 작가 그룹핑: 표시 이름의 ``dedupe_key`` 가 같으면 같은 작가로 묶는다
+      (같은 이름의 트위터·픽시브 계정 = 한 사람). 기계 생성이므로 source='auto',
+      review_status='pending' 으로 남겨 검토 대상임을 표시한다.
+    - 등급은 계정 단위 필드(``artist_accounts.rating``)에 쓰고, 작가 태그는 계정 중
+      최고 등급을 auto 로 올린다(사람이 확정한 등급은 덮지 않는다).
+    - ``dry_run`` 이면 아무 것도 남기지 않고 롤백한다.
+    """
+    from .models import Source
+
+    ratios = _sensitive_ratios(session)
+    tag_ratios = _adult_tag_ratios(session)
+    report = {
+        "sources": 0,
+        "accounts": 0,
+        "artists": 0,
+        "artists_created": 0,
+        "ratings": {"explicit": 0, "questionable": 0, "safe": 0},
+        "unrated": 0,
+        "explicit_accounts": [],
+        "questionable_accounts": [],
+        "safe_accounts": [],
+        "unrated_accounts": [],
+        "artist_ratings": {},
+    }
+    touched: dict[int, Artist] = {}
+    for source in session.execute(select(Source).order_by(Source.id)).scalars().all():
+        report["sources"] += 1
+        display = _source_display_name(source)
+        if not display:
+            continue
+        existed = get_artist(session, display) is not None
+        artist = ensure_artist(
+            session, display, source="auto", review_status="pending", confidence=0.6
+        )
+        if not existed:
+            report["artists_created"] += 1
+            touched[artist.id] = artist
+        elif artist.id not in touched:
+            touched[artist.id] = artist
+        site = site_url.normalize_site(getattr(source, "site", None))
+        key = str(getattr(source, "key", None) or "").strip()
+        account = None
+        if site and key:
+            account = add_account(
+                session,
+                artist,
+                site,
+                key,
+                url=getattr(source, "url", None),
+                display_name=display,
+                source="auto",
+                confidence=0.6,
+            )
+        if account is None:
+            continue
+        report["accounts"] += 1
+        text = " ".join(
+            str(part or "")
+            for part in (
+                getattr(source, "name", ""),
+                getattr(source, "memo", ""),
+                getattr(source, "tag_list", ""),
+            )
+        )
+        rating, confidence, reasons = detect_rating(
+            site=site,
+            text=text,
+            sensitive_ratio=ratios.get(source.id),
+            adult_tag_ratio=tag_ratios.get(source.id),
+        )
+        set_account_rating(account, rating)
+        label = {
+            "site": site,
+            "key": key,
+            "name": display,
+            "source_id": source.id,
+            "rating": rating,
+            "confidence": round(confidence, 2),
+            "reasons": reasons,
+        }
+        if rating == "explicit":
+            report["ratings"]["explicit"] += 1
+            report["explicit_accounts"].append(label)
+        elif rating == "questionable":
+            report["ratings"]["questionable"] += 1
+            report["questionable_accounts"].append(label)
+        elif rating == "safe":
+            report["ratings"]["safe"] += 1
+            report["safe_accounts"].append(label)
+        else:
+            report["unrated"] += 1
+            report["unrated_accounts"].append(label)
+
+    session.flush()
+    for artist in touched.values():
+        best = strongest_rating(
+            account_rating(row) for row in _artist_accounts(session, artist)
+        )
+        if best is None:
+            continue
+        set_rating(session, artist, best, source="auto", confidence=0.8)
+        report["artist_ratings"][best] = report["artist_ratings"].get(best, 0) + 1
+    report["artists"] = len(touched)
+
+    if dry_run:
+        session.rollback()
+    elif commit:
+        session.commit()
+    return report
+
+
 def add_account(
     session,
     artist: Artist,
@@ -356,6 +852,47 @@ def add_account(
     session.add(row)
     session.flush()
     return row
+
+
+def set_source_rating(session, source_id, rating, *, commit: bool = True) -> str | None:
+    """수집 소스 하나의 노출 등급을 **사람이 확정**한다.
+
+    자동 판정이 근거를 못 찾은 계정을 검토 후 손으로 채우는 경로다. 계정 등급과
+    작가 등급 태그(source='human')를 함께 갱신해, 이후 자동 집계가 덮지 않게 한다.
+    """
+    from .models import Source
+
+    source_row = session.get(Source, int(source_id))
+    if source_row is None:
+        return None
+    display = _source_display_name(source_row)
+    if not display:
+        return None
+    artist = get_artist(session, display) or ensure_artist(session, display)
+    site = site_url.normalize_site(getattr(source_row, "site", None))
+    key = str(getattr(source_row, "key", None) or "").strip()
+    value = normalize_rating(rating)
+    if value is None:
+        return None
+    account = None
+    if site and key:
+        account = add_account(
+            session,
+            artist,
+            site,
+            key,
+            url=getattr(source_row, "url", None),
+            display_name=display,
+            source="human",
+            confidence=1.0,
+        )
+    if account is not None:
+        set_account_rating(account, value)
+    set_rating(session, artist, value, source="human", confidence=1.0)
+    session.flush()
+    if commit:
+        session.commit()
+    return value
 
 
 # --- legacy_artist_sheet.csv 임포터 -----------------------------------------

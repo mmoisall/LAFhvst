@@ -213,6 +213,9 @@ _MIGRATIONS = {
         "public_key": "TEXT",
         "e2e_counter": "INTEGER DEFAULT -1",
     },
+    "artist_accounts": {
+        "rating": "VARCHAR(16)",
+    },
 }
 
 

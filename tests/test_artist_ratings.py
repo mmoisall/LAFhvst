@@ -1,0 +1,296 @@
+"""노출 등급(rating) 테스트 — core/artists.py 확장분.
+
+검증 범위:
+1) 등급 어휘(safe/questionable/explicit)와 정규화·순위·표기
+2) 등급 판정(detect_rating): 이름 표기 → 게시물 민감 비율 → 사이트 기본값
+3) 작가 태그는 단일값, auto 는 사람 확정을 덮지 않는다
+4) 계정 단위 등급 + 계정 최고 등급의 작가 집계
+5) sources → 작가·계정 임포트(멱등·dry-run)
+"""
+
+import pytest
+from sqlalchemy import delete, select
+
+from core import artists, database
+from core.models import Artist, ArtistAccount, ArtistTag, PostIndex, Source
+
+
+def _clear(session):
+    for model in (ArtistTag, ArtistAccount, PostIndex, Artist, Source):
+        session.execute(delete(model))
+    session.commit()
+
+
+@pytest.fixture()
+def session():
+    db = database.SessionLocal()
+    _clear(db)
+    try:
+        yield db
+    finally:
+        _clear(db)
+        db.close()
+
+
+def _source(session, name, site="twitter", key=None, **kwargs):
+    row = Source(
+        name=name,
+        site=site,
+        key=key or name,
+        url=kwargs.pop("url", "https://example.invalid/%s" % (key or name)),
+        memo=kwargs.pop("memo", None),
+        tag_list=kwargs.pop("tag_list", ""),
+        **kwargs,
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+# 1) 어휘·정규화 -----------------------------------------------------------
+def test_rating_vocabulary_and_normalization():
+    assert artists.RATING_VALUES == ("safe", "questionable", "explicit")
+    assert artists.RATING_LABELS["explicit"] == "E"
+    assert artists.normalize_rating("Explicit") == "explicit"
+    assert artists.normalize_rating("19금") == "explicit"
+    assert artists.normalize_rating("R-18") == "explicit"
+    assert artists.normalize_rating("E") == "explicit"
+    assert artists.normalize_rating("후방주의") == "questionable"
+    assert artists.normalize_rating("S") == "safe"
+    # 미분류는 값이 아니라 태그 없음
+    assert artists.normalize_rating("미분류") is None
+    assert artists.normalize_rating("") is None
+    assert artists.normalize_rating(None) is None
+    with pytest.raises(ValueError):
+        artists.normalize_rating("extreme")
+
+
+def test_rating_rank_label_and_strongest():
+    assert artists.rating_rank(None) == 0
+    assert artists.rating_rank("safe") < artists.rating_rank("questionable")
+    assert artists.rating_rank("questionable") < artists.rating_rank("explicit")
+    assert artists.rating_label("explicit") == "E"
+    assert artists.rating_label(None) == ""
+    assert artists.strongest_rating(["safe", "explicit", None]) == "explicit"
+    assert artists.strongest_rating([]) is None
+
+
+# 2) 판정 ----------------------------------------------------------------
+def test_detect_rating_prefers_name_marker():
+    rating, confidence, reasons = artists.detect_rating(
+        site="twitter", text="Chive Field🔞", sensitive_ratio=0.0
+    )
+    assert rating == "explicit"
+    assert confidence >= 0.9
+    assert reasons
+
+    rating, _, reasons = artists.detect_rating(text="후방주의 계정")
+    assert rating == "questionable"
+    assert reasons
+
+
+def test_detect_rating_uses_sensitive_ratio():
+    assert artists.detect_rating(site="twitter", sensitive_ratio=0.9)[0] == "explicit"
+    assert artists.detect_rating(site="twitter", sensitive_ratio=0.2)[0] == "questionable"
+    assert artists.detect_rating(site="twitter", sensitive_ratio=0.0)[0] is None
+
+
+def test_detect_rating_site_default_and_unknown():
+    assert artists.detect_rating(site="e621")[0] == "explicit"
+    assert artists.detect_rating(site="rule34.paheal")[0] == "explicit"
+    assert artists.detect_rating(site="danbooru")[0] == "questionable"
+    rating, confidence, reasons = artists.detect_rating(site="pixiv")
+    assert rating is None and confidence == 0.0 and reasons == []
+
+
+# 3) 작가 태그는 단일값 ------------------------------------------------
+def test_set_rating_keeps_single_value(session):
+    artist = artists.ensure_artist(session, "등급작가")
+    artists.set_rating(session, artist, "explicit", commit=True)
+    artists.set_rating(session, artist, "safe", commit=True)
+
+    values = artists.rating_values(session, artist)
+    assert values == ["safe"]
+    assert artists.artist_rating(session, artist) == "safe"
+    assert len(session.execute(select(ArtistTag)).scalars().all()) == 1
+
+
+def test_auto_rating_never_overwrites_human(session):
+    artist = artists.ensure_artist(session, "사람확정")
+    artists.set_rating(session, artist, "safe", source="human", commit=True)
+    assert artists.set_rating(session, artist, "explicit", source="auto") is None
+    assert artists.rating_values(session, artist) == ["safe"]
+
+    auto_artist = artists.ensure_artist(session, "자동제안")
+    tag = artists.set_rating(session, auto_artist, "explicit", source="auto", commit=True)
+    assert tag.source == "auto"
+    assert [row.id for row in artists.pending_tags(session, namespace="rating")] == [tag.id]
+    assert artists.rating_values(session, auto_artist) == []
+
+    artists.approve_tag(session, tag, commit=True)
+    assert artists.rating_values(session, auto_artist) == ["explicit"]
+
+
+def test_clear_rating_returns_to_unclassified(session):
+    artist = artists.ensure_artist(session, "초기화")
+    artists.set_rating(session, artist, "explicit", commit=True)
+    assert artists.clear_rating(session, artist, commit=True) == 1
+    assert artists.rating_values(session, artist) == []
+    assert artists.rating_counts(session) == {}
+
+
+# 4) 계정 단위 등급 ------------------------------------------------
+def test_account_rating_and_refresh(session):
+    artist = artists.ensure_artist(session, "계정작가")
+    sfw = artists.add_account(session, artist, "twitter", "sfw_acct")
+    nsfw = artists.add_account(session, artist, "twitter", "nsfw_acct")
+    artists.set_account_rating(sfw, "safe")
+    artists.set_account_rating(nsfw, "E")
+    session.commit()
+
+    assert artists.account_rating(sfw) == "safe"
+    assert artists.account_rating(nsfw) == "explicit"
+    assert artists.refresh_artist_rating(session, artist, commit=True) == "explicit"
+    assert artists.artist_rating(session, artist) == "explicit"
+
+    with pytest.raises(ValueError):
+        artists.set_account_rating(sfw, "extreme")
+
+
+# 5) sources → 작가·계정 임포트 -------------------------------------
+def test_import_source_ratings_reports_and_applies(session):
+    _source(session, "핑크룡", site="twitter", key="nimp_dragon")
+    _source(session, "Chive Field🔞", site="twitter", key="cogarium")
+    _source(session, "woobin94", site="e621", key="woobin94")
+    # 민감 게시물 80% 인 계정 → explicit
+    sensitive_source = _source(session, "감도높음", site="twitter", key="sens_acct")
+    # 민감 게시물 20% 인 계정 → questionable
+    mild_source = _source(session, "가끔노출", site="twitter", key="mild_acct")
+    _source(session, "일반작가", site="pixiv", key="12345")
+    session.commit()
+    for index in range(5):
+        session.add(
+            PostIndex(
+                source_id=sensitive_source.id,
+                site="twitter",
+                post_id="s%d" % index,
+                sensitive=1 if index < 4 else 0,
+            )
+        )
+        session.add(
+            PostIndex(
+                source_id=mild_source.id,
+                site="twitter",
+                post_id="m%d" % index,
+                sensitive=1 if index < 1 else 0,
+            )
+        )
+    session.commit()
+
+    report = artists.import_source_ratings(session)
+    assert report["sources"] == 6
+    assert report["accounts"] == 6
+    assert report["ratings"] == {"explicit": 3, "questionable": 1, "safe": 0}
+    assert report["unrated"] == 2  # 근거 없는 트위터·픽시브 계정
+
+    rated = {row["key"]: row["rating"] for row in report["explicit_accounts"]}
+    assert rated == {"cogarium": "explicit", "woobin94": "explicit", "sens_acct": "explicit"}
+    assert {row["key"] for row in report["questionable_accounts"]} == {"mild_acct"}
+    assert {row["key"] for row in report["unrated_accounts"]} == {"nimp_dragon", "12345"}
+    assert report["artist_ratings"].get("explicit") == 3
+
+    nsfw_artist = artists.get_artist(session, "Chive Field🔞")
+    assert artists.artist_rating(session, nsfw_artist, source="auto") == "explicit"
+    assert artists.artist_rating(session, artists.get_artist(session, "일반작가")) is None
+
+    # 재실행은 멱등
+    second = artists.import_source_ratings(session)
+    assert second["artists_created"] == 0
+    assert len(session.execute(select(Artist)).scalars().all()) == 6
+
+
+def test_import_source_ratings_groups_same_name_and_dry_run(session):
+    _source(session, "taracod", site="twitter", key="taracod")
+    _source(session, "taracod", site="pixiv", key="taracod")
+    _source(session, "https://www.pixiv.net/users/999", site="pixiv", key="999")
+    session.commit()
+
+    report = artists.import_source_ratings(session, dry_run=True)
+    assert report["accounts"] == 3
+    # dry-run 은 아무 것도 남기지 않는다
+    assert session.execute(select(Artist)).scalars().all() == []
+    session.rollback()
+
+    report = artists.import_source_ratings(session)
+    assert report["artists"] == 2  # 같은 이름의 트위터·픽시브 = 한 작가, URL 이름은 키 사용
+    merged = artists.get_artist(session, "taracod")
+    assert len(artists._artist_accounts(session, merged)) == 2
+    assert artists.get_artist(session, "999") is not None
+
+
+# 5) 추가 근거: 게시물 성인 태그(R-18) --------------------------------------
+def test_detect_rating_uses_adult_tag_ratio():
+    assert artists.detect_rating(site="pixiv", adult_tag_ratio=0.6)[0] == "explicit"
+    assert artists.detect_rating(site="pixiv", adult_tag_ratio=0.1)[0] == "questionable"
+    assert artists.detect_rating(site="pixiv", adult_tag_ratio=0.0)[0] is None
+    # 이름 표기가 태그 근거보다 우선한다
+    assert artists.detect_rating(text="작가🔞", adult_tag_ratio=0.1)[0] == "explicit"
+
+
+def test_adult_tag_ratios_counts_r18_posts(session):
+    from core.models import PostIndex
+
+    adult = _source(session, "taggy", site="pixiv", key="taggy")
+    mild = _source(session, "mildtag", site="pixiv", key="mildtag")
+    for index, raw in enumerate(
+        ('["original", "R-18"]', '["R-18", "furry"]', '["original"]')
+    ):
+        session.add(
+            PostIndex(source_id=adult.id, site="pixiv", post_id="a%d" % index, tags=raw)
+        )
+    session.add(
+        PostIndex(
+            source_id=mild.id,
+            site="pixiv",
+            post_id="m0",
+            tags='["original", "風景"]',
+        )
+    )
+    session.commit()
+
+    ratios = artists._adult_tag_ratios(session)
+    assert round(ratios[adult.id], 2) == 0.67
+    assert mild.id not in ratios
+
+
+# 6) 사람 확정 경로 ---------------------------------------------------------
+def test_set_source_rating_marks_account_and_artist(session):
+    source = _source(session, "unknown_artist", site="twitter", key="unknown_artist")
+    session.commit()
+    artists.import_source_ratings(session)
+    assert (
+        artists.account_rating(
+            session.execute(select(ArtistAccount)).scalars().first()
+        )
+        is None
+    )
+
+    assert artists.set_source_rating(session, source.id, "e") == "explicit"
+    account = session.execute(select(ArtistAccount)).scalars().first()
+    assert artists.account_rating(account) == "explicit"
+    artist = artists.get_artist(session, "unknown_artist")
+    assert artists.artist_rating(session, artist) == "explicit"
+    assert artists.artist_rating(session, artist, source="human") == "explicit"
+
+    # 자동 집계는 사람 확정을 덮지 않는다
+    artists.import_source_ratings(session)
+    assert artists.artist_rating(session, artist) == "explicit"
+
+
+def test_import_skips_unusable_display_name(session):
+    # 이름이 '.' 뿐이면 작가 이름으로 쓸 수 없다 — 계정 키로 대체돼야 한다
+    _source(session, ".", site="twitter", key="mingnadnuN(1708070952662401024)")
+    session.commit()
+    report = artists.import_source_ratings(session)
+    assert report["accounts"] == 1
+    assert artists.get_artist(session, "mingnadnuN(1708070952662401024)") is not None
