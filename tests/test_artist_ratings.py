@@ -294,3 +294,45 @@ def test_import_skips_unusable_display_name(session):
     report = artists.import_source_ratings(session)
     assert report["accounts"] == 1
     assert artists.get_artist(session, "mingnadnuN(1708070952662401024)") is not None
+
+
+# 7) 게시물 표본 기반 판정(안전 확정 / 미분류 유지) -----------------------------
+def test_detect_rating_uses_post_sample_for_safe():
+    # 민감 표시가 채워지는 사이트: 게시물이 있는데 성인 표시 0 → safe
+    assert artists.detect_rating(site="twitter", posts={"total": 20})[0] == "safe"
+    # 태그 표본이 확인된 사이트도 성인 태그 0 이면 safe
+    assert artists.detect_rating(site="pixiv", posts={"total": 5, "tagged": 3})[0] == "safe"
+    # 표본이 없으면 미분류 — 모르는 것을 safe 로 단정하지 않는다
+    assert artists.detect_rating(site="pixiv")[0] is None
+    assert artists.detect_rating(site="pixiv", posts={"total": 5})[0] is None
+
+
+def test_import_marks_safe_only_with_evidence(session):
+    clean = _source(session, "깨끗한작가", site="twitter", key="clean_acct")
+    no_sample = _source(session, "표본없음", site="pixiv", key="no_sample")
+    session.commit()
+    for index in range(4):
+        session.add(
+            PostIndex(source_id=clean.id, site="twitter", post_id="c%d" % index, sensitive=0)
+        )
+    session.commit()
+
+    report = artists.import_source_ratings(session)
+    assert {row["key"] for row in report["safe_accounts"]} == {"clean_acct"}
+    assert {row["key"] for row in report["unrated_accounts"]} == {"no_sample"}
+
+
+# 8) 탐색기 노출용 일괄 조회 + 사람 확정 해제 --------------------------------
+def test_account_rating_map_and_clear(session):
+    source = _source(session, "지도작가", site="twitter", key="map_acct")
+    session.commit()
+    artists.import_source_ratings(session)
+    artists.set_source_rating(session, source.id, "e", commit=True)
+
+    mapping = artists.account_rating_map(session)
+    assert mapping[("twitter", "map_acct")] == "explicit"
+
+    assert artists.clear_source_rating(session, source.id) is True
+    assert ("twitter", "map_acct") not in artists.account_rating_map(session)
+    account = session.execute(select(ArtistAccount)).scalars().first()
+    assert artists.account_rating(account) is None

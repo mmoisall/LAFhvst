@@ -376,6 +376,25 @@ SITE_RATING_DEFAULTS = {
     "sankaku": "questionable",
 }
 
+#: 게시물 색인의 민감 표시(sensitive)를 믿을 수 있는 사이트.
+#: 이 사이트들은 수집된 게시물에 표시가 채워지므로 "게시물이 있는데 민감 0건"을
+#: safe 근거로 쓸 수 있다. 픽시브처럼 표시가 비어 있는 사이트는 태그 근거만 쓰고,
+#: 표본이 없으면 미분류로 남긴다(모르는 것을 safe 로 단정하지 않는다).
+SENSITIVE_FLAG_SITES = frozenset(
+    {
+        "twitter",
+        "x",
+        "baraag",
+        "bluesky",
+        "instagram",
+        "tumblr",
+        "furaffinity",
+        "deviantart",
+        "naver",
+        "naverwebtoon",
+    }
+)
+
 _EXPLICIT_HINTS = (
     "🔞",
     "19금",
@@ -439,11 +458,44 @@ def strongest_rating(values) -> str | None:
     return best
 
 
-def detect_rating(*, site=None, text=None, sensitive_ratio=None, adult_tag_ratio=None) -> tuple:
+def _parse_tags(raw) -> list | None:
+    """게시물 태그 값(JSON 배열 문자열 등)을 리스트로. 표본이 없으면 None."""
+    if not raw:
+        return None
+    tags = raw
+    if isinstance(tags, str):
+        if tags.strip() in ("", "[]"):
+            return None
+        try:
+            tags = json.loads(tags)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(tags, (list, tuple)) or not tags:
+        return None
+    return list(tags)
+
+
+def _post_stats(posts) -> dict:
+    """게시물 표본 집계(total/sensitive/tagged/adult)를 정수로 정규화한다."""
+    stats = {"total": 0, "sensitive": 0, "tagged": 0, "adult": 0}
+    if not posts:
+        return stats
+    for key in stats:
+        try:
+            stats[key] = int(posts.get(key) or 0)
+        except (AttributeError, TypeError, ValueError):
+            stats[key] = 0
+    return stats
+
+
+def detect_rating(
+    *, site=None, text=None, sensitive_ratio=None, adult_tag_ratio=None, posts=None
+) -> tuple:
     """계정 하나의 노출 등급 추정 → ``(rating, confidence, reasons)``.
 
     근거가 하나도 없으면 ``(None, 0.0, [])`` — 미분류로 남기고 사람 검토에 맡긴다.
-    판정 순서: 이름/메모 표기 → 민감 표시 비율 → 게시물 성인 태그(R-18) 비율 → 사이트 기본값.
+    판정 순서: 이름/메모 표기 → 민감 표시 비율 → 게시물 성인 태그(R-18) 비율 →
+    게시물 표본 없음(성인 표시 0) → 사이트 기본값.
     """
     haystack = str(text or "").lower()
     if haystack:
@@ -474,6 +526,12 @@ def detect_rating(*, site=None, text=None, sensitive_ratio=None, adult_tag_ratio
             return "explicit", 0.75, [reason]
         return "questionable", 0.55, [reason]
     site_name = site_url.normalize_site(site)
+    stats = _post_stats(posts)
+    if stats["total"] and not stats["sensitive"]:
+        # 표본이 있는데 성인 표시가 하나도 없다 → safe. 단, 민감 표시가 채워지는
+        # 사이트이거나 태그 표본이 확인된 경우만 근거로 인정한다.
+        if site_name in SENSITIVE_FLAG_SITES or stats["tagged"]:
+            return "safe", 0.5, ["게시물 %d건에 성인 표시 없음" % stats["total"]]
     default = SITE_RATING_DEFAULTS.get(site_name)
     if default:
         return default, 0.4, ["사이트 기본값(%s)" % (site_name,)]
@@ -657,38 +715,39 @@ def _sensitive_ratios(session) -> dict[int, float]:
 
 def _adult_tag_ratios(session) -> dict[int, float]:
     """소스별 성인 태그(R-18 등) 게시물 비율. 태그가 없는 소스는 항목이 없다."""
+    return {
+        source_id: stats["adult"] / float(stats["tagged"])
+        for source_id, stats in _post_evidence(session).items()
+        if stats["adult"] and stats["tagged"]
+    }
+
+
+def _post_evidence(session) -> dict[int, dict]:
+    """소스별 게시물 표본 집계 — 총건수·민감 표시·태그 표본·성인 태그."""
     from .models import PostIndex
 
     rows = session.execute(
-        select(PostIndex.source_id, PostIndex.tags).where(
-            PostIndex.source_id.isnot(None),
-            PostIndex.tags.isnot(None),
-            PostIndex.tags != "",
-            PostIndex.tags != "[]",
+        select(PostIndex.source_id, PostIndex.sensitive, PostIndex.tags).where(
+            PostIndex.source_id.isnot(None)
         )
     ).all()
-    totals: dict[int, int] = {}
-    hits: dict[int, int] = {}
-    for source_id, raw in rows:
-        if not raw:
+    stats: dict[int, dict] = {}
+    for source_id, sensitive, raw in rows:
+        entry = stats.setdefault(
+            int(source_id), {"total": 0, "sensitive": 0, "tagged": 0, "adult": 0}
+        )
+        entry["total"] += 1
+        if sensitive:
+            entry["sensitive"] += 1
+        tags = _parse_tags(raw)
+        if tags is None:
             continue
-        tags = raw
-        if isinstance(tags, str):
-            try:
-                tags = json.loads(tags)
-            except (TypeError, ValueError):
-                continue
-        if not isinstance(tags, (list, tuple)):
-            continue
-        source_key = int(source_id)
-        totals[source_key] = totals.get(source_key, 0) + 1
+        entry["tagged"] += 1
         if any(
-            hint in str(tag).lower()
-            for tag in tags
-            for hint in _ADULT_TAG_HINTS
+            hint in str(tag).lower() for tag in tags for hint in _ADULT_TAG_HINTS
         ):
-            hits[source_key] = hits.get(source_key, 0) + 1
-    return {sid: hits[sid] / float(totals[sid]) for sid in hits if totals.get(sid)}
+            entry["adult"] += 1
+    return stats
 
 
 def import_source_ratings(session, *, dry_run: bool = False, commit: bool = True) -> dict:
@@ -705,6 +764,7 @@ def import_source_ratings(session, *, dry_run: bool = False, commit: bool = True
 
     ratios = _sensitive_ratios(session)
     tag_ratios = _adult_tag_ratios(session)
+    evidence = _post_evidence(session)
     report = {
         "sources": 0,
         "accounts": 0,
@@ -763,6 +823,7 @@ def import_source_ratings(session, *, dry_run: bool = False, commit: bool = True
             text=text,
             sensitive_ratio=ratios.get(source.id),
             adult_tag_ratio=tag_ratios.get(source.id),
+            posts=evidence.get(source.id),
         )
         set_account_rating(account, rating)
         label = {
@@ -893,6 +954,56 @@ def set_source_rating(session, source_id, rating, *, commit: bool = True) -> str
     if commit:
         session.commit()
     return value
+
+
+def clear_source_rating(session, source_id, *, commit: bool = True) -> bool:
+    """사람이 확정한 소스 등급을 지워 미분류로 되돌린다."""
+    from .models import Source
+
+    source_row = session.get(Source, int(source_id))
+    if source_row is None:
+        return False
+    site = site_url.normalize_site(getattr(source_row, "site", None))
+    key = str(getattr(source_row, "key", None) or "").strip()
+    account = (
+        session.execute(
+            select(ArtistAccount).where(
+                ArtistAccount.site == site, ArtistAccount.account_key == key
+            )
+        )
+        .scalars()
+        .first()
+        if site and key
+        else None
+    )
+    if account is not None:
+        account.rating = None
+    display = _source_display_name(source_row)
+    artist = get_artist(session, display) if display else None
+    session.flush()
+    if artist is not None:
+        # 사람 확정 태그를 지운 뒤, 남은 계정 등급으로 자동 집계를 다시 올린다.
+        clear_rating(session, artist)
+        refresh_artist_rating(session, artist)
+    session.flush()
+    if commit:
+        session.commit()
+    return True
+
+
+def account_rating_map(session) -> dict[tuple[str, str], str]:
+    """(site, account_key) → 등급. 등급이 없는 계정은 키가 없다(일괄 조회)."""
+    rows = session.execute(
+        select(ArtistAccount.site, ArtistAccount.account_key, ArtistAccount.rating).where(
+            ArtistAccount.rating.isnot(None)
+        )
+    ).all()
+    ratings: dict[tuple[str, str], str] = {}
+    for site, key, rating in rows:
+        value = normalize_rating(rating)
+        if value:
+            ratings[(str(site or ""), str(key or ""))] = value
+    return ratings
 
 
 # --- legacy_artist_sheet.csv 임포터 -----------------------------------------

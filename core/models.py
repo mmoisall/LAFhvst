@@ -985,10 +985,24 @@ def list_explorer(session, folder_id):
         .all()
     )
     counts = _child_counts(session)
+    source_rows = [source_to_dict(session, source) for source in sources]
+    _attach_ratings(session, source_rows)
     return (
         [folder_to_dict(session, folder, counts) for folder in folders],
-        [source_to_dict(session, source) for source in sources],
+        source_rows,
     )
+
+
+def _attach_ratings(session, items) -> None:
+    """탐색기 소스 항목에 계정 노출 등급(E/Q/S)을 붙인다 — 일괄 조회."""
+    from . import artists
+
+    ratings = artists.account_rating_map(session)
+    for item in items:
+        site = site_url.normalize_site(item.get("site"))
+        rating = ratings.get((site, str(item.get("key") or "")))
+        item["rating"] = rating
+        item["rating_label"] = artists.rating_label(rating)
 
 
 def _order_clause(model):

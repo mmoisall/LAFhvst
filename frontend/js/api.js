@@ -481,6 +481,12 @@
     refreshTwitterSource: function (id) {
       return request("/api/sources/" + encodeId(id) + "/refresh-twitter", { method: "POST" });
     },
+    setSourceRating: function (id, rating) {
+      return request("/api/sources/" + encodeId(id) + "/rating", {
+        method: "POST",
+        body: { rating: rating || "" }
+      });
+    },
     deleteSource: function (id) {
       return request("/api/sources/" + encodeId(id), { method: "DELETE" });
     },
