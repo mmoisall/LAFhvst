@@ -4,7 +4,8 @@
 # Called at logon by the "LAFhvst Server" startup shortcut and manually for recovery.
 
 $ErrorActionPreference = "Stop"
-$root = "C:\Users\HUN\HUNcod\LAFhvst"
+# 스크립트 자기 위치 기준으로 저장소 루트를 유도한다(폴더 이동 대응).
+$root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $py = Join-Path $root ".venv\Scripts\python.exe"
 $logDir = Join-Path $root "log"
 $out = Join-Path $logDir "server.out"
