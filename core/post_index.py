@@ -376,6 +376,10 @@ def _post_from_media(path, rel, name, info, source):
 
     post_url = _clean_post_url(post_url, site, uploader_name or uploader_key, post_id)
 
+    # 태그로 등급을 알 수 있으면 색인 시점에 채운다(부루 rating:*·R-18·nsfw 등).
+    # 근거가 없으면 None 으로 두고, API 확인값은 _apply 가 덮지 않고 보존한다.
+    from .artists import infer_post_rating
+
     return {
         "site": site or "unknown",
         "uploader_key": uploader_key or uploader_name or "",
@@ -389,7 +393,7 @@ def _post_from_media(path, rel, name, info, source):
         "counts": counts,
         "has_engagement": has_engagement,
         "sensitive": sensitive,
-        "rating": None,
+        "rating": infer_post_rating(tags),
         "media_rel": rel,
         "origin": origin,
     }

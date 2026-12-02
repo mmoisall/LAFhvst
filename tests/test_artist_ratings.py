@@ -400,3 +400,51 @@ def test_reindex_keeps_probed_post_rating():
     })
     assert row.rating == "explicit"
     assert row.sensitive is True
+
+
+# 6) 게시물 태그 → 등급 ------------------------------------------------------
+def test_infer_post_rating_reads_declared_tags():
+    # 부루 계열이 태그로 선언한 등급이 가장 강한 근거다
+    assert artists.infer_post_rating(["rating:explicit", "rating:safe"]) == "explicit"
+    assert artists.infer_post_rating(["Rating:Questionable"]) == "questionable"
+    assert artists.infer_post_rating(["rating:s"]) == "safe"
+    # 선언이 없으면 성인 태그 → 선정 태그 순
+    assert artists.infer_post_rating(["R-18", "オリジナル"]) == "explicit"
+    assert artists.infer_post_rating(["nsfw"]) == "explicit"
+    assert artists.infer_post_rating(["ecchi"]) == "questionable"
+    # 근거가 없으면 미분류(모르는 것을 safe 로 단정하지 않는다)
+    assert artists.infer_post_rating([]) is None
+    assert artists.infer_post_rating(None) is None
+    assert artists.infer_post_rating(["オリジナル", "女の子"]) is None
+
+
+def test_indexed_post_gets_rating_from_tags(tmp_path):
+    from core import post_index as indexer
+
+    media = tmp_path / "twitter - 123 - artist - title - 20260101.jpg"
+    media.write_bytes(b"x")
+    source = {
+        "id": 1,
+        "site": "furaffinity",
+        "key": "artist",
+        "name": "artist",
+        "url": "https://example.invalid/artist",
+    }
+    posts = indexer.iter_source_posts(str(tmp_path), source)
+    assert posts and posts[0]["rating"] is None
+
+    media2 = tmp_path / "twitter - 124 - artist - title2 - 20260102.jpg"
+    media2.write_bytes(b"x")
+    info_dir = tmp_path / ".metadata"
+    info_dir.mkdir()
+    (info_dir / "twitter - 124 - artist - title2 - 20260102.jpg.json").write_text(
+        '{"category": "furaffinity", "id": "124", "tags": ["adult"], '
+        '"title": "title2", "user": {"name": "artist"}, "date": "2026-01-02 00:00:00"}',
+        encoding="utf-8",
+    )
+    posts = {
+        post["media_rel"]: post for post in indexer.iter_source_posts(str(tmp_path), source)
+    }
+    assert posts["twitter - 123 - artist - title - 20260101.jpg"]["rating"] is None
+    assert posts["twitter - 124 - artist - title2 - 20260102.jpg"]["rating"] == "explicit"
+

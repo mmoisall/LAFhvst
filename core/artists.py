@@ -423,6 +423,18 @@ _ADULT_TAG_HINTS = (
     "야짤",
 )
 
+#: 사이트가 게시물 태그로 직접 선언하는 등급(부루 계열 ``rating:*``).
+_POST_RATING_TAGS = {
+    "rating:explicit": "explicit",
+    "rating:e": "explicit",
+    "rating:questionable": "questionable",
+    "rating:q": "questionable",
+    "rating:safe": "safe",
+    "rating:s": "safe",
+    "rating:general": "safe",
+    "rating:g": "safe",
+}
+
 
 def normalize_rating(value) -> str | None:
     """등급 표기를 고정 어휘로 정규화한다. 미분류/빈 값은 **None**(태그 없음)."""
@@ -494,6 +506,27 @@ def _post_stats(posts) -> dict:
         except (AttributeError, TypeError, ValueError):
             stats[key] = 0
     return stats
+
+
+def infer_post_rating(tags) -> str | None:
+    """게시물 태그 하나에서 등급을 읽는다(선언 등급 > 성인 태그 > 선정 태그).
+
+    민감 표시(sensitive)는 여기서 쓰지 않는다 — 게시물 등급으로 굳혀버리면 계정
+    집계의 민감 비율 규칙(``detect_rating``)이 먼저 가로채 무력해진다.
+    근거가 없으면 None(미분류)을 돌려주고, 모르는 것을 safe 로 단정하지 않는다.
+    """
+    values = [str(tag).strip().lower() for tag in (tags or ()) if str(tag).strip()]
+    if not values:
+        return None
+    for tag in values:
+        declared = _POST_RATING_TAGS.get(tag)
+        if declared:
+            return declared
+    if any(hint in tag for tag in values for hint in _ADULT_TAG_HINTS):
+        return "explicit"
+    if any(hint in tag for tag in values for hint in _QUESTIONABLE_HINTS):
+        return "questionable"
+    return None
 
 
 def detect_rating(
