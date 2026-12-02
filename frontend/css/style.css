@@ -2654,6 +2654,7 @@ body.drag-multiple .db-item.drag-source {
 .default-badge {
   font-size: var(--fs-md);
   color: var(--warn);
+  margin-left: 4px;
 }
 
 .btn.active-toggle {
