@@ -2785,7 +2785,7 @@ def _apply_collected_title(source_id: int) -> dict | None:
             "alt": alt_moves or None,
         }
     )
-    config["__name_history"] = history[-20:]
+    config["__name_history"] = history
     config["__title"] = title
     session = _session()
     try:
