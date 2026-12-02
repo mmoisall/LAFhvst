@@ -1355,10 +1355,11 @@
 .rec-nav-track {
   pointer-events: auto;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 4px;
   padding: 6px;
   max-width: calc(100vw - 16px);
-  overflow-x: auto;
   background: var(--bg-glass-heavy);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-pill);
