@@ -33,7 +33,7 @@
       </header>
       <div id="homeWidgets" class="widget-grid">
         <!-- 1. Quick Download (span 2) -->
-        <article class="widget span-2 widget-quick" id="widgetQuick">
+        <article class="widget span-2 widget-quick widget-compact" id="widgetQuick">
           <h2>빠른 수집 (Quick Download)</h2>
           <div class="quick-row">
             <input type="url" id="quickUrlInput" class="quick-input"
@@ -44,7 +44,7 @@
         </article>
 
         <!-- 1b. 게시물 추천 (새 탭) -->
-        <article class="widget span-2 widget-recommend" id="widgetRecommend">
+        <article class="widget widget-recommend widget-compact" id="widgetRecommend">
           <h2>게시물 추천</h2>
           <p class="muted">기간 내 게시물을 모아 <b>최근글 · 인기글 · 드문 업로더</b>를 한 페이지에서 보여줍니다.</p>
           <div class="recommend-actions">
@@ -53,8 +53,8 @@
           </div>
         </article>
 
-        <!-- 2. Master switches (span 2) -->
-        <article class="widget span-2" id="widgetMaster">
+        <!-- 2. Master switches (span 1: 토글 2개뿐이라 넓게 쓰지 않는다) -->
+        <article class="widget widget-compact" id="widgetMaster">
           <h2>마스터 컨트롤</h2>
           <div class="master-switch">
             <div class="switch-item">
@@ -76,7 +76,7 @@
         </article>
 
         <!-- 3. Trend chart (span 2) -->
-        <article class="widget span-2" id="widgetTrend">
+        <article class="widget span-2 widget-roomy" id="widgetTrend">
           <h2>수집 추이</h2>
           <div class="trend-head">
             <div class="trend-toggle" role="group" aria-label="추이 기간">
@@ -89,52 +89,52 @@
         </article>
 
         <!-- 4. Live execution queue (span 2) -->
-        <article class="widget span-2" id="widgetLiveQueue">
+        <article class="widget span-2 widget-roomy" id="widgetLiveQueue">
           <h2>라이브 작업 큐</h2>
           <div id="liveQueueList" class="queue-list"><p class="muted">대기 중...</p></div>
         </article>
 
-        <!-- 5. Next scheduled (span 1) -->
-        <article class="widget" id="widgetNextScheduled">
+        <!-- 5. Next scheduled (span 1, KPI) -->
+        <article class="widget widget-tight" id="widgetNextScheduled">
           <h2>다음 순번</h2>
           <p class="metric" id="nextScheduledValue">-</p>
           <p class="muted" id="nextScheduledMeta">-</p>
         </article>
 
-        <!-- 6. Active sources (span 1) -->
-        <article class="widget" id="widgetActiveSources">
+        <!-- 6. Active sources (span 1, KPI) -->
+        <article class="widget widget-tight" id="widgetActiveSources">
           <h2>모니터링 소스</h2>
           <p class="metric" id="activeSourcesValue">0</p>
           <p class="muted" id="activeSourcesMeta">자동 수집 대상</p>
         </article>
 
-        <!-- 7. Unresolved errors (span 1) -->
-        <article class="widget widget-clickable" id="widgetErrors" role="button" tabindex="0">
+        <!-- 7. Unresolved errors (span 1, KPI) -->
+        <article class="widget widget-tight widget-clickable" id="widgetErrors" role="button" tabindex="0">
           <h2>미해결 에러</h2>
           <p class="metric" id="unresolvedErrorsValue">0</p>
           <p class="muted" id="unresolvedErrorsMeta">클릭하여 로그 보기</p>
         </article>
 
         <!-- 8. Profile cooldown / AI learning (span 2) -->
-        <article class="widget span-2" id="widgetProfiles">
+        <article class="widget span-2 widget-roomy" id="widgetProfiles">
           <h2>프로파일 쿨다운 · AI 학습</h2>
           <div id="profileCooldownList" class="profile-list"><p class="muted">정상 상태</p></div>
         </article>
 
         <!-- 9. Hot pick carousel (full width) -->
-        <article class="widget span-full" id="widgetHotPicks">
+        <article class="widget span-full widget-roomy" id="widgetHotPicks">
           <h2>핫 갤러리 (최근 수집)</h2>
           <div id="hotPicksTrack" class="hot-track"><p class="muted">표시할 항목이 없습니다.</p></div>
         </article>
 
         <!-- 10. Quick links (span 1) -->
-        <article class="widget" id="widgetQuickLinks">
+        <article class="widget widget-compact" id="widgetQuickLinks">
           <h2>빠른 링크</h2>
           <div id="quickLinksList" class="quick-links"></div>
         </article>
 
         <!-- 11. Discord (span 1) -->
-        <article class="widget" id="widgetDiscord">
+        <article class="widget widget-compact" id="widgetDiscord">
           <h2>커뮤니티</h2>
           <a id="discordLink" class="discord-link" href="#" target="_blank" rel="noopener">
             <span class="discord-icon">💬</span> 디스코드 참여 / 알림 채널
@@ -143,7 +143,7 @@
         </article>
 
         <!-- 12. Notification history (span 2) -->
-        <article class="widget span-2" id="widgetAlerts">
+        <article class="widget span-2 widget-roomy" id="widgetAlerts">
           <h2>최근 알림 이력</h2>
           <div id="alertHistoryList" class="alert-list"><p class="muted">알림 없음</p></div>
         </article>

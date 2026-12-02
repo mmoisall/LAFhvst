@@ -304,6 +304,118 @@ body.home-view .app {
   color: var(--danger-text, #f87171);
 }
 
+/* 정보량에 따른 위젯 크기 등급.
+   정보량이 적은 위젯은 내용만큼만 차지하고(옆 카드 높이에 끌려 늘어나지 않는다),
+   정보량이 많은 위젯은 목록/차트에 더 많은 공간을 준다. */
+.widget.widget-compact {
+  align-self: start;
+  padding: var(--sp-12);
+}
+
+.widget.widget-compact h2 {
+  margin-bottom: var(--sp-6);
+  font-size: var(--fs-xs);
+}
+
+.widget.widget-compact .metric {
+  font-size: var(--fs-3xl);
+}
+
+.widget.widget-compact .muted {
+  font-size: var(--fs-xs);
+}
+
+.widget.widget-compact .quick-status {
+  margin-top: var(--sp-6);
+}
+
+.widget.widget-compact .quick-links {
+  gap: var(--sp-6);
+}
+
+.widget.widget-compact .quick-link {
+  padding: var(--sp-6) var(--sp-10);
+  font-size: var(--fs-sm);
+}
+
+.widget.widget-compact .discord-link {
+  padding: var(--sp-10);
+  font-size: var(--fs-sm);
+}
+
+/* 정보량이 아주 적은 KPI 카드(수치 하나 + 보조 한 줄).
+   제목과 수치를 한 줄에 나란히 두어 세로 공간을 거의 쓰지 않는다. */
+.widget.widget-tight {
+  align-self: start;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--sp-2) var(--sp-10);
+  padding: var(--sp-10) var(--sp-12);
+}
+
+.widget.widget-tight h2 {
+  grid-column: 1;
+  margin: 0;
+  font-size: var(--fs-2xs);
+}
+
+.widget.widget-tight .metric {
+  grid-column: 2;
+  font-size: var(--fs-3xl);
+  text-align: right;
+}
+
+.widget.widget-tight .muted {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-2xs);
+}
+
+.widget.widget-roomy {
+  padding: var(--sp-20);
+}
+
+.widget.widget-roomy .trend-chart {
+  height: var(--sz-200);
+}
+
+.widget.widget-roomy .queue-list,
+.widget.widget-roomy .profile-list,
+.widget.widget-roomy .alert-list {
+  max-height: var(--sz-340);
+}
+
+.widget.widget-roomy .hot-card,
+.widget.widget-roomy .hot-thumb {
+  width: var(--sz-220);
+}
+
+.widget.widget-roomy .hot-thumb {
+  height: var(--sz-220);
+}
+
+/* 좁은 화면에서는 커진 카드가 한 화면을 다 먹지 않도록 한 단계 낮춘다 */
+@media (max-width: 560px) {
+  .widget.widget-roomy .hot-card,
+  .widget.widget-roomy .hot-thumb {
+    width: var(--sz-160);
+  }
+
+  .widget.widget-roomy .hot-thumb {
+    height: var(--sz-160);
+  }
+
+  .widget.widget-roomy .queue-list,
+  .widget.widget-roomy .profile-list,
+  .widget.widget-roomy .alert-list {
+    max-height: var(--sz-260);
+  }
+}
+
 .quick-row {
   display: flex;
   gap: var(--sp-8);
