@@ -389,6 +389,7 @@ def _post_from_media(path, rel, name, info, source):
         "counts": counts,
         "has_engagement": has_engagement,
         "sensitive": sensitive,
+        "rating": None,
         "media_rel": rel,
         "origin": origin,
     }
@@ -437,7 +438,9 @@ def _apply(row, post):
     for field, value in post["counts"].items():
         setattr(row, field, value)
     row.has_engagement = post["has_engagement"]
-    row.sensitive = post["sensitive"]
+    # 파일 재색인은 API 로 확인한 등급·민감 표시를 지우지 않는다.
+    row.sensitive = bool(row.sensitive or post["sensitive"])
+    row.rating = row.rating or post.get("rating")
     row.media_rel = post["media_rel"]
     row.origin = post["origin"]
 

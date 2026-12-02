@@ -216,6 +216,9 @@ _MIGRATIONS = {
     "artist_accounts": {
         "rating": "VARCHAR(16)",
     },
+    "post_index": {
+        "rating": "VARCHAR(16)",
+    },
 }
 
 

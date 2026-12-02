@@ -336,3 +336,67 @@ def test_account_rating_map_and_clear(session):
     assert ("twitter", "map_acct") not in artists.account_rating_map(session)
     account = session.execute(select(ArtistAccount)).scalars().first()
     assert artists.account_rating(account) is None
+
+# 9) 게시물 단위 사이트 등급(픽시브 xRestrict) 근거 ---------------------------
+def test_detect_rating_uses_post_rating_sample():
+    stats = {"total": 10, "sensitive": 0, "tagged": 0, "adult": 0,
+             "rated": 10, "explicit": 3, "questionable": 1}
+    rating, confidence, reasons = artists.detect_rating(site="pixiv", posts=stats)
+    assert rating == "explicit"
+    assert confidence >= 0.8
+    assert "19금 3건" in reasons[0]
+
+    # 19금 비율이 낮아도 한 건이라도 있으면 선정적으로 남긴다
+    low = {"total": 10, "sensitive": 0, "tagged": 0, "adult": 0,
+           "rated": 10, "explicit": 1, "questionable": 0}
+    assert artists.detect_rating(site="pixiv", posts=low)[0] == "questionable"
+
+    # 표본이 전부 일반 등급이면 safe 로 확정한다(미분류로 남기지 않는다)
+    clean = {"total": 8, "sensitive": 0, "tagged": 0, "adult": 0,
+             "rated": 8, "explicit": 0, "questionable": 0}
+    assert artists.detect_rating(site="pixiv", posts=clean)[0] == "safe"
+
+
+def test_post_evidence_counts_rating_column(session):
+    source = _source(session, "픽시브작가", site="pixiv", key="1234")
+    session.add_all([
+        PostIndex(source_id=source.id, site="pixiv", post_id="a1", rating="explicit"),
+        PostIndex(source_id=source.id, site="pixiv", post_id="a2", rating="explicit"),
+        PostIndex(source_id=source.id, site="pixiv", post_id="a3", rating="questionable"),
+        PostIndex(source_id=source.id, site="pixiv", post_id="a4", rating="safe"),
+        PostIndex(source_id=source.id, site="pixiv", post_id="a5"),
+    ])
+    session.commit()
+
+    stats = artists._post_evidence(session)[source.id]
+    assert stats["total"] == 5
+    assert stats["rated"] == 4
+    assert stats["explicit"] == 2
+    assert stats["questionable"] == 1
+
+    report = artists.import_source_ratings(session)
+    assert {row["key"] for row in report["explicit_accounts"]} == {"1234"}
+
+
+def test_reindex_keeps_probed_post_rating():
+    from core import post_index as indexer
+
+    row = PostIndex(site="pixiv", post_id="42", rating="explicit", sensitive=True)
+    indexer._apply(row, {
+        "site": "pixiv",
+        "uploader_key": "u",
+        "uploader_name": "U",
+        "post_url": None,
+        "posted_at": None,
+        "title": None,
+        "media_count": 1,
+        "tags": [],
+        "counts": {field: 0 for field in indexer._METRIC_KEYS},
+        "has_engagement": False,
+        "sensitive": False,
+        "rating": None,
+        "media_rel": "42_p0.jpg",
+        "origin": "metadata",
+    })
+    assert row.rating == "explicit"
+    assert row.sensitive is True

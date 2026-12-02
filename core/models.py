@@ -3144,6 +3144,11 @@ class PostIndex(Base):
     views: Mapped[int] = mapped_column(Integer, default=0)
     has_engagement: Mapped[bool] = mapped_column(Boolean, default=False)
     sensitive: Mapped[bool] = mapped_column(Boolean, default=False)
+    rating: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    """사이트가 게시물에 매긴 노출 등급(safe/questionable/explicit). NULL = 미상.
+
+    파일 메타데이터만으로는 알 수 없는 등급을 API 로 확인해 채운다(픽시브 xRestrict).
+    """
     media_rel: Mapped[str | None] = mapped_column(Text, nullable=True)
     origin: Mapped[str] = mapped_column(String(20), default="file")
     indexed_at: Mapped[datetime] = mapped_column(DateTime, default=_now)

@@ -476,8 +476,16 @@ def _parse_tags(raw) -> list | None:
 
 
 def _post_stats(posts) -> dict:
-    """게시물 표본 집계(total/sensitive/tagged/adult)를 정수로 정규화한다."""
-    stats = {"total": 0, "sensitive": 0, "tagged": 0, "adult": 0}
+    """게시물 표본 집계(total/sensitive/tagged/adult/등급)를 정수로 정규화한다."""
+    stats = {
+        "total": 0,
+        "sensitive": 0,
+        "tagged": 0,
+        "adult": 0,
+        "rated": 0,
+        "explicit": 0,
+        "questionable": 0,
+    }
     if not posts:
         return stats
     for key in stats:
@@ -494,8 +502,8 @@ def detect_rating(
     """계정 하나의 노출 등급 추정 → ``(rating, confidence, reasons)``.
 
     근거가 하나도 없으면 ``(None, 0.0, [])`` — 미분류로 남기고 사람 검토에 맡긴다.
-    판정 순서: 이름/메모 표기 → 민감 표시 비율 → 게시물 성인 태그(R-18) 비율 →
-    게시물 표본 없음(성인 표시 0) → 사이트 기본값.
+    판정 순서: 이름/메모 표기 → 게시물 단위 사이트 등급 → 민감 표시 비율 →
+    게시물 성인 태그(R-18) 비율 → 게시물 표본 없음(성인 표시 0) → 사이트 기본값.
     """
     haystack = str(text or "").lower()
     if haystack:
@@ -503,6 +511,16 @@ def detect_rating(
             return "explicit", 0.9, ["이름/메모에 19금 표기"]
         if any(hint in haystack for hint in _QUESTIONABLE_HINTS):
             return "questionable", 0.7, ["이름/메모에 선정 표기"]
+    stats = _post_stats(posts)
+    if stats["rated"]:
+        # 사이트가 게시물마다 매긴 등급(픽시브 xRestrict 등)은 추측이 아니라 원본 값이다.
+        explicit_ratio = stats["explicit"] / float(stats["rated"])
+        reason = "게시물 등급 표본 %d건 중 19금 %d건" % (stats["rated"], stats["explicit"])
+        if stats["explicit"] and explicit_ratio >= 0.3:
+            return "explicit", 0.85, [reason]
+        if stats["explicit"] or stats["questionable"]:
+            return "questionable", 0.7, [reason]
+        return "safe", 0.6, ["게시물 등급 표본 %d건 모두 일반" % stats["rated"]]
     ratio = None
     if sensitive_ratio is not None:
         try:
@@ -526,7 +544,6 @@ def detect_rating(
             return "explicit", 0.75, [reason]
         return "questionable", 0.55, [reason]
     site_name = site_url.normalize_site(site)
-    stats = _post_stats(posts)
     if stats["total"] and not stats["sensitive"]:
         # 표본이 있는데 성인 표시가 하나도 없다 → safe. 단, 민감 표시가 채워지는
         # 사이트이거나 태그 표본이 확인된 경우만 근거로 인정한다.
@@ -723,22 +740,41 @@ def _adult_tag_ratios(session) -> dict[int, float]:
 
 
 def _post_evidence(session) -> dict[int, dict]:
-    """소스별 게시물 표본 집계 — 총건수·민감 표시·태그 표본·성인 태그."""
+    """소스별 게시물 표본 집계 — 총건수·민감 표시·태그 표본·성인 태그·사이트 등급."""
     from .models import PostIndex
 
     rows = session.execute(
-        select(PostIndex.source_id, PostIndex.sensitive, PostIndex.tags).where(
+        select(PostIndex.source_id, PostIndex.sensitive, PostIndex.tags, PostIndex.rating).where(
             PostIndex.source_id.isnot(None)
         )
     ).all()
     stats: dict[int, dict] = {}
-    for source_id, sensitive, raw in rows:
+    for source_id, sensitive, raw, rating in rows:
         entry = stats.setdefault(
-            int(source_id), {"total": 0, "sensitive": 0, "tagged": 0, "adult": 0}
+            int(source_id),
+            {
+                "total": 0,
+                "sensitive": 0,
+                "tagged": 0,
+                "adult": 0,
+                "rated": 0,
+                "explicit": 0,
+                "questionable": 0,
+            },
         )
         entry["total"] += 1
         if sensitive:
             entry["sensitive"] += 1
+        try:
+            rated = normalize_rating(rating)
+        except ValueError:
+            rated = None
+        if rated:
+            entry["rated"] += 1
+            if rated == "explicit":
+                entry["explicit"] += 1
+            elif rated == "questionable":
+                entry["questionable"] += 1
         tags = _parse_tags(raw)
         if tags is None:
             continue
