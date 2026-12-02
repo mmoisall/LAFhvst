@@ -3183,9 +3183,7 @@ body.drag-multiple .db-item.drag-source {
   flex: 0 0 auto;
 }
 
-/* 원격 기기 모드: 데스크톱 전용 탭을 숨긴다 */
-body.remote-mode .nav-btn[data-tab="profiles"],
-body.remote-mode .nav-btn[data-tab="rules"],
+/* 원격 기기 모드: 데스크톱 전용 컨트롤만 숨긴다(하단바는 항상 전체 노출) */
 body.remote-mode #serverModeBtn {
   display: none !important;
 }
