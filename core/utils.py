@@ -72,6 +72,40 @@ def default_profile_dir(profile_id) -> str:
     return os.path.join(profiles_data_dir(), "prof_%s" % profile_id)
 
 
+def normalize_context_dir(path: str) -> str:
+    """프로필 context_dir 저장값을 정규화한다.
+
+    프로젝트 루트 아래 경로는 루트 기준 상대경로로 저장해 저장소/DB 이동과
+    복원에 끊기지 않게 하고, 루트 밖(다른 드라이브 등)은 절대경로 그대로 둔다.
+    """
+    raw = (path or "").strip()
+    if not raw:
+        return ""
+    if not os.path.isabs(raw):
+        return os.path.normpath(raw)
+    abs_path = os.path.normpath(raw)
+    try:
+        rel = os.path.relpath(abs_path, project_root())
+    except ValueError:
+        return abs_path
+    if rel == os.curdir or rel.split(os.sep, 1)[0] == os.pardir:
+        return abs_path
+    return rel
+
+
+def resolve_context_dir(path: str) -> str:
+    """저장된 context_dir을 실제 파일시스템 경로로 해석한다.
+
+    상대경로는 cwd가 아니라 프로젝트 루트 기준으로 합친다(패키징 실행 대응).
+    """
+    raw = (path or "").strip()
+    if not raw:
+        return ""
+    if os.path.isabs(raw):
+        return os.path.normpath(raw)
+    return os.path.normpath(os.path.join(project_root(), raw))
+
+
 def effective_settings(chain_values, own_value):
     """부모(폴더 체인) → 자식 순으로 상속 해석.
 

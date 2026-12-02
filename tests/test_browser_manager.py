@@ -241,6 +241,41 @@ def test_cookie_file_path(tmp_path):
     assert default.endswith("cookies.txt")
 
 
+def test_context_dir_normalize_relative_inside_root():
+    inside = os.path.join(utils.project_root(), "data", "profiles", "prof_9")
+    assert utils.normalize_context_dir(inside) == os.path.join("data", "profiles", "prof_9")
+    # 대소문자/슬래시 혼용, 드라이브 소문자도 정규화된다.
+    mixed = utils.project_root()[:1].lower() + utils.project_root()[1:]
+    assert utils.normalize_context_dir(mixed.replace(os.sep, "/") + "/data/profiles/prof_9") == os.path.join(
+        "data", "profiles", "prof_9"
+    )
+
+
+def test_context_dir_normalize_keeps_outside_absolute(tmp_path):
+    outside = os.path.normpath(str(tmp_path / "prof_x"))
+    assert utils.normalize_context_dir(outside) == outside
+    assert utils.normalize_context_dir("") == ""
+    assert utils.normalize_context_dir("data\\profiles\\prof_1") == os.path.join("data", "profiles", "prof_1")
+
+
+def test_context_dir_resolve_roundtrip():
+    stored = os.path.join("data", "profiles", "prof_9")
+    resolved = utils.resolve_context_dir(stored)
+    assert resolved == os.path.join(utils.project_root(), "data", "profiles", "prof_9")
+    # 정규화 → 해석 왕복은 원본 절대경로로 돌아간다.
+    original = os.path.join(utils.project_root(), "data", "profiles", "prof_9")
+    assert utils.resolve_context_dir(utils.normalize_context_dir(original)) == original
+    assert utils.resolve_context_dir("") == ""
+    # 루트 밖 절대경로는 해석 없이 그대로다.
+    assert utils.resolve_context_dir("D:\\elsewhere\\prof_1") == "D:\\elsewhere\\prof_1"
+
+
+def test_cookie_file_path_resolves_relative_context_dir():
+    rel = os.path.join("data", "profiles", "prof_3")
+    path = browser_manager.cookie_file_path(rel, 3)
+    assert path == os.path.join(utils.project_root(), rel, "cookies.txt")
+
+
 # --- 대상 URL 결정 -------------------------------------------------------
 
 def test_is_http():

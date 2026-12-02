@@ -1711,7 +1711,7 @@ def profile_to_dict(session, profile: Profile) -> dict:
         "id": profile.id,
         "name": profile.name,
         "site": profile.site,
-        "context_dir": profile.context_dir,
+        "context_dir": utils.resolve_context_dir(profile.context_dir) or utils.default_profile_dir(profile.id),
         "proxy_url": profile.proxy_url,
         "account_key": profile.account_key,
         "account_url": profile.account_url,
@@ -1766,7 +1766,7 @@ def create_profile(session, payload: dict) -> dict:
     profile = Profile(
         name=(payload.get("name") or "New Profile").strip(),
         site=payload.get("site"),
-        context_dir=(payload.get("context_dir") or "").strip(),
+        context_dir=utils.normalize_context_dir(payload.get("context_dir") or ""),
         proxy_url=payload.get("proxy_url") or None,
         account_key=payload.get("account_key") or None,
         account_url=payload.get("account_url") or None,
@@ -1783,7 +1783,7 @@ def create_profile(session, payload: dict) -> dict:
     profile.capacity_lo = profile.learned_capacity
     profile.capacity_hi = profile.learned_capacity
     if not profile.context_dir:
-        profile.context_dir = utils.default_profile_dir(profile.id)
+        profile.context_dir = utils.normalize_context_dir(utils.default_profile_dir(profile.id))
     session.commit()
     session.refresh(profile)
     return profile_to_dict(session, profile)
@@ -1798,7 +1798,7 @@ def update_profile(session, profile_id, payload: dict) -> dict | None:
     if "site" in payload:
         profile.site = payload["site"]
     if payload.get("context_dir") is not None:
-        profile.context_dir = str(payload["context_dir"]).strip()
+        profile.context_dir = utils.normalize_context_dir(str(payload["context_dir"]))
     if "proxy_url" in payload:
         profile.proxy_url = payload["proxy_url"] or None
     if "account_key" in payload:

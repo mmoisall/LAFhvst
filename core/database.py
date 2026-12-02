@@ -243,6 +243,18 @@ def _migrate() -> None:
             "UPDATE sources SET directory_key = key "
             "WHERE directory_key IS NULL OR directory_key = ''"
         )
+        # 프로필 context_dir을 프로젝트 루트 기준 상대경로로 정규화한다(멱등).
+        # 루트 밖 경로는 절대경로 그대로 유지되므로 두 번 실행해도 안전하다.
+        for pid, ctx in connection.exec_driver_sql(
+            "SELECT id, context_dir FROM profiles"
+        ).fetchall():
+            if not ctx:
+                continue
+            norm = utils.normalize_context_dir(str(ctx))
+            if norm != ctx:
+                connection.exec_driver_sql(
+                    "UPDATE profiles SET context_dir = ? WHERE id = ?", (norm, pid)
+                )
 
 
 def init_db() -> None:

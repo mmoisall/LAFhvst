@@ -298,7 +298,7 @@ async def launch_context(
 
 
 def cookie_file_path(context_dir: str | None, profile_id=None) -> str:
-    base = context_dir or utils.default_profile_dir(profile_id)
+    base = utils.resolve_context_dir(context_dir) or utils.default_profile_dir(profile_id)
     return os.path.join(base, COOKIE_FILENAME)
 
 
@@ -393,7 +393,7 @@ def _db_profile(profile_id) -> dict | None:
             "site": profile.site,
             "account_key": profile.account_key,
             "account_url": profile.account_url,
-            "context_dir": profile.context_dir or utils.default_profile_dir(profile.id),
+            "context_dir": utils.resolve_context_dir(profile.context_dir) or utils.default_profile_dir(profile.id),
             "proxy_url": profile.proxy_url,
         }
     finally:
