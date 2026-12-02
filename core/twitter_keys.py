@@ -85,12 +85,10 @@ def resolve_identity(directory: str, key) -> tuple[str | None, str | None]:
         user_id = meta_id
         handle = meta_handle or handle
     folder_handle, folder_id = _folder_identity(directory or "")
-    if folder_id and (not user_id or user_id == folder_id):
-        user_id = folder_id
-        # The folder name is historical and may contain the old handle.
-        # Metadata is newer, so only fill a missing handle from the folder.
-        if not handle:
-            handle = folder_handle
+    # Folder names are historical labels and may describe a *sibling* source,
+    # so they may only confirm an id that is already known — never donate one.
+    if user_id and folder_id == user_id and not handle:
+        handle = folder_handle
     return handle, user_id
 
 

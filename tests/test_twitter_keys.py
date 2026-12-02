@@ -34,6 +34,17 @@ def test_handle_is_filled_from_sibling_folder(tmp_path):
     )
 
 
+def test_handle_only_key_is_not_grafted_from_sibling(tmp_path):
+    # A sibling folder describes a different source; its id must never be
+    # donated to a handle-only key (regression: cogarium became BOKCHOE).
+    source = tmp_path / "twitter - cogarium - https___x.com_cogarium"
+    source.mkdir()
+    (tmp_path / "twitter - 1680285720207048704 - BOKCHOE").mkdir()
+    assert twitter_keys.normalize_for_directory(str(source), "cogarium") == (
+        "cogarium"
+    )
+
+
 def test_metadata_handle_wins_over_historical_folder(tmp_path):
     source = tmp_path / "twitter - 3120329819 - taracod"
     source.mkdir()
