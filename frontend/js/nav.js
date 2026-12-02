@@ -77,6 +77,11 @@
   function init() {
     Array.prototype.forEach.call(buttons(), function (button) {
       button.addEventListener("click", function () {
+        if (window.Router && window.Router.go) {
+          // 해시 라우팅: 주소 갱신 + 뒤로/앞으로 히스토리 기록
+          window.Router.go(button.dataset.tab);
+          return;
+        }
         switchPage(button.dataset.tab);
       });
     });

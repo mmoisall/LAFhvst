@@ -555,6 +555,7 @@
     initModule("Logs", "init");
     initModule("Peer", "init");
     initModule("SiteSuggestions", "ensure");
+    initModule("Router", "init");
     bindSettingsForm();
     initSettingsToc();
     bindDirtyTracking();

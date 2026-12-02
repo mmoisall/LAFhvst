@@ -1804,6 +1804,10 @@
   var navIndex = -1;
 
   function navigateTo(folderId) {
+    if (window.Router && window.Router.dbGo) {
+      // 해시 라우팅: 주소 갱신 + 브라우저 뒤로/앞으로 히스토리에 기록
+      return window.Router.dbGo(folderId);
+    }
     navHistory = navHistory.slice(0, navIndex + 1);
     if (navIndex < 0 || navHistory[navIndex] !== folderId) {
       navHistory.push(folderId);
@@ -1813,6 +1817,15 @@
   }
 
   function goHistory(step) {
+    if (window.Router) {
+      // 라우터 사용 중에는 브라우저 히스토리(탭 전환 포함)를 그대로 따라간다.
+      if (step < 0) {
+        window.history.back();
+      } else {
+        window.history.forward();
+      }
+      return Promise.resolve();
+    }
     var next = navIndex + step;
     if (next < 0 || next >= navHistory.length) {
       return Promise.resolve();
@@ -1887,6 +1900,10 @@
   }
 
   function restoreSession() {
+    if (window.Router) {
+      // 라우터가 초기 진입 경로(주소 해시)를 적용한다.
+      return;
+    }
     var savedId = readLastFolderId();
     if (savedId === null) {
       navigateTo(null);
@@ -1899,6 +1916,17 @@
       navIndex = -1;
       navigateTo(null);
     });
+  }
+
+  // 라우터 경로 적용: 폴더 미지정(null)은 루트, 실패 시 루트로 복귀
+  function routeLoad(folderId) {
+    if (folderId !== null && folderId !== undefined) {
+      return loadFolder(folderId, { silent: true }).catch(function () {
+        showToast("폴더를 찾을 수 없어 루트로 이동합니다.", "error");
+        return loadFolder(null, { silent: true });
+      });
+    }
+    return loadFolder(null, { silent: true });
   }
 
   function refresh() {
@@ -2216,6 +2244,18 @@
   }
 
   function init() {
+    var backButton = byId("dbBackBtn");
+    if (backButton) {
+      backButton.addEventListener("click", function () {
+        window.history.back();
+      });
+    }
+    var forwardButton = byId("dbFwdBtn");
+    if (forwardButton) {
+      forwardButton.addEventListener("click", function () {
+        window.history.forward();
+      });
+    }
     byId("dbUpBtn").addEventListener("click", function () {
       if (state.parentId !== null) {
         navigateTo(state.parentId);
@@ -2517,7 +2557,7 @@
         return;
       }
       var key = "source:" + source.id;
-      return loadFolder(source.folder_id).then(function () {
+      return navigateTo(source.folder_id).then(function () {
         highlightItem(key);
         if (openEditor) {
           window.Modals.openSource(source);
@@ -2532,10 +2572,7 @@
 
   // 특정 폴더로 이동 (프로파일 등에서 폴더 위치로 이동)
   function goToFolder(folderId) {
-    navHistory = navHistory.slice(0, navIndex + 1);
-    navHistory.push(folderId);
-    navIndex = navHistory.length - 1;
-    return loadFolder(folderId);
+    return navigateTo(folderId);
   }
 
   window.DBExplorer = {
@@ -2543,6 +2580,8 @@
     refresh: refresh,
     render: render,
     loadFolder: loadFolder,
+    routeLoad: routeLoad,
+    getSavedFolderId: readLastFolderId,
     getCurrentFolderId: function () { return state.folderId; },
     getColumnConfig: getColumnConfig,
     setColumnConfig: setColumnConfig,

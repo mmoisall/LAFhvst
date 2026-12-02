@@ -643,7 +643,9 @@
     var errCard = byId("widgetErrors");
     if (errCard) {
       function openLogs() {
-        if (window.Nav && window.Nav.switchPage) {
+        if (window.Router && window.Router.go) {
+          window.Router.go("log");
+        } else if (window.Nav && window.Nav.switchPage) {
           window.Nav.switchPage("log");
         }
       }
@@ -667,6 +669,8 @@
         var match = state.sources.filter(function (s) { return s.id === sourceId; })[0];
         if (match && window.Modals && window.Modals.openSource) {
           window.Modals.openSource(match);
+        } else if (window.Router && window.Router.go) {
+          window.Router.go("db");
         } else if (window.Nav) {
           window.Nav.switchPage("db");
         }

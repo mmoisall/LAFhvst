@@ -378,7 +378,9 @@
         showToast("연결된 프로파일이 없습니다.", "info");
         return;
       }
-      if (window.Nav && window.Nav.switchPage) {
+      if (window.Router && window.Router.go) {
+        window.Router.go("profiles");
+      } else if (window.Nav && window.Nav.switchPage) {
         window.Nav.switchPage("profiles");
       }
       if (window.Profiles && window.Profiles.focusProfile) {
