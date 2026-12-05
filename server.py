@@ -26,7 +26,6 @@ from sqlalchemy import select
 import scheduler
 from core import (
     alt_paths,
-    artists,
     browser_manager,
     browser_watcher,
     database,
@@ -359,11 +358,6 @@ class ExplorerReorderPayload(BaseModel):
     type: str
     parent_id: int | None = None
     ordered_ids: list[int] = []
-
-
-class SourceRatingPayload(BaseModel):
-    #: "", "s"/"safe", "q"/"questionable", "e"/"explicit". 빈 값은 미분류로 되돌린다.
-    rating: str | None = None
 
 
 class QuickDownloadPayload(BaseModel):
@@ -2060,27 +2054,6 @@ def update_source(source_id: int, payload: SourcePayload) -> dict:
             raise HTTPException(status_code=404, detail="source not found")
         _normalize_twitter_source_id(session, source_id)
         return models.source_to_dict(session, session.get(models.Source, source_id))
-    finally:
-        session.close()
-
-
-@app.post("/api/sources/{source_id}/rating")
-def set_source_rating(source_id: int, payload: SourceRatingPayload) -> dict:
-    """소스(계정) 하나의 노출 등급을 사람이 확정한다. 빈 값이면 미분류로 되돌린다."""
-    session = _session()
-    try:
-        value = None
-        if payload.rating:
-            value = artists.set_source_rating(session, source_id, payload.rating)
-            if value is None:
-                raise HTTPException(status_code=400, detail="invalid rating")
-        else:
-            artists.clear_source_rating(session, source_id)
-        return {
-            "id": source_id,
-            "rating": value,
-            "rating_label": artists.rating_label(value),
-        }
     finally:
         session.close()
 
