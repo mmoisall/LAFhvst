@@ -220,6 +220,54 @@
     rule34: { label: "R34", color: "#8bc34a" }
   };
 
+  // SITE_STYLES 에 없는(색·글자만 정의되지 않은) 번들 아이콘 사이트.
+  var BUNDLED_SITES = { "rule34.paheal": true };
+
+  function siteKey(site) {
+    return String(site || "").toLowerCase().replace(/[^a-z0-9._-]+/g, "_").slice(0, 120) || "unknown";
+  }
+
+  // 알려진 사이트는 정적 아이콘을 번들한다(frontend/icons/sites/<site>.png, tools/fetch_site_icons.py).
+  // `/api/favicon` 은 ISP·DPI 차단(연결 리셋/451)이나 원격 401 로 실패할 수 있어 그때 이 파일로 폴백한다.
+  function bundledIconUrl(apiBase, site) {
+    var key = siteKey(site);
+    if (!SITE_STYLES[key] && !BUNDLED_SITES[key]) {
+      return "";
+    }
+    return apiBase + "/icons/sites/" + key + ".png";
+  }
+
+  // 사이트 칩 이미지는 캡처 단계의 error 리스너 한 곳에서 처리한다(인라인 핸들러 없음):
+  // 라이브 아이콘 실패 → 번들 아이콘 → 그것도 실패하면 img 를 지우고 글자 배지를 만든다.
+  document.addEventListener("error", function (event) {
+    var img = event.target;
+    if (!img || img.tagName !== "IMG" || !img.classList || !img.classList.contains("site-chip-img")) {
+      return;
+    }
+    var fallback = img.getAttribute("data-site-icon");
+    if (fallback) {
+      img.removeAttribute("data-site-icon");
+      img.src = fallback;
+      return;
+    }
+    // 아이콘이 최종 실패했다 → 이때 비로소 글자 배지를 만든다(성공한 칩에는 글자 노드가 없다).
+    // 타일 폭(클래스·인라인)을 풀어야 두 글자 배지가 잘리지 않는다.
+    var chip = img.parentNode;
+    img.remove();
+    if (chip && chip.classList) {
+      chip.classList.remove("site-chip-icon");
+      chip.style.width = "";
+      chip.style.padding = "";
+      var label = chip.getAttribute("data-site-label");
+      if (label && !chip.querySelector(".site-chip-mono")) {
+        var mono = document.createElement("span");
+        mono.className = "site-chip-mono";
+        mono.textContent = label;
+        chip.appendChild(mono);
+      }
+    }
+  }, true);
+
   function siteChipHtml(site, url) {
     var name = String(site || "").trim();
     if (!name) {
@@ -234,16 +282,34 @@
       }
       meta = { label: letters, color: "hsl(" + hue + ", 55%, 42%)" };
     }
-    // 브라우저 탭 아이콘(파비콘)을 받아 덮어쓴다. 실패하면 글자 배지가 그대로 보인다.
+    // 브라우저 탭 아이콘(파비콘)을 받아 그린다. 아이콘이 최종 실패할 때만 글자 배지로 폴백한다.
+    // 원격(릴레이)에서도 같은 `/api/favicon` 을 쓴다 — `<img>` 는 Bearer 를 못 붙이지만 서버가
+    // 호스트 캐시(PC 가 보는 그 파일)를 대신 내려주므로 기기마다 아이콘이 달라지지 않는다.
+    var apiBase = (window.API && window.API.baseUrl) || window.location.origin;
+    var bundled = bundledIconUrl(apiBase, name);
     var image = "";
     if (url && /^https?:\/\//i.test(url)) {
-      var apiBase = (window.API && window.API.baseUrl) || window.location.origin;
+      // `&v=2`: 서버가 저해상도 아이콘을 내려주던 시절의 응답이 기기 HTTP 캐시(max-age)에
+      // 남아 있지 않도록 URL 을 한 번 갈아준다(서버는 이 파라미터를 무시한다).
       image = '<img class="site-chip-img" alt="" loading="lazy" src="' + apiBase + '/api/favicon?url=' +
-        encodeURIComponent(url) + '" onerror="this.remove()">';
+        encodeURIComponent(url) + '&v=2"' +
+        (bundled ? ' data-site-icon="' + bundled + '"' : "") + ">";
+    } else if (bundled) {
+      image = '<img class="site-chip-img" alt="" loading="lazy" src="' + bundled + '">';
     }
-    return '<span class="site-chip" style="--site-color:' + meta.color +
-      '" title="' + escapeHtml(name) + '">' +
-      '<span class="site-chip-mono">' + escapeHtml(meta.label) + "</span>" + image + "</span>";
+    // 정사각 타일의 정본은 CSS(`.site-chip-icon`)지만, 원격 기기의 서비스 워커가 옛 style.css 를
+    // 물고 있으면 글자 폭이 칩 폭이 된다("TC"·"E6" 같은 두 글자 사이트만 옆으로 늘어나던 문제).
+    // 같은 값을 인라인으로도 적어 CSS 세대와 무관하게 정사각을 유지한다(실패 폴백에서 되돌린다).
+    var tile = image ? ";width:var(--sz-20);padding:0" : "";
+    // 아이콘이 있으면 글자 노드를 DOM 에 만들지 않는다(아이콘 뒤에 글자를 깔지 않음).
+    // 배지에 쓸 글자는 data-site-label 로만 남겨 두고, 최종 실패 시 error 리스너가 만든다.
+    var mono = image
+      ? ""
+      : '<span class="site-chip-mono">' + escapeHtml(meta.label) + "</span>";
+    var labelAttr = image ? ' data-site-label="' + escapeHtml(meta.label) + '"' : "";
+    return '<span class="site-chip' + (image ? " site-chip-icon" : "") +
+      '" style="--site-color:' + meta.color + tile +
+      '" title="' + escapeHtml(name) + '"' + labelAttr + ">" + mono + image + "</span>";
   }
 
   function escapeHtml(value) {

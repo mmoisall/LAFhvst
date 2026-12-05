@@ -819,6 +819,75 @@ def _remote_path_is_public(path: str) -> bool:
     return any(path.startswith(prefix) for prefix in _REMOTE_PUBLIC_PREFIXES)
 
 
+def _bundled_icon_path(url: str) -> str | None:
+    """URL 의 사이트에 번들된 아이콘 경로(`frontend/icons/sites/<site>.png`). 없으면 None."""
+    site, _key = site_url.url_to_site_key(url)
+    directory = os.path.join(FRONTEND_DIR, "icons", "sites")
+    keys = [site]
+    host = favicons.host_of(url) or ""
+    labels = [part for part in host.split(".") if part]
+    if len(labels) >= 2:
+        # `site_url` 이 모르는 호스트(the-collection.com 등)도 번들 파일을 찾도록 호스트에서 키를 만든다.
+        keys.extend([".".join(labels[:-1]), labels[-2]])
+    for key in keys:
+        if not key:
+            continue
+        path = os.path.join(directory, key + ".png")
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def _favicon_pick(url: str, *, fetch: bool, refresh: bool = False) -> tuple[str, bool] | None:
+    """URL 의 파비콘 파일과 번들 여부 — 호스트 캐시와 번들 중 **해상도가 높은** 쪽.
+
+    차단된 사이트는 호스트 캐시가 16px 아이콘일 수 있고, 반대로 번들이 16px 일 수도 있다.
+    칩 타일은 20px x DPR3 = 60px 이므로 둘 중 큰 쪽을 써야 원격에서 흐려지지 않는다.
+    `fetch=False` 는 원격 `<img>` 경로다(기기마다 네트워크 요청을 만들지 않는다).
+    """
+    host = favicons.host_of(url)
+    if fetch:
+        cached = favicons.ensure(url, refresh=refresh)
+    else:
+        cached = favicons.find_cached(host) if host else None
+    bundled = _bundled_icon_path(url)
+    if cached and bundled:
+        if favicons.pixel_size(bundled) > favicons.pixel_size(cached):
+            return bundled, True
+        return cached, False
+    if cached:
+        return cached, False
+    if bundled:
+        return bundled, True
+    return None
+
+
+def _favicon_cache_control(bundled: bool) -> str:
+    """호스트 캐시는 길게, 번들 폴백은 짧게(라이브 캐시가 생기면 곧 갱신되도록)."""
+    return "public, max-age=3600" if bundled else "public, max-age=86400"
+
+
+def _favicon_fallback_response(request: Request) -> FileResponse | None:
+    """`<img src>` 로 온 파비콘 요청은 401 대신 **호스트 캐시 아이콘**으로 응답한다.
+
+    `<img>` 는 Authorization 헤더를 붙일 수 없어 원격(기기 인증) 환경에서는 늘 401 이 됐고,
+    프론트가 글자 배지로 떨어졌다. 여기서는 PC 가 보는 것과 같은 파일
+    (`data/favicons/<host>.<ext>`, `/api/favicon` 의 정본)을 그대로 돌려준다 — 기기마다 다른
+    아이콘을 쓰지 않는다. 캐시가 없을 때만 번들 아이콘(`/icons/` 로 이미 공개)으로 폴백한다.
+    응답은 `max-age` 로 기기에 저장되고, 서비스 워커 이미지 캐시도 재사용한다.
+    """
+    if request.method != "GET" or request.url.path != "/api/favicon":
+        return None
+    picked = _favicon_pick(request.query_params.get("url") or "", fetch=False)
+    if not picked:
+        return None
+    path, bundled = picked
+    media_type = mimetypes.guess_type(path)[0] or "image/x-icon"
+    return FileResponse(
+        path, media_type=media_type, headers={"Cache-Control": _favicon_cache_control(bundled)}
+    )
+
+
 @app.middleware("http")
 async def static_cache_control(request: Request, call_next):
     """앱 셸(HTML/JS/CSS)은 항상 재검증하게 한다.
@@ -875,6 +944,9 @@ async def remote_guard(request: Request, call_next):
         return JSONResponse({"detail": "원격 접속이 꺼져 있습니다."}, status_code=403)
     device = remote_access.verify(_bearer_token(request))
     if device is None:
+        fallback = _favicon_fallback_response(request)
+        if fallback is not None:
+            return fallback
         return JSONResponse(
             {"detail": "기기 인증이 필요합니다. 페어링 링크로 기기를 등록하세요."},
             status_code=401,
@@ -4390,13 +4462,17 @@ def recommendations_refresh(payload: RecommendRefreshPayload | None = None) -> d
 def site_favicon(url: str, refresh: int = 0) -> FileResponse:
     """소스 URL 의 사이트 파비콘(브라우저 탭 아이콘)을 캐시해 서빙한다.
 
-    없으면 받아서 `data/favicons/<host>.<ext>` 에 저장하고, 실패하면 404(프론트는 글자 배지로 폴백).
+    없으면 받아서 `data/favicons/<host>.<ext>` 에 저장하고, 그것도 번들 아이콘도 없으면
+    404(프론트는 글자 배지로 폴백). 번들이 더 고해상도면 번들을 쓴다(`_favicon_pick`).
     """
-    path = favicons.ensure(url, refresh=bool(refresh))
-    if not path:
+    picked = _favicon_pick(url, fetch=True, refresh=bool(refresh))
+    if not picked:
         raise HTTPException(status_code=404, detail="favicon not found")
+    path, bundled = picked
     media_type = mimetypes.guess_type(path)[0] or "image/x-icon"
-    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "public, max-age=86400"})
+    return FileResponse(
+        path, media_type=media_type, headers={"Cache-Control": _favicon_cache_control(bundled)}
+    )
 
 
 @app.get("/api/posts/{post_row_id}/thumbnail")

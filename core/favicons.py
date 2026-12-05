@@ -94,6 +94,11 @@ def find_cached(host: str) -> str | None:
     return None
 
 
+def pixel_size(path: str) -> int:
+    """아이콘 파일의 가장 긴 변(픽셀). 파싱 불가면 0."""
+    return _max_dimension(_read_bytes(path))
+
+
 def _pick_ext(content_type: str, url: str) -> str:
     kind = (content_type or "").split(";")[0].strip().lower()
     if kind in _EXT_BY_TYPE:
@@ -324,8 +329,8 @@ def ensure(url: str, refresh: bool = False) -> str | None:
                 pass
     fetched = fetch(host)
     if not fetched:
-        if cached and not refresh:
-            # 개선 시도 실패 — 기존 캐시 유지, 재시도 없음
+        if cached:
+            # 개선·갱신 시도 실패 — 기존 캐시는 유지한다(재시도는 hires 마커로 억제).
             _write_marker(hires_marker)
             return cached
         try:

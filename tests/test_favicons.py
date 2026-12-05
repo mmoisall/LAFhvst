@@ -291,6 +291,14 @@ def test_ensure_refresh_bypasses_cache(tmp_path, monkeypatch):
     assert open(result, "rb").read() == b"\x89PNGnew"
 
 
+def test_ensure_refresh_failure_keeps_existing_cache(tmp_path, monkeypatch):
+    # 갱신 요청이 실패해도(차단·오프라인) 기존 캐시가 있으면 그것을 계속 쓴다.
+    monkeypatch.setattr(favicons, "cache_dir", lambda: str(tmp_path))
+    (tmp_path / "example.com.ico").write_bytes(_png_bytes(64, 64))
+    monkeypatch.setattr(favicons, "fetch", lambda host: None)
+    assert favicons.ensure("https://example.com/", refresh=True) == str(tmp_path / "example.com.ico")
+
+
 def test_ensure_rejects_non_http_url(tmp_path, monkeypatch):
     monkeypatch.setattr(favicons, "cache_dir", lambda: str(tmp_path))
     calls = []

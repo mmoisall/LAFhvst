@@ -13,8 +13,17 @@
  */
 
 // 셸이 바뀐 병합 릴리스: v24(UI 병합) 를 넘어 v25 로 올린다(기기 감사·이름 변경, api.js ?v=85, remote.js ?v=84, style.css ?v=85).
-var SHELL_CACHE = "lafhvst-shell-v27";
-var IMAGE_CACHE = "lafhvst-img-v1";
+// v28: api.js 에 인증 미디어 경로(requestBlob) 추가 — 썸네일을 기기 토큰으로 받아온다.
+// v29: db.js ?v=89 — 터치 UI 를 기기 단위로 고정(마우스 PC 는 데스크톱 컨트롤 유지).
+// v30: db.js ?v=90 — 폴더 이름 한 번 누르기로 바로 진입(더블탭 → 메뉴 2단계 제거).
+// v31: db.js ?v=91 — 사이트 칩 아이콘을 번들 아이콘(icons/sites/*.png)으로 폴백.
+// v32: db.js ?v=94 — 칩 정사각 폭을 인라인으로도 지정(옛 style.css 를 물고 있는 기기 대응).
+// v33: db.js ?v=95 — 아이콘이 있으면 글자 배지 노드를 만들지 않는다(아이콘 뒤 글자 레이어 제거).
+// v34: db.js ?v=96 — 원격 칩 아이콘도 `/api/favicon`(서버가 호스트 캐시를 내려준다)을 쓴다.
+// v35: db.js ?v=97 — 파비콘 URL 에 `&v=2`, 기기에 남은 저해상도 응답(max-age)을 갈아낸다.
+var SHELL_CACHE = "lafhvst-shell-v36";
+// v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
+var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;
 var CACHE_PREFIX = "lafhvst-";
 

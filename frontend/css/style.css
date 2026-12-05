@@ -1205,6 +1205,17 @@ body.db-view .app {
   vertical-align: middle;
 }
 
+/* 아이콘을 받아오면 칩 폭은 글자(1~3자)가 아니라 아이콘 크기가 정한다 — 정사각 타일.
+   글자 배지는 아이콘이 최종 실패했을 때의 폴백이므로 타일 안에서는 숨긴다. */
+.site-chip.site-chip-icon {
+  width: var(--sz-20);
+  padding: 0;
+}
+
+.site-chip.site-chip-icon .site-chip-mono {
+  display: none;
+}
+
 .site-chip-mono {
   line-height: var(--lh-none);
 }

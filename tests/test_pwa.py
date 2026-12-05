@@ -6,6 +6,7 @@
 
 import json
 import re
+from urllib.parse import quote
 
 from tests.conftest import enable_remote
 
@@ -27,6 +28,114 @@ def test_pwa_assets_are_served_without_token(local_client, remote_client):
         remote = remote_client.get(path)
         assert remote.status_code == 200, path
         assert remote.content == local.content, path
+
+
+def test_bundled_site_icons_are_served_without_token(local_client, remote_client):
+    """사이트 칩 폴백 아이콘(frontend/icons/sites/<site>.png)은 토큰 없이 서빙되어야 한다.
+
+    원격(릴레이)에서 `<img src>` 는 Bearer 토큰을 붙일 수 없어 `/api/favicon` 이 401 이 된다.
+    그래서 알려진 사이트는 정적 아이콘으로 폴백하는데, 이 경로가 공개 자산이 아니면
+    모바일에서 다시 글자 배지만 보인다(실제로 그렇게 깨졌던 회귀).
+    """
+    enable_remote(local_client)
+    script = local_client.get("/js/db.js").text
+    keys = []
+    for marker in ("var SITE_STYLES = {", "var BUNDLED_SITES = {"):
+        block = script.split(marker, 1)[1].split("};", 1)[0]
+        keys.extend(re.findall(r'^\s*"?([a-z0-9._-]+)"?\s*:', block, re.MULTILINE))
+    assert len(keys) >= 10, keys
+    for key in keys:
+        path = "/icons/sites/" + key + ".png"
+        local = local_client.get(path)
+        assert local.status_code == 200, path
+        assert local.headers["content-type"] == "image/png", (path, local.headers)
+        assert local.content[:8] == b"\x89PNG\r\n\x1a\n", path
+        remote = remote_client.get(path)
+        assert remote.status_code == 200, path
+        assert remote.content == local.content, path
+
+
+def _png_bytes(width: int, height: int) -> bytes:
+    """IHDR 헤더만 갖춘 최소 PNG(`favicons._max_dimension` 이 읽는 부분만)."""
+    return (
+        b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" +
+        width.to_bytes(4, "big") + height.to_bytes(4, "big") + b"\x08\x06\x00\x00\x00"
+    )
+
+
+def test_remote_favicon_uses_host_cache_without_token(
+    local_client, remote_client, tmp_path, monkeypatch
+):
+    """원격 `<img src>` 도 PC 와 **같은** 아이콘을 받아야 한다.
+
+    원격에서는 Bearer 를 붙일 수 없어 `/api/favicon` 이 401 이 됐고, 그래서 저해상도 번들
+    아이콘으로 떨어졌다. 이제 서버가 호스트 캐시(`data/favicons/<host>.<ext>`, `/api/favicon`
+    의 정본)를 그대로 내려주므로 두 화면의 아이콘이 같다.
+    """
+    from core import favicons
+
+    cache = tmp_path / "favicons"
+    cache.mkdir()
+    icon = _png_bytes(512, 512)
+    (cache / "example.org.png").write_bytes(icon)
+    monkeypatch.setattr(favicons, "cache_dir", lambda: str(cache))
+    enable_remote(local_client)
+
+    query = "/api/favicon?url=" + quote("https://example.org/post/1", safe="")
+    local = local_client.get(query)
+    assert local.status_code == 200
+    assert local.content == icon
+    assert local.headers["content-type"] == "image/png"
+    assert local.headers["cache-control"] == "public, max-age=86400"
+
+    remote = remote_client.get(query)
+    assert remote.status_code == 200, remote.text
+    assert remote.content == local.content, "원격과 데스크톱 아이콘이 다릅니다"
+    assert remote.headers["cache-control"] == local.headers["cache-control"]
+
+    # 캐시가 없는 사이트는 번들 아이콘으로, 캐시도 번들도 없으면 401(프론트는 글자 배지)로 남는다.
+    x_url = "/api/favicon?url=" + quote("https://x.com/someone/status/1", safe="")
+    bundled = remote_client.get(x_url)
+    assert bundled.status_code == 200
+    assert bundled.content == local_client.get("/icons/sites/twitter.png").content
+    unknown = "/api/favicon?url=" + quote("https://nope.invalid/a", safe="")
+    assert remote_client.get(unknown).status_code == 401
+
+
+def test_favicon_prefers_sharper_of_cache_and_bundled(
+    local_client, remote_client, tmp_path, monkeypatch
+):
+    """호스트 캐시가 저해상도(16px)면 번들 아이콘을 쓴다.
+
+    칩 타일 20px 은 DPR3 에서 60px 가 필요하다. 차단된 사이트는 호스트 캐시가 16px `.ico`
+    뿐이라(예: `rule34.xxx`) 그대로 내려주면 원격에서 3~4배 업스케일로 흐려진다.
+    """
+    from core import favicons
+
+    cache = tmp_path / "favicons"
+    cache.mkdir()
+    (cache / "x.com.png").write_bytes(_png_bytes(16, 16))
+    large = _png_bytes(512, 512)
+    (cache / "www.pixiv.net.png").write_bytes(large)
+    monkeypatch.setattr(favicons, "cache_dir", lambda: str(cache))
+    # 갱신 시도가 실제 네트워크를 타지 않게 막는다(실패하면 기존 캐시를 그대로 쓴다).
+    monkeypatch.setattr(favicons, "fetch", lambda host: None)
+    enable_remote(local_client)
+
+    bundled_twitter = local_client.get("/icons/sites/twitter.png").content
+    twitter = "/api/favicon?url=" + quote("https://x.com/someone", safe="")
+    local = local_client.get(twitter)
+    assert local.content == bundled_twitter, "저해상도 캐시 대신 번들 아이콘을 써야 합니다"
+    assert local.headers["cache-control"] == "public, max-age=3600"
+    remote = remote_client.get(twitter)
+    assert remote.content == local.content
+    assert remote.headers["cache-control"] == local.headers["cache-control"]
+
+    # 캐시가 번들보다 고해상도면 캐시를 그대로 쓴다.
+    pixiv = "/api/favicon?url=" + quote("https://www.pixiv.net/users/1", safe="")
+    sharp = local_client.get(pixiv)
+    assert sharp.content == large
+    assert sharp.headers["cache-control"] == "public, max-age=86400"
 
 
 def test_manifest_icons_exist(local_client):
