@@ -21,7 +21,7 @@
 // v33: db.js ?v=95 — 아이콘이 있으면 글자 배지 노드를 만들지 않는다(아이콘 뒤 글자 레이어 제거).
 // v34: db.js ?v=96 — 원격 칩 아이콘도 `/api/favicon`(서버가 호스트 캐시를 내려준다)을 쓴다.
 // v35: db.js ?v=97 — 파비콘 URL 에 `&v=2`, 기기에 남은 저해상도 응답(max-age)을 갈아낸다.
-var SHELL_CACHE = "lafhvst-shell-v36";
+var SHELL_CACHE = "lafhvst-shell-v37";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;
