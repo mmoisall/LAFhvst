@@ -127,6 +127,7 @@ _MIGRATIONS = {
         "site": "VARCHAR(200)",
         "key": "VARCHAR(200)",
         "directory_key": "VARCHAR(200)",
+        "folder_name": "VARCHAR(255)",
         "config": "TEXT DEFAULT '{}'",
         "cyc_option": "INTEGER DEFAULT 0",
         "cyc": "INTEGER DEFAULT 1",

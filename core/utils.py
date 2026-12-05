@@ -378,6 +378,10 @@ def sanitize_component(value, max_length: int | None = None) -> str:
 
 
 def download_directory_name(source: dict) -> str:
+    # 폴더 이름 고정(pin)이 있으면 그것을 쓴다. 이름·키가 바뀌어도 실제 폴더를 계속 찾는다.
+    pinned = source.get("folder_name")
+    if pinned:
+        return sanitize_component(pinned)
     site = sanitize_component(source.get("site") or "unknown", 40)
     key = sanitize_component(source.get("directory_key") or source.get("key") or "-", 40)
     name = sanitize_component(source.get("name") or source.get("url") or "item", 50)

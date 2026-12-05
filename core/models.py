@@ -228,6 +228,8 @@ class Source(Base):
     key: Mapped[str | None] = mapped_column(String(200), nullable=True)
     # 수집 폴더 이름에 쓰는 안정 키. key 형식(handle(id) 등)이 바뀌어도 경로를 유지한다.
     directory_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # 폴더 이름 고정(pin). 값이 있으면 site·key·name 조합 대신 이 이름을 그대로 쓴다.
+    folder_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     config: Mapped[str] = mapped_column(Text, default="{}")
     cyc_option: Mapped[int] = mapped_column(Integer, default=0)
     cyc: Mapped[int] = mapped_column(Integer, default=1)
@@ -894,7 +896,7 @@ def source_to_dict(session, source: Source) -> dict:
     context = source_context(session, source)
     download_directory = utils.build_download_directory(
         context["save_path"],
-        {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "name": source.name or source.url, "url": source.url},
+        {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "folder_name": source.folder_name, "name": source.name or source.url, "url": source.url},
     )
     return {
         "type": "source",
@@ -905,6 +907,7 @@ def source_to_dict(session, source: Source) -> dict:
         "site": source.site,
         "key": source.key,
         "directory_key": source.directory_key or source.key,
+        "folder_name": source.folder_name,
         "config": _load_json(source.config),
         "cyc_option": source.cyc_option or 0,
         "cyc": source.cyc or 1,
@@ -1285,7 +1288,7 @@ def update_source(session, source_id, payload: dict) -> dict | None:
         ctx = source_context(session, source)
         old_dir = utils.build_download_directory(
             ctx["save_path"],
-            {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "name": source.name or source.url, "url": source.url},
+            {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "folder_name": source.folder_name, "name": source.name or source.url, "url": source.url},
         )
     if payload.get("name") is not None:
         source.name = str(payload["name"]).strip()
@@ -1671,7 +1674,7 @@ def backfill_source_learning(source_id, cluster_minutes=5.0, replace=False, sess
             return None
         directory = utils.build_download_directory(
             source_context(session, source)["save_path"],
-            {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "name": source.name or source.url, "url": source.url},
+            {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "folder_name": source.folder_name, "name": source.name or source.url, "url": source.url},
         )
     finally:
         session.close()
@@ -3325,6 +3328,7 @@ def normalize_twitter_source(session, source: Source, directory: str | None = No
                 "site": source.site,
                 "key": source.key,
                 "directory_key": source.directory_key or source.key,
+                "folder_name": source.folder_name,
                 "name": source.name or source.url,
                 "url": source.url,
             },
