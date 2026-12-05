@@ -1328,56 +1328,6 @@ body.db-view .app {
   background: var(--success-soft, rgba(34, 197, 94, 0.1));
 }
 
-/* 노출 등급(E/Q/S) — 탐색기의 계정 행·카드 공용 셀렉트 */
-.rating-select {
-  appearance: none;
-  -webkit-appearance: none;
-  flex: 0 0 auto;
-  margin-left: var(--sp-6, 6px);
-  padding: 1px var(--sp-5, 5px);
-  border-radius: var(--radius-pill);
-  border: var(--bw-thin) solid var(--border);
-  background: var(--panel-2);
-  color: var(--muted);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  line-height: 1.4;
-  text-align: center;
-  vertical-align: middle;
-  cursor: pointer;
-}
-
-.rating-select:hover {
-  border-color: var(--accent);
-}
-
-.rating-select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.rating-select.rating-none {
-  opacity: 0.55;
-}
-
-.rating-select.rating-e {
-  color: var(--danger, #ef4444);
-  border-color: var(--danger, #ef4444);
-  background: rgba(239, 68, 68, 0.16);
-}
-
-.rating-select.rating-q {
-  color: var(--warn, #eab308);
-  border-color: var(--warn, #eab308);
-  background: rgba(234, 179, 8, 0.14);
-}
-
-.rating-select.rating-s {
-  color: var(--success, #22c55e);
-  border-color: var(--success, #22c55e);
-  background: rgba(34, 197, 94, 0.14);
-}
-
 .status-badge {
   display: inline-block;
   padding: var(--sp-3) var(--sp-9);

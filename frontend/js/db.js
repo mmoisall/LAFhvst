@@ -481,53 +481,6 @@
     return '<span' + cls + '>' + escapeHtml(text) + "</span>" + badge;
   }
 
-  // 노출 등급(E/Q/S) 선택 — 계정(소스) 단위. 미분류는 "—".
-  var RATING_OPTIONS = [
-    ["", "—"],
-    ["s", "S"],
-    ["q", "Q"],
-    ["e", "E"]
-  ];
-  var RATING_TITLES = {
-    s: "Safe — 전체이용가",
-    q: "Questionable — 선정적",
-    e: "Explicit — 19금"
-  };
-
-  function ratingSelectHtml(item) {
-    if (item.type !== "source") {
-      return "";
-    }
-    var current = item.rating || "";
-    var title = RATING_TITLES[current] || "노출 등급 미분류 (선택해 지정)";
-    var options = RATING_OPTIONS.map(function (pair) {
-      return '<option value="' + pair[0] + '"' + (pair[0] === current ? " selected" : "") +
-        ">" + pair[1] + "</option>";
-    }).join("");
-    return '<select class="rating-select rating-' + (current || "none") +
-      '" data-rating-id="' + item.id + '" title="' + escapeHtml(title) + '">' +
-      options + "</select>";
-  }
-
-  function setRating(item, value) {
-    if (!item || item.type !== "source") {
-      return;
-    }
-    window.API.setSourceRating(item.id, value).then(function (result) {
-      item.rating = (result && result.rating) || null;
-      item.rating_label = (result && result.rating_label) || "";
-      render();
-      if (item.rating) {
-        showToast("[" + itemTitle(item) + "] 등급 " + item.rating_label + " 지정", "info");
-      } else {
-        showToast("[" + itemTitle(item) + "] 등급 해제", "info");
-      }
-    }).catch(function (err) {
-      showToast("등급 저장 실패: " + (err && err.message ? err.message : err), "error");
-      render();
-    });
-  }
-
   function tagChips(item) {
     var tags = item.effective_tags || [];
     if (!tags.length) {
@@ -559,7 +512,7 @@
           ((item.site || "").toLowerCase() === "twitter" || (item.site || "").toLowerCase() === "x"
             ? ' data-source-id="' + item.id + '" data-current-key="' +
               escapeHtml(item.key || "") + '" data-refresh-twitter="1"' : "") +
-          ">" + escapeHtml(label) + "</a>" + ratingSelectHtml(item) + "</div></td>";
+          ">" + escapeHtml(label) + "</a></div></td>";
       }
       case "site":
         return "<td class=\"col-site\">" + escapeHtml(item.type === "folder" ? "-" : (item.site || "-")) + "</td>";
@@ -722,8 +675,7 @@
         statusHtml(item) +
       "</div>" +
       gridThumbHtml(item) +
-      '<div class="db-card-title">' + typeIcon + " " + escapeHtml(itemTitle(item)) +
-        ratingSelectHtml(item) + "</div>" +
+      '<div class="db-card-title">' + typeIcon + " " + escapeHtml(itemTitle(item)) + "</div>" +
       '<div class="muted db-card-sub">' + escapeHtml(itemMeta(item)) + "</div>" +
       (inheritsAny(item) || overridesAny(item) ? '<div class="inherited-badges">' + inheritedBadges(item) + "</div>" : "") +
       '<div class="tag-container">' + tagChips(item) + "</div>" +
@@ -742,7 +694,6 @@
       '<span class="id-badge">' + escapeHtml(item.id) + "</span>" +
       compactThumbHtml(item) +
       '<span class="compact-title">' + typeIcon + " " + escapeHtml(itemTitle(item)) + "</span>" +
-      ratingSelectHtml(item) +
       '<span class="muted compact-meta">' + escapeHtml(itemMeta(item)) + "</span>" +
       (inheritsAny(item) || overridesAny(item) ? '<span class="inherited-badges">' + inheritedBadges(item) + "</span>" : "") +
       statusHtml(item) +
@@ -1295,15 +1246,6 @@
         if (item) {
           selectItem(item, !state.selection[itemKey(item)]);
         }
-      });
-      Array.prototype.forEach.call(row.querySelectorAll("select[data-rating-id]"), function (select) {
-        select.addEventListener("change", function (event) {
-          event.stopPropagation();
-          setRating(itemByKey(row.dataset.key), select.value);
-        });
-        select.addEventListener("click", function (event) {
-          event.stopPropagation();
-        });
       });
       Array.prototype.forEach.call(row.querySelectorAll("button[data-action]"), function (button) {
         button.addEventListener("click", function (event) {
