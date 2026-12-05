@@ -3252,10 +3252,9 @@ class Artist(Base):
 class ArtistAccount(Base):
     """작가의 사이트 계정(작가 1 : 계정 N). 계정은 한 작가에만 붙는다.
 
-    노출 등급(``rating``: safe/questionable/explicit)은 **계정 단위**다 — 한 작가가
-    일반 계정과 19금 계정을 함께 운영할 수 있으므로 작가 단위로 뭉개지 않는다.
-    작가 단위 등급은 ``artist_tags``(namespace='rating')에 계정 중 최고 등급으로
-    올라간다. 값이 없으면 미분류(태그 없음)다.
+    노출 등급은 컬럼이 아니라 ``artist_tags``(namespace='rating') 태그다 — 지역과
+    같은 원칙으로, 등급 전용 저장소를 두지 않는다. 계정별 등급이 필요하면 수집
+    근거(post_index)에서 그때그때 계산하고, 저장은 작가 태그 하나만 한다.
     """
 
     __tablename__ = "artist_accounts"
@@ -3272,8 +3271,6 @@ class ArtistAccount(Base):
     account_key: Mapped[str] = mapped_column(String(200), default="")
     url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    rating: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    """safe / questionable / explicit — 계정 단위 노출 등급. NULL = 미분류."""
     confidence: Mapped[float] = mapped_column(Float, default=1.0)
     source: Mapped[str] = mapped_column(String(16), default="human")
     review_status: Mapped[str] = mapped_column(String(16), default="approved")

@@ -214,9 +214,6 @@ _MIGRATIONS = {
         "public_key": "TEXT",
         "e2e_counter": "INTEGER DEFAULT -1",
     },
-    "artist_accounts": {
-        "rating": "VARCHAR(16)",
-    },
     "post_index": {
         "rating": "VARCHAR(16)",
     },
@@ -245,6 +242,14 @@ def _migrate() -> None:
                     connection.exec_driver_sql(
                         "ALTER TABLE " + table + " ADD COLUMN " + name + " " + ddl
                     )
+        # 노출 등급은 artist_tags(namespace='rating') 하나로 통일했다. 예전 계정 단위
+        # 등급 컬럼이 남아 있으면 지운다(멱등).
+        account_columns = {
+            row[1]
+            for row in connection.exec_driver_sql("PRAGMA table_info(artist_accounts)")
+        }
+        if "rating" in account_columns:
+            connection.exec_driver_sql("ALTER TABLE artist_accounts DROP COLUMN rating")
         # key 형식이 바뀌어도 기존 수집 폴더를 찾을 수 있게 최초 1회 고정한다.
         connection.exec_driver_sql(
             "UPDATE sources SET directory_key = key "

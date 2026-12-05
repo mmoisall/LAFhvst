@@ -10,10 +10,10 @@
 - **상태 = enum**: 태그가 아니라 ``artists.status`` 단일값(ACTIVE/ENDED/DELETED/RISK).
   상호배타이며 기계가 갱신한다. RISK=수집주기 단축, ENDED·DELETED=수집 중단.
   태그 namespace 로 상태를 넣는 경로는 ``_check_namespace`` 가 막는다.
-- **노출 등급 = 계정 단위 + 작가 태그**: rating(safe/questionable/explicit)은
-  ``artist_accounts.rating``(원본, 계정마다 1개)에 쓰고, 작가 단위는
-  ``artist_tags``(namespace='rating')로 계정 중 최고 등급을 auto 로 올린다.
-  미분류는 값이 아니라 **등급 없음**이다(지역과 같은 원칙).
+- **노출 등급 = 태그**: rating(safe/questionable/explicit)도 ``artist_tags``
+  (namespace='rating')에만 저장한다. 지역과 같은 원칙으로 등급 전용 컬럼·테이블을
+  두지 않는다. 계정별 등급은 수집 근거(post_index)에서 그때그때 계산하고,
+  저장은 작가 태그 하나(계정 중 최고 등급)만 한다. 미분류는 **등급 없음**이다.
 """
 
 from __future__ import annotations
@@ -315,10 +315,11 @@ def region_counts(session) -> dict[str, int]:
 
 
 # --- 노출 등급(rating) ------------------------------------------------------
-# 지역과 같은 원칙: 미분류는 값이 아니라 **태그 없음**이다. 다만 성격이 다르다.
-# - 등급은 상호배타(safe ⊂ questionable ⊂ explicit 순서)라 작가·계정당 1개만 유지한다.
-# - 계정 단위가 원본이고(같은 작가가 일반 계정·19금 계정을 함께 운영), 작가 단위
-#   태그는 계정 중 최고 등급을 auto 로 올린 집계다.
+# 지역과 같은 원칙: 미분류는 값이 아니라 **태그 없음**이다. 등급 전용 컬럼이나
+# 테이블을 두지 않고 artist_tags(namespace='rating') 하나에만 저장한다.
+# - 등급은 상호배타(safe ⊂ questionable ⊂ explicit 순서)라 작가당 1개만 유지한다.
+# - 계정별 등급은 저장하지 않는다. 수집 근거(post_index)에서 계산해 그때그때 쓰고,
+#   저장은 작가 태그(계정 중 최고 등급) 하나로 남긴다.
 RATING_NAMESPACE = "rating"
 #: 등급 고정 어휘(강도 순). "미분류"는 저장하지 않는다.
 RATING_VALUES = ("safe", "questionable", "explicit")
@@ -681,17 +682,60 @@ def rating_counts(session) -> dict[str, int]:
     return {value: int(count) for value, count in rows}
 
 
-def set_account_rating(account: ArtistAccount, rating) -> str | None:
-    """계정 단위 등급(원본). 미분류(None)면 그대로 둔다."""
-    value = normalize_rating(rating)
-    if value is not None:
-        account.rating = value
-        account.updated_at = _utcnow()
-    return account.rating
+def _source_rating(session, source, ratios, tag_ratios, evidence) -> tuple:
+    """소스 하나의 등급 추정 → (rating, confidence, reasons). 저장하지 않는다."""
+    site = site_url.normalize_site(getattr(source, "site", None))
+    text = " ".join(
+        str(part or "")
+        for part in (
+            getattr(source, "name", ""),
+            getattr(source, "memo", ""),
+            getattr(source, "tag_list", ""),
+        )
+    )
+    return detect_rating(
+        site=site,
+        text=text,
+        sensitive_ratio=ratios.get(source.id),
+        adult_tag_ratio=tag_ratios.get(source.id),
+        posts=evidence.get(source.id),
+    )
 
 
-def account_rating(account: ArtistAccount) -> str | None:
-    return normalize_rating(getattr(account, "rating", None))
+def source_ratings(session) -> tuple[dict[int, tuple], dict[tuple[str, str], tuple]]:
+    """모든 소스의 등급 추정을 (소스 id 색인, (site, key) 색인)으로 돌려준다.
+
+    등급은 저장하지 않는다 — 조회·집계 시점에 근거에서 계산한다. 색인을 한 번만
+    만들어 작가 집계와 탐색기 표시가 같은 근거를 쓰게 한다.
+    """
+    from .models import Source
+
+    ratios = _sensitive_ratios(session)
+    tag_ratios = _adult_tag_ratios(session)
+    evidence = _post_evidence(session)
+    by_id: dict[int, tuple] = {}
+    by_account: dict[tuple[str, str], tuple] = {}
+    for source in session.execute(select(Source).order_by(Source.id)).scalars().all():
+        result = _source_rating(session, source, ratios, tag_ratios, evidence)
+        by_id[int(source.id)] = result
+        site = site_url.normalize_site(getattr(source, "site", None))
+        key = str(getattr(source, "key", None) or "").strip()
+        if site and key:
+            by_account[(site, key)] = result
+    return by_id, by_account
+
+
+def _artist_account_ratings(session, artist: Artist, by_account=None) -> list:
+    """작가 계정들의 등급 추정 목록(미분류는 None)."""
+    if by_account is None:
+        _by_id, by_account = source_ratings(session)
+    values = []
+    for account in _artist_accounts(session, artist):
+        site = site_url.normalize_site(account.site)
+        key = str(account.account_key or "").strip()
+        result = by_account.get((site, key))
+        values.append(result[0] if result else None)
+    return values
 
 
 def _artist_accounts(session, artist: Artist) -> list[ArtistAccount]:
@@ -707,11 +751,11 @@ def _artist_accounts(session, artist: Artist) -> list[ArtistAccount]:
     )
 
 
-def refresh_artist_rating(session, artist: Artist, *, commit: bool = False) -> str | None:
-    """계정 중 최고 등급을 작가 등급(auto)으로 올린다. 근거 없으면 그대로 둔다."""
-    best = strongest_rating(
-        account_rating(row) for row in _artist_accounts(session, artist)
-    )
+def refresh_artist_rating(
+    session, artist: Artist, *, by_account=None, commit: bool = False
+) -> str | None:
+    """계정 근거 중 최고 등급을 작가 등급(auto)으로 올린다. 근거 없으면 그대로 둔다."""
+    best = strongest_rating(_artist_account_ratings(session, artist, by_account))
     if best is None:
         return artist_rating(session, artist)
     set_rating(session, artist, best, source="auto", confidence=0.8)
@@ -825,15 +869,13 @@ def import_source_ratings(session, *, dry_run: bool = False, commit: bool = True
     - 작가 그룹핑: 표시 이름의 ``dedupe_key`` 가 같으면 같은 작가로 묶는다
       (같은 이름의 트위터·픽시브 계정 = 한 사람). 기계 생성이므로 source='auto',
       review_status='pending' 으로 남겨 검토 대상임을 표시한다.
-    - 등급은 계정 단위 필드(``artist_accounts.rating``)에 쓰고, 작가 태그는 계정 중
-      최고 등급을 auto 로 올린다(사람이 확정한 등급은 덮지 않는다).
+    - 등급은 저장하지 않는다. 소스 근거에서 계산하고, 계정 중 최고 등급만 작가 태그
+      (namespace='rating', source='auto')로 올린다(사람이 확정한 등급은 덮지 않는다).
     - ``dry_run`` 이면 아무 것도 남기지 않고 롤백한다.
     """
     from .models import Source
 
-    ratios = _sensitive_ratios(session)
-    tag_ratios = _adult_tag_ratios(session)
-    evidence = _post_evidence(session)
+    by_id, by_account = source_ratings(session)
     report = {
         "sources": 0,
         "accounts": 0,
@@ -879,22 +921,7 @@ def import_source_ratings(session, *, dry_run: bool = False, commit: bool = True
         if account is None:
             continue
         report["accounts"] += 1
-        text = " ".join(
-            str(part or "")
-            for part in (
-                getattr(source, "name", ""),
-                getattr(source, "memo", ""),
-                getattr(source, "tag_list", ""),
-            )
-        )
-        rating, confidence, reasons = detect_rating(
-            site=site,
-            text=text,
-            sensitive_ratio=ratios.get(source.id),
-            adult_tag_ratio=tag_ratios.get(source.id),
-            posts=evidence.get(source.id),
-        )
-        set_account_rating(account, rating)
+        rating, confidence, reasons = by_id.get(int(source.id)) or (None, 0.0, [])
         label = {
             "site": site,
             "key": key,
@@ -919,9 +946,7 @@ def import_source_ratings(session, *, dry_run: bool = False, commit: bool = True
 
     session.flush()
     for artist in touched.values():
-        best = strongest_rating(
-            account_rating(row) for row in _artist_accounts(session, artist)
-        )
+        best = strongest_rating(_artist_account_ratings(session, artist, by_account))
         if best is None:
             continue
         set_rating(session, artist, best, source="auto", confidence=0.8)
@@ -987,8 +1012,8 @@ def add_account(
 def set_source_rating(session, source_id, rating, *, commit: bool = True) -> str | None:
     """수집 소스 하나의 노출 등급을 **사람이 확정**한다.
 
-    자동 판정이 근거를 못 찾은 계정을 검토 후 손으로 채우는 경로다. 계정 등급과
-    작가 등급 태그(source='human')를 함께 갱신해, 이후 자동 집계가 덮지 않게 한다.
+    자동 판정이 근거를 못 찾은 계정을 검토 후 손으로 채우는 경로다. 저장 위치는
+    작가 등급 태그(source='human') 하나뿐이고, 이후 자동 집계가 덮지 않는다.
     """
     from .models import Source
 
@@ -1004,9 +1029,8 @@ def set_source_rating(session, source_id, rating, *, commit: bool = True) -> str
     value = normalize_rating(rating)
     if value is None:
         return None
-    account = None
     if site and key:
-        account = add_account(
+        add_account(
             session,
             artist,
             site,
@@ -1016,8 +1040,6 @@ def set_source_rating(session, source_id, rating, *, commit: bool = True) -> str
             source="human",
             confidence=1.0,
         )
-    if account is not None:
-        set_account_rating(account, value)
     set_rating(session, artist, value, source="human", confidence=1.0)
     session.flush()
     if commit:
@@ -1032,27 +1054,14 @@ def clear_source_rating(session, source_id, *, commit: bool = True) -> bool:
     source_row = session.get(Source, int(source_id))
     if source_row is None:
         return False
-    site = site_url.normalize_site(getattr(source_row, "site", None))
-    key = str(getattr(source_row, "key", None) or "").strip()
-    account = (
-        session.execute(
-            select(ArtistAccount).where(
-                ArtistAccount.site == site, ArtistAccount.account_key == key
-            )
-        )
-        .scalars()
-        .first()
-        if site and key
-        else None
-    )
-    if account is not None:
-        account.rating = None
     display = _source_display_name(source_row)
     artist = get_artist(session, display) if display else None
     session.flush()
     if artist is not None:
-        # 사람 확정 태그를 지운 뒤, 남은 계정 등급으로 자동 집계를 다시 올린다.
-        clear_rating(session, artist)
+        # 사람 확정 태그를 지운 뒤, 남은 근거로 자동 집계를 다시 올린다.
+        for tag in _rating_tags(session, artist, source="human"):
+            session.delete(tag)
+        session.flush()
         refresh_artist_rating(session, artist)
     session.flush()
     if commit:
@@ -1061,17 +1070,33 @@ def clear_source_rating(session, source_id, *, commit: bool = True) -> bool:
 
 
 def account_rating_map(session) -> dict[tuple[str, str], str]:
-    """(site, account_key) → 등급. 등급이 없는 계정은 키가 없다(일괄 조회)."""
-    rows = session.execute(
-        select(ArtistAccount.site, ArtistAccount.account_key, ArtistAccount.rating).where(
-            ArtistAccount.rating.isnot(None)
+    """(site, account_key) → 등급. 등급이 없는 계정은 키가 없다(일괄 조회).
+
+    계정 등급은 저장하지 않으므로 수집 근거에서 계산한다. 사람이 확정한 작가 등급
+    태그가 있으면 그 값이 그 작가의 계정 전체에 우선한다(수동 확정 = 작가 단위).
+    """
+    _by_id, by_account = source_ratings(session)
+    human = {
+        int(row.artist_id): row.value
+        for row in session.execute(
+            select(ArtistTag).where(
+                ArtistTag.namespace == RATING_NAMESPACE, ArtistTag.source == "human"
+            )
         )
-    ).all()
+        .scalars()
+        .all()
+    }
     ratings: dict[tuple[str, str], str] = {}
-    for site, key, rating in rows:
-        value = normalize_rating(rating)
+    for site, key, artist_id in session.execute(
+        select(ArtistAccount.site, ArtistAccount.account_key, ArtistAccount.artist_id)
+    ).all():
+        site_name = str(site or "")
+        key_name = str(key or "")
+        result = by_account.get((site_name, key_name))
+        value = human.get(int(artist_id)) if artist_id is not None else None
+        value = value or (result[0] if result else None)
         if value:
-            ratings[(str(site or ""), str(key or ""))] = value
+            ratings[(site_name, key_name)] = value
     return ratings
 
 

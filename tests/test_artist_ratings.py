@@ -139,22 +139,34 @@ def test_clear_rating_returns_to_unclassified(session):
     assert artists.rating_counts(session) == {}
 
 
-# 4) 계정 단위 등급 ------------------------------------------------
-def test_account_rating_and_refresh(session):
+# 4) 계정 등급은 저장하지 않고, 작가 태그만 남긴다 ---------------------------
+def test_account_rating_derived_and_artist_tag_aggregates(session):
     artist = artists.ensure_artist(session, "계정작가")
     sfw = artists.add_account(session, artist, "twitter", "sfw_acct")
     nsfw = artists.add_account(session, artist, "twitter", "nsfw_acct")
-    artists.set_account_rating(sfw, "safe")
-    artists.set_account_rating(nsfw, "E")
+    _source(session, "계정작가", site="twitter", key="sfw_acct")
+    nsfw_source = _source(session, "계정작가", site="twitter", key="nsfw_acct")
+    session.commit()
+    for index in range(4):
+        session.add(
+            PostIndex(
+                source_id=nsfw_source.id, site="twitter", post_id="n%d" % index, sensitive=1
+            )
+        )
     session.commit()
 
-    assert artists.account_rating(sfw) == "safe"
-    assert artists.account_rating(nsfw) == "explicit"
+    # 등급은 컬럼이 아니라 태그다 — 계정 행에는 등급 필드가 없다.
+    assert not hasattr(sfw, "rating")
+    assert not hasattr(nsfw, "rating")
+
+    _by_id, by_account = artists.source_ratings(session)
+    assert by_account[("twitter", "nsfw_acct")][0] == "explicit"
+    assert by_account[("twitter", "sfw_acct")][0] is None
+
+    # 계정 중 최고 등급이 작가 태그(auto)로 올라간다.
     assert artists.refresh_artist_rating(session, artist, commit=True) == "explicit"
     assert artists.artist_rating(session, artist) == "explicit"
-
-    with pytest.raises(ValueError):
-        artists.set_account_rating(sfw, "extreme")
+    assert artists.rating_values(session, artist, source="auto") == ["explicit"]
 
 
 # 5) sources → 작가·계정 임포트 -------------------------------------
@@ -264,23 +276,19 @@ def test_adult_tag_ratios_counts_r18_posts(session):
 
 
 # 6) 사람 확정 경로 ---------------------------------------------------------
-def test_set_source_rating_marks_account_and_artist(session):
+def test_set_source_rating_marks_artist_tag(session):
     source = _source(session, "unknown_artist", site="twitter", key="unknown_artist")
     session.commit()
     artists.import_source_ratings(session)
-    assert (
-        artists.account_rating(
-            session.execute(select(ArtistAccount)).scalars().first()
-        )
-        is None
-    )
+    artist = artists.get_artist(session, "unknown_artist")
+    assert artists.artist_rating(session, artist) is None
 
     assert artists.set_source_rating(session, source.id, "e") == "explicit"
-    account = session.execute(select(ArtistAccount)).scalars().first()
-    assert artists.account_rating(account) == "explicit"
-    artist = artists.get_artist(session, "unknown_artist")
     assert artists.artist_rating(session, artist) == "explicit"
     assert artists.artist_rating(session, artist, source="human") == "explicit"
+    # 저장은 태그 하나뿐 — 계정 행에 등급 필드를 만들지 않는다.
+    account = session.execute(select(ArtistAccount)).scalars().first()
+    assert not hasattr(account, "rating")
 
     # 자동 집계는 사람 확정을 덮지 않는다
     artists.import_source_ratings(session)
@@ -334,8 +342,8 @@ def test_account_rating_map_and_clear(session):
 
     assert artists.clear_source_rating(session, source.id) is True
     assert ("twitter", "map_acct") not in artists.account_rating_map(session)
-    account = session.execute(select(ArtistAccount)).scalars().first()
-    assert artists.account_rating(account) is None
+    artist = artists.get_artist(session, "지도작가")
+    assert artists.artist_rating(session, artist, source="human") is None
 
 # 9) 게시물 단위 사이트 등급(픽시브 xRestrict) 근거 ---------------------------
 def test_detect_rating_uses_post_rating_sample():
