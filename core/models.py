@@ -989,10 +989,21 @@ def list_explorer(session, folder_id):
     )
     counts = _child_counts(session)
     source_rows = [source_to_dict(session, source) for source in sources]
+    _attach_artist_tags(session, source_rows)
     return (
         [folder_to_dict(session, folder, counts) for folder in folders],
         source_rows,
     )
+
+
+def _attach_artist_tags(session, items) -> None:
+    """탐색기 소스 항목에 작가 태그(등급·지역)를 붙인다 — 일괄 조회."""
+    from . import artists
+
+    tags = artists.artist_tag_map(session)
+    for item in items:
+        site = site_url.normalize_site(item.get("site"))
+        item["artist_tags"] = tags.get((site, str(item.get("key") or "")), [])
 
 
 def _order_clause(model):

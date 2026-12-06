@@ -1100,6 +1100,29 @@ def account_rating_map(session) -> dict[tuple[str, str], str]:
     return ratings
 
 
+def artist_tag_map(session) -> dict[tuple[str, str], list[dict]]:
+    """(site, account_key) → 작가 태그 목록. 태그 없는 계정은 키가 없다(일괄 조회).
+
+    탐색기는 소스의 태그 칸에 이 값을 그대로 그린다 — 등급(namespace='rating')과
+    지역(namespace='region')이 모두 태그라는 원칙을 화면에도 그대로 적용한다.
+    """
+    tags: dict[int, list[dict]] = {}
+    for row in session.execute(select(ArtistTag).order_by(ArtistTag.id)).scalars().all():
+        tags.setdefault(int(row.artist_id), []).append(
+            {"namespace": row.namespace, "value": row.value, "source": row.source}
+        )
+    if not tags:
+        return {}
+    mapping: dict[tuple[str, str], list[dict]] = {}
+    for site, key, artist_id in session.execute(
+        select(ArtistAccount.site, ArtistAccount.account_key, ArtistAccount.artist_id)
+    ).all():
+        values = tags.get(int(artist_id)) if artist_id is not None else None
+        if values:
+            mapping[(site_url.normalize_site(site), str(key or ""))] = values
+    return mapping
+
+
 # --- legacy_artist_sheet.csv 임포터 -----------------------------------------
 # 매핑(사용자 확정): a.a→한국+ACTIVE, a.b→기타아시아+ACTIVE(일본계 판별 시 일본,
 # 상충 신호면 태그 없음), a.c→서양+ACTIVE, aa(ECT)→지역 없음+ACTIVE,
