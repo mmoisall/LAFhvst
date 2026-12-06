@@ -1332,35 +1332,6 @@ body.db-view .app {
   background: var(--success-soft, rgba(34, 197, 94, 0.1));
 }
 
-.tag-chip.rating-chip {
-  font-weight: var(--fw-semibold);
-  text-align: center;
-}
-
-.tag-chip.rating-explicit {
-  color: var(--danger-text, #f87171);
-  border-color: var(--danger-border, rgba(239, 68, 68, 0.5));
-  background: var(--danger-soft, rgba(239, 68, 68, 0.15));
-}
-
-.tag-chip.rating-questionable {
-  color: var(--warn);
-  border-color: var(--warn-border, rgba(234, 179, 8, 0.5));
-  background: var(--warn-soft, rgba(234, 179, 8, 0.1));
-}
-
-.tag-chip.rating-safe {
-  color: var(--success);
-  border-color: var(--success-border, rgba(34, 197, 94, 0.5));
-  background: var(--success-soft, rgba(34, 197, 94, 0.1));
-}
-
-.tag-chip.artist-tag-chip {
-  color: var(--override);
-  border-color: rgba(125, 211, 252, 0.4);
-  background: rgba(125, 211, 252, 0.1);
-}
-
 .status-badge {
   display: inline-block;
   padding: var(--sp-3) var(--sp-9);

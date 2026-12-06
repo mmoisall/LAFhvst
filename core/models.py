@@ -989,21 +989,36 @@ def list_explorer(session, folder_id):
     )
     counts = _child_counts(session)
     source_rows = [source_to_dict(session, source) for source in sources]
-    _attach_artist_tags(session, source_rows)
+    _merge_artist_tags(session, source_rows)
     return (
         [folder_to_dict(session, folder, counts) for folder in folders],
         source_rows,
     )
 
 
-def _attach_artist_tags(session, items) -> None:
-    """탐색기 소스 항목에 작가 태그(등급·지역)를 붙인다 — 일괄 조회."""
+def _merge_artist_tags(session, items) -> None:
+    """탐색기 소스 항목의 태그 목록에 작가 태그(등급·지역)를 합친다 — 일괄 조회.
+
+    작가 태그도 태그이므로 별도 필드로 따로 내보내지 않고 ``effective_tags`` 에 넣는다.
+    화면·검색·정렬이 기존 태그 경로를 그대로 쓴다.
+    """
     from . import artists
 
     tags = artists.artist_tag_map(session)
     for item in items:
         site = site_url.normalize_site(item.get("site"))
-        item["artist_tags"] = tags.get((site, str(item.get("key") or "")), [])
+        values = tags.get((site, str(item.get("key") or "")))
+        if not values:
+            continue
+        effective = item["effective_tags"]
+        seen = {tag["name"] for tag in effective}
+        for tag in values:
+            name = str(tag.get("value") or "")
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            effective.append({"name": name, "inherited": False, "scope": "artist"})
+        item["effective_tag_list"] = [tag["name"] for tag in effective]
 
 
 def _order_clause(model):

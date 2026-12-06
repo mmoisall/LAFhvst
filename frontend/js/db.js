@@ -393,8 +393,7 @@
           item.site,
           item.key,
           item.memo,
-          (item.effective_tag_list || []).join(" "),
-          artistTagValues(item).join(" ")
+          (item.effective_tag_list || []).join(" ")
         ].join(" ").toLowerCase();
         return haystack.indexOf(query) >= 0;
       });
@@ -440,8 +439,7 @@
       case "oldest_err_at":
         return item.oldest_err_at ? Date.parse(item.oldest_err_at) : 0;
       case "tags":
-        return (item.effective_tag_list || []).concat(artistTagValues(item))
-          .join(",").toLowerCase();
+        return (item.effective_tag_list || []).join(",").toLowerCase();
       case "status":
         return String(item.status || "").toLowerCase();
       default:
@@ -483,40 +481,9 @@
     return '<span' + cls + '>' + escapeHtml(text) + "</span>" + badge;
   }
 
-  var ARTIST_RATING_LABELS = { safe: "S", questionable: "Q", explicit: "E" };
-
-  // 작가 태그(등급·지역)는 소스 태그가 아니라 작가에 붙은 태그다. 등급은 저장소가
-  // 따로 없으므로 artist_tags(namespace='rating')를 그대로 등급 칩으로 그린다.
-  function artistTagChips(item) {
-    var tags = item.artist_tags || [];
-    if (!tags.length) {
-      return "";
-    }
-    return tags.map(function (tag) {
-      var value = String(tag.value || "");
-      if (!value) {
-        return "";
-      }
-      if ((tag.namespace || "") === "rating") {
-        var label = ARTIST_RATING_LABELS[value] || value;
-        return '<span class="tag-chip rating-chip rating-' + escapeHtml(value) +
-          '" data-tag="' + escapeHtml(value) + '" title="작가 노출 등급: ' +
-          escapeHtml(value) + '">' + escapeHtml(label) + "</span>";
-      }
-      return '<span class="tag-chip artist-tag-chip" title="작가 태그 (' +
-        escapeHtml(tag.namespace || "") + ')">' + escapeHtml(value) + "</span>";
-    }).join("");
-  }
-
-  function artistTagValues(item) {
-    return (item.artist_tags || []).map(function (tag) {
-      return String(tag.value || "");
-    }).filter(Boolean);
-  }
-
   function tagChips(item) {
     var tags = item.effective_tags || [];
-    return artistTagChips(item) + tags.map(function (tag) {
+    return tags.map(function (tag) {
       var classes = "tag-chip" + (tag.inherited ? " inherited-active" : "");
       var title = tag.inherited ? "상속된 태그 (" + tag.scope + ")" : "자체 태그";
       return '<span class="' + classes + '" data-tag="' + escapeHtml(tag.name) + '" title="' +
@@ -725,8 +692,6 @@
       compactThumbHtml(item) +
       '<span class="compact-title">' + typeIcon + " " + escapeHtml(itemTitle(item)) + "</span>" +
       '<span class="muted compact-meta">' + escapeHtml(itemMeta(item)) + "</span>" +
-      (item.type === "source" && (item.artist_tags || []).length
-        ? '<span class="compact-tags">' + artistTagChips(item) + "</span>" : "") +
       (inheritsAny(item) || overridesAny(item) ? '<span class="inherited-badges">' + inheritedBadges(item) + "</span>" : "") +
       statusHtml(item) +
       '<span class="row-actions">' + actionButtons(item) + "</span>" +

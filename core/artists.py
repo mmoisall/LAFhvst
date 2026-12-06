@@ -1103,8 +1103,8 @@ def account_rating_map(session) -> dict[tuple[str, str], str]:
 def artist_tag_map(session) -> dict[tuple[str, str], list[dict]]:
     """(site, account_key) → 작가 태그 목록. 태그 없는 계정은 키가 없다(일괄 조회).
 
-    탐색기는 소스의 태그 칸에 이 값을 그대로 그린다 — 등급(namespace='rating')과
-    지역(namespace='region')이 모두 태그라는 원칙을 화면에도 그대로 적용한다.
+    등급(namespace='rating')과 지역(namespace='region')이 모두 태그라는 원칙을 화면에도
+    그대로 적용한다 — 탐색기는 이 값을 소스의 태그 목록에 합쳐 한 가지 경로로 그린다.
     """
     tags: dict[int, list[dict]] = {}
     for row in session.execute(select(ArtistTag).order_by(ArtistTag.id)).scalars().all():
