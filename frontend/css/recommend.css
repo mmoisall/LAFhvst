@@ -1697,7 +1697,7 @@
    - 접힌 영역은 visibility 로 탭 순서에서도 빠지고, 전환이 끝난 뒤 숨긴다.
    - 필터 도구막대와 "지금 보는 섹션" 표시등은 접지 않는다(스크롤 중에도 쓴다).
    - 접힌 상태에서도 다시 보고 싶으면 맨 위로 올리거나(24px 이하), 마우스를 올리거나
-     손가락으로 만지면 `.is-peek` 가 붙어 도구막대 아래로 도로 펼쳐진다.
+     손가락으로 만지면 `.is-peek` 가 붙어 원래 순서대로 도로 펼쳐진다.
    --------------------------------------------------------------------------- */
 .rec-header {
   transition: padding 180ms ease, box-shadow 180ms ease;
@@ -1747,29 +1747,11 @@
 
 /* 마우스를 올리거나 손가락으로 만지면 접었던 줄을 도로 펼친다(.is-peek).
 
-   이때 펼친 줄은 `order` 로 도구막대 **아래**에 놓는다. 위에 놓으면 펼치는 순간
-   필터 칩이 148px 내려가, 칩을 누르려던 클릭이 마스트헤드 버튼(색인 갱신 등)으로
-   새거나 헛클릭이 된다. 도구막대와 "지금 보는 섹션" 표시등은 제자리에 둔다. */
-.rec-header.is-compact.is-peek .rec-section-spy {
-  order: 0;
-  /* 접힌 두 줄이 위쪽에서 차지하던 gap 2칸(6px×2)과 접힌 제목 줄의 border 1px 을
-     되돌려 표시등·도구막대 위치를 접힌 상태 그대로 둔다. 이게 없으면 펼치는 순간
-     필터 칩이 13px 위로 당겨져 칩을 누르려던 클릭이 빗나간다. */
-  margin-top: 13px;
-}
-
-.rec-header.is-compact.is-peek .rec-controls {
-  order: 1;
-}
-
-.rec-header.is-compact.is-peek .masthead-title-row {
-  order: 2;
-}
-
-.rec-header.is-compact.is-peek .masthead-top {
-  order: 3;
-}
-
+   펼치는 순서는 마크업 그대로다(발행 정보 → 제목 → 섹션 표시등 → 필터 도구막대).
+   한때 `order` 로 펼친 줄을 도구막대 아래에 붙였더니 필터 칩은 제자리였지만 헤더
+   위아래가 뒤집혀 보였다. 지금은 순서를 건드리지 않고, 대신 js/recommend.js 가
+   도구막대(필터 칩) 위에서 시작한 포인터·터치로는 펼치지 않는다. 칩이 손가락
+   밑에서 내려가 탭이 빗나가던 문제는 그쪽에서 막는다. */
 .rec-header.is-compact.is-peek .masthead-top,
 .rec-header.is-compact.is-peek .masthead-title-row {
   max-height: 220px;

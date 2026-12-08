@@ -1121,10 +1121,10 @@
   // 내릴 때 84px, 올릴 때 24px 로 임계값을 나눠 경계에서 깜빡이지 않게 한다.
   var HEADER_COMPACT_AT = 84;
   var HEADER_EXPAND_AT = 24;
-  // 접힌 헤더에 마우스를 올리거나 손가락으로 만지면 접었던 줄을 도로 펼쳐 보여준다.
-  // 펼친 줄은 도구막대 아래로 내려(order) 필터 칩이 움직이지 않는다 — 누르려던 칩이
-  // 손가락 밑에서 빠지거나 다른 버튼으로 클릭이 새지 않게 하기 위해서다.
-  // 손을 뗀 뒤에는 HEADER_PEEK_MS 뒤에 다시 접힌다.
+  // 접힌 헤더에 마우스를 올리거나 손가락으로 만지면 접었던 줄을 원래 순서대로 도로
+  // 펼쳐 보여준다. 펼치면 필터 칩이 그만큼 내려가므로, 칩(도구막대) 위에서 시작한
+  // 포인터·터치로는 펼치지 않는다 — 누르려던 칩이 손가락 밑에서 빠지고 클릭이
+  // 마스트헤드 버튼으로 새기 때문이다. 손을 뗀 뒤에는 HEADER_PEEK_MS 뒤에 다시 접힌다.
   var HEADER_PEEK_MS = 1600;
 
   function recHeader() {
@@ -1145,8 +1145,10 @@
       header.classList.remove("is-peek");
       return;
     }
-    state.peek = true;
-    header.classList.add("is-peek");
+    if (!state.peek) {
+      state.peek = true;
+      header.classList.add("is-peek");
+    }
     if (holdMs) {
       state.peekTimer = window.setTimeout(function () {
         state.peekTimer = null;
@@ -1184,9 +1186,17 @@
     }
     var header = recHeader();
     if (header) {
-      // 마우스는 올리면 펼치고 벗어나면 접는다. 터치는 만지는 동안 펼치고, 뗀 뒤 잠시 둔다.
-      header.addEventListener("pointerenter", function (event) {
-        if (event.pointerType === "mouse") {
+      // 도구막대(필터 칩) 위인지 판정한다.
+      function overControls(target) {
+        return !!(target && target.closest && target.closest(".rec-controls"));
+      }
+      // 마우스는 칩이 아닌 헤더 영역에 올리면 펼치고, 헤더를 벗어나면 접는다.
+      // 일단 펼친 뒤에는 칩 위로 내려가도 접지 않는다(칩을 고르러 가는 중이다).
+      header.addEventListener("pointermove", function (event) {
+        if (event.pointerType !== "mouse" || !state.compact) {
+          return;
+        }
+        if (!overControls(event.target)) {
           setPeek(true);
         }
       });
@@ -1195,13 +1205,24 @@
           setPeek(false);
         }
       });
-      header.addEventListener("touchstart", function () {
-        setPeek(true);
+      // 터치는 만지는 동안 펼치고, 뗀 뒤 잠시 둔다. 다만 칩에서 시작한 터치는
+      // 펼치지 않는다 — 펼치면 칩이 내려가 그 탭이 사라진다(두 번 눌러야 반응).
+      var peekTouchFromControls = false;
+      header.addEventListener("touchstart", function (event) {
+        peekTouchFromControls = overControls(event.target);
+        if (!peekTouchFromControls) {
+          setPeek(true);
+        }
       }, { passive: true });
       header.addEventListener("touchend", function () {
+        if (peekTouchFromControls) {
+          peekTouchFromControls = false;
+          return;
+        }
         setPeek(true, HEADER_PEEK_MS);
       }, { passive: true });
       header.addEventListener("touchcancel", function () {
+        peekTouchFromControls = false;
         setPeek(false);
       }, { passive: true });
       // 사용자가 실제로 넘길 때만 펼침을 접는다. scroll 이벤트로 판정하면 안 된다 —
