@@ -9,7 +9,9 @@
     heroCount: 5,
     scrollSpyBound: false,
     compactBound: false,
-    compact: false
+    compact: false,
+    peek: false,
+    peekTimer: null
   };
 
   var SITE_COLORS = {
@@ -1119,9 +1121,38 @@
   // 내릴 때 84px, 올릴 때 24px 로 임계값을 나눠 경계에서 깜빡이지 않게 한다.
   var HEADER_COMPACT_AT = 84;
   var HEADER_EXPAND_AT = 24;
+  // 접힌 헤더에 마우스를 올리거나 손가락으로 만지면 접었던 줄을 도로 펼쳐 보여준다.
+  // 펼친 줄은 도구막대 아래로 내려(order) 필터 칩이 움직이지 않는다 — 누르려던 칩이
+  // 손가락 밑에서 빠지거나 다른 버튼으로 클릭이 새지 않게 하기 위해서다.
+  // 손을 뗀 뒤에는 HEADER_PEEK_MS 뒤에 다시 접힌다.
+  var HEADER_PEEK_MS = 1600;
 
   function recHeader() {
     return document.querySelector(".rec-header");
+  }
+
+  function setPeek(on, holdMs) {
+    if (state.peekTimer) {
+      window.clearTimeout(state.peekTimer);
+      state.peekTimer = null;
+    }
+    var header = recHeader();
+    if (!header) {
+      return;
+    }
+    if (!on || !state.compact) {
+      state.peek = false;
+      header.classList.remove("is-peek");
+      return;
+    }
+    state.peek = true;
+    header.classList.add("is-peek");
+    if (holdMs) {
+      state.peekTimer = window.setTimeout(function () {
+        state.peekTimer = null;
+        setPeek(false);
+      }, holdMs);
+    }
   }
 
   function setCompact(compact) {
@@ -1132,6 +1163,10 @@
     var header = recHeader();
     if (header) {
       header.classList.toggle("is-compact", compact);
+    }
+    if (!compact) {
+      // 다시 펼쳐졌으면 peek 은 뜻이 없다(클래스가 남으면 다음 접힘에서 되살아난다).
+      setPeek(false);
     }
   }
 
@@ -1146,6 +1181,38 @@
       } else if (top < HEADER_EXPAND_AT) {
         setCompact(false);
       }
+    }
+    var header = recHeader();
+    if (header) {
+      // 마우스는 올리면 펼치고 벗어나면 접는다. 터치는 만지는 동안 펼치고, 뗀 뒤 잠시 둔다.
+      header.addEventListener("pointerenter", function (event) {
+        if (event.pointerType === "mouse") {
+          setPeek(true);
+        }
+      });
+      header.addEventListener("pointerleave", function (event) {
+        if (event.pointerType === "mouse") {
+          setPeek(false);
+        }
+      });
+      header.addEventListener("touchstart", function () {
+        setPeek(true);
+      }, { passive: true });
+      header.addEventListener("touchend", function () {
+        setPeek(true, HEADER_PEEK_MS);
+      }, { passive: true });
+      header.addEventListener("touchcancel", function () {
+        setPeek(false);
+      }, { passive: true });
+      // 사용자가 실제로 넘길 때만 펼침을 접는다. scroll 이벤트로 판정하면 안 된다 —
+      // 헤더가 펼쳐질 때 스크롤 앵커링이 scrollY 를 보정해 스크롤이 발생하고,
+      // 그걸 사용자 스크롤로 읽으면 펼치자마자 접혀 깜빡인다.
+      window.addEventListener("wheel", function () {
+        setPeek(false);
+      }, { passive: true });
+      window.addEventListener("touchmove", function () {
+        setPeek(false);
+      }, { passive: true });
     }
     window.addEventListener("scroll", sync, { passive: true });
     state.compactBound = true;

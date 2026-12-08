@@ -1696,6 +1696,8 @@
    - 접는 방식은 max-height 전환이라 레이아웃이 함께 줄어든다(겹쳐 덮지 않는다).
    - 접힌 영역은 visibility 로 탭 순서에서도 빠지고, 전환이 끝난 뒤 숨긴다.
    - 필터 도구막대와 "지금 보는 섹션" 표시등은 접지 않는다(스크롤 중에도 쓴다).
+   - 접힌 상태에서도 다시 보고 싶으면 맨 위로 올리거나(24px 이하), 마우스를 올리거나
+     손가락으로 만지면 `.is-peek` 가 붙어 도구막대 아래로 도로 펼쳐진다.
    --------------------------------------------------------------------------- */
 .rec-header {
   transition: padding 180ms ease, box-shadow 180ms ease;
@@ -1741,6 +1743,45 @@
 .rec-header.is-compact .rec-section-spy {
   padding-top: 3px;
   padding-bottom: 3px;
+}
+
+/* 마우스를 올리거나 손가락으로 만지면 접었던 줄을 도로 펼친다(.is-peek).
+
+   이때 펼친 줄은 `order` 로 도구막대 **아래**에 놓는다. 위에 놓으면 펼치는 순간
+   필터 칩이 148px 내려가, 칩을 누르려던 클릭이 마스트헤드 버튼(색인 갱신 등)으로
+   새거나 헛클릭이 된다. 도구막대와 "지금 보는 섹션" 표시등은 제자리에 둔다. */
+.rec-header.is-compact.is-peek .rec-section-spy {
+  order: 0;
+  /* 접힌 두 줄이 위쪽에서 차지하던 gap 2칸(6px×2)과 접힌 제목 줄의 border 1px 을
+     되돌려 표시등·도구막대 위치를 접힌 상태 그대로 둔다. 이게 없으면 펼치는 순간
+     필터 칩이 13px 위로 당겨져 칩을 누르려던 클릭이 빗나간다. */
+  margin-top: 13px;
+}
+
+.rec-header.is-compact.is-peek .rec-controls {
+  order: 1;
+}
+
+.rec-header.is-compact.is-peek .masthead-title-row {
+  order: 2;
+}
+
+.rec-header.is-compact.is-peek .masthead-top {
+  order: 3;
+}
+
+.rec-header.is-compact.is-peek .masthead-top,
+.rec-header.is-compact.is-peek .masthead-title-row {
+  max-height: 220px;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: max-height 180ms ease, opacity 140ms ease 40ms, padding 180ms ease, visibility 0s;
+}
+
+.rec-header.is-compact.is-peek .masthead-title-row {
+  padding-bottom: 6px;
+  border-bottom-color: var(--border-subtle);
 }
 
 @media (max-width: 720px) {
