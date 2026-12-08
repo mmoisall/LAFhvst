@@ -1703,6 +1703,16 @@
   transition: padding 180ms ease, box-shadow 180ms ease;
 }
 
+/* 접힘/펼침 전환 동안만 스크롤 앵커링을 끈다(js/recommend.js 가 클래스를 붙였다 뗀다).
+
+   헤더 높이가 바뀌면 브라우저가 앵커링으로 scrollY 를 그만큼 보정하는데, 그 값이
+   접힘 임계값(84px)을 넘나들어 맨 위 부근에서 접힘↔펼침이 왕복하며 덜덜 떨렸다
+   (모바일 실측 3~5회). 전환 중에만 끄면 목록이 헤더와 함께 매끄럽게 따라 움직이고,
+   평소에는 앵커링이 그대로 살아 있어 썸네일이 늦게 로드될 때의 위치 보정을 유지한다. */
+body.rec-no-anchor {
+  overflow-anchor: none;
+}
+
 .rec-header-inner {
   transition: gap 180ms ease;
 }

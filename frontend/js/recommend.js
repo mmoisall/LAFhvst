@@ -11,7 +11,8 @@
     compactBound: false,
     compact: false,
     peek: false,
-    peekTimer: null
+    peekTimer: null,
+    anchorTimer: null
   };
 
   var SITE_COLORS = {
@@ -1121,6 +1122,8 @@
   // 내릴 때 84px, 올릴 때 24px 로 임계값을 나눠 경계에서 깜빡이지 않게 한다.
   var HEADER_COMPACT_AT = 84;
   var HEADER_EXPAND_AT = 24;
+  // 헤더 높이 전환이 끝날 때까지의 여유(max-height 전환 180ms + 프레임 여유).
+  var HEADER_SETTLE_MS = 260;
   // 접힌 헤더에 마우스를 올리거나 손가락으로 만지면 접었던 줄을 원래 순서대로 도로
   // 펼쳐 보여준다. 펼치면 필터 칩이 그만큼 내려가므로, 칩(도구막대) 위에서 시작한
   // 포인터·터치로는 펼치지 않는다 — 누르려던 칩이 손가락 밑에서 빠지고 클릭이
@@ -1157,6 +1160,24 @@
     }
   }
 
+  // 헤더 높이가 바뀌는 동안 스크롤 앵커링을 끈다(frontend/css/recommend.css 의
+  // body.rec-no-anchor). 앵커링이 줄어든/늘어난 높이만큼 scrollY 를 보정하는데, 그
+  // 값이 접힘 임계값(84px)을 넘나들어 접힘과 펼침이 왕복하며 덜덜 떨렸다.
+  function holdAnchor() {
+    var body = document.body;
+    if (!body) {
+      return;
+    }
+    body.classList.add("rec-no-anchor");
+    if (state.anchorTimer) {
+      window.clearTimeout(state.anchorTimer);
+    }
+    state.anchorTimer = window.setTimeout(function () {
+      state.anchorTimer = null;
+      body.classList.remove("rec-no-anchor");
+    }, HEADER_SETTLE_MS);
+  }
+
   function setCompact(compact) {
     if (state.compact === compact) {
       return;
@@ -1170,6 +1191,7 @@
       // 다시 펼쳐졌으면 peek 은 뜻이 없다(클래스가 남으면 다음 접힘에서 되살아난다).
       setPeek(false);
     }
+    holdAnchor();
   }
 
   function setupCompactHeader() {
