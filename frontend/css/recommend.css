@@ -1684,3 +1684,68 @@
   .hero-rank-card { flex-basis: 220px; }
   .collection-card { flex-basis: 112px; }
 }
+
+/* ---------------------------------------------------------------------------
+   스크롤 시 상단 영역 접기 (2026-12-08 큐레이션 탭)
+
+   헤더가 sticky 라 스크롤해도 마스트헤드가 화면에 붙어 있는데, 그 높이가 데스크톱
+   279px·모바일 366px 라 목록이 늘 가려졌다. 스크롤이 임계값을 넘으면 js/recommend.js
+   가 `.rec-header.is-compact` 를 붙이고, 아래 규칙이 발행 정보·제목·KPI 를 접어
+   섹션 표시등과 필터 도구막대만 남긴다(데스크톱 279 → 약 111px, 모바일 366 → 약 124px).
+
+   - 접는 방식은 max-height 전환이라 레이아웃이 함께 줄어든다(겹쳐 덮지 않는다).
+   - 접힌 영역은 visibility 로 탭 순서에서도 빠지고, 전환이 끝난 뒤 숨긴다.
+   - 필터 도구막대와 "지금 보는 섹션" 표시등은 접지 않는다(스크롤 중에도 쓴다).
+   --------------------------------------------------------------------------- */
+.rec-header {
+  transition: padding 180ms ease, box-shadow 180ms ease;
+}
+
+.rec-header-inner {
+  transition: gap 180ms ease;
+}
+
+.rec-header .masthead-top,
+.rec-header .masthead-title-row {
+  max-height: 220px;
+  overflow: hidden;
+  opacity: 1;
+  transition: max-height 180ms ease, opacity 140ms ease, padding 180ms ease, visibility 0s;
+}
+
+.rec-header.is-compact {
+  padding-top: 7px;
+  padding-bottom: 7px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.22);
+}
+
+.rec-header.is-compact .rec-header-inner {
+  gap: 6px;
+}
+
+.rec-header.is-compact .masthead-top,
+.rec-header.is-compact .masthead-title-row {
+  max-height: 0;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: max-height 180ms ease, opacity 100ms ease, padding 180ms ease, visibility 0s 180ms;
+}
+
+/* 접힌 줄의 아래 여백·구분선은 높이에 남으므로 함께 없앤다(6px + 1px 잔여). */
+.rec-header.is-compact .masthead-title-row {
+  padding-bottom: 0;
+  border-bottom-color: transparent;
+}
+
+.rec-header.is-compact .rec-section-spy {
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+@media (max-width: 720px) {
+  .rec-header.is-compact {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+}

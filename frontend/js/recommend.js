@@ -7,7 +7,9 @@
     loading: false,
     workbenchOpen: false,
     heroCount: 5,
-    scrollSpyBound: false
+    scrollSpyBound: false,
+    compactBound: false,
+    compact: false
   };
 
   var SITE_COLORS = {
@@ -1113,6 +1115,43 @@
     });
   }
 
+  // 스크롤하면 상단 마스트헤드를 접어 고정 헤더가 차지하는 넓이를 줄인다.
+  // 내릴 때 84px, 올릴 때 24px 로 임계값을 나눠 경계에서 깜빡이지 않게 한다.
+  var HEADER_COMPACT_AT = 84;
+  var HEADER_EXPAND_AT = 24;
+
+  function recHeader() {
+    return document.querySelector(".rec-header");
+  }
+
+  function setCompact(compact) {
+    if (state.compact === compact) {
+      return;
+    }
+    state.compact = compact;
+    var header = recHeader();
+    if (header) {
+      header.classList.toggle("is-compact", compact);
+    }
+  }
+
+  function setupCompactHeader() {
+    if (state.compactBound) {
+      return;
+    }
+    function sync() {
+      var top = window.scrollY || window.pageYOffset || 0;
+      if (top > HEADER_COMPACT_AT) {
+        setCompact(true);
+      } else if (top < HEADER_EXPAND_AT) {
+        setCompact(false);
+      }
+    }
+    window.addEventListener("scroll", sync, { passive: true });
+    state.compactBound = true;
+    sync();
+  }
+
   function setupSectionSpy() {
     if (state.scrollSpyBound) {
       return;
@@ -1145,7 +1184,11 @@
     var frame = null;
     function update() {
       frame = null;
-      var offset = (window.scrollY || window.pageYOffset || 0) + 210;
+      // 헤더 높이는 접힘 상태에 따라 달라진다(데스크톱 279px ↔ 약 111px). 고정값을
+      // 쓰면 접힌 뒤에도 다음 섹션을 미리 잡아 표시등 제목이 앞서 바뀐다.
+      var header = recHeader();
+      var headerHeight = header ? header.offsetHeight : 200;
+      var offset = (window.scrollY || window.pageYOffset || 0) + headerHeight + 28;
       var active = null;
       for (var i = 0; i < sections.length; i += 1) {
         if (sections[i].section.offsetTop <= offset) {
@@ -1178,6 +1221,9 @@
   function bind() {
     setupHeroCount();
     setupSectionSpy();
+    setupCompactHeader();
+    // 인증 썸네일(objectURL)은 브라우저 캐시에 남지 않으므로 페이지를 떠날 때 해제한다.
+    window.addEventListener("pagehide", releaseMedia);
     byId("recDays").addEventListener("change", load);
     byId("recSite").addEventListener("change", load);
     byId("recSensitive").addEventListener("change", load);
