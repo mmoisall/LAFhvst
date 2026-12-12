@@ -18,7 +18,9 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    delete,
     func,
+    or_,
     select,
     update,
 )
@@ -170,6 +172,9 @@ SOURCE_STATUS_REASONS = {
 #: 수집/조회가 성공하면 이 접두어가 붙은 소실 판정만 ACTIVE 로 되돌린다 —
 #: 사람이 직접 지정한 ENDED/DELETED 는 건드리지 않는다.
 SOURCE_AUTO_STATUS_PREFIX = "auto: "
+# 상태를 바꾼 주체. `status_source` 컬럼이 정본이고, 접두사는 예전 행 호환용으로만 읽는다.
+STATUS_SOURCE_USER = "user"
+STATUS_SOURCE_AUTO = "auto"
 
 DEFAULT_LEARNED_CAPACITY = 500
 DEFAULT_LEARNED_COOLDOWN_MINUTES = 15
@@ -275,7 +280,7 @@ class Folder(Base):
         ForeignKey("profiles.id", ondelete="SET NULL"), nullable=True
     )
     order_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
     parent: Mapped["Folder | None"] = relationship(
         remote_side=[id], back_populates="children"
@@ -312,6 +317,9 @@ class Source(Base):
     status: Mapped[str] = mapped_column(String(16), default=SOURCE_STATUS_ACTIVE)
     status_changed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     status_reason: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    # 상태를 바꾼 주체: "user"(사람이 지정) | "auto"(자동 판정). 예전에는 `status_reason`
+    # 문자열의 "auto: " 접두사로 구분했는데, 사유 문구를 다듬는 순간 판정이 뒤집혔다.
+    status_source: Mapped[str] = mapped_column(String(8), default="user")
     # 마지막 수집 실행 상태(idle/running/done/error). 생애주기와 무관한 일시값.
     run_status: Mapped[str] = mapped_column(String(20), default="idle")
     recent_file_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -360,7 +368,7 @@ class Source(Base):
     # 여기에 시각을 남긴다.
     audit_indexed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
     folder: Mapped["Folder | None"] = relationship(back_populates="sources")
     errors: Mapped[list["GdlErrorLog"]] = relationship(
@@ -395,7 +403,7 @@ class GdlErrorLog(Base):
     context: Mapped[str] = mapped_column(Text, default="")
     message: Mapped[str] = mapped_column(Text, default="")
     last_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
     source: Mapped["Source | None"] = relationship(back_populates="errors")
 
@@ -454,7 +462,7 @@ class Profile(Base):
     pace_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     order_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
     groups: Mapped[list["ProfileGroup"]] = relationship(
         secondary=profile_group_members, back_populates="profiles"
@@ -481,7 +489,7 @@ class ProfileGroup(Base):
     shared_limit: Mapped[bool] = mapped_column(Boolean, default=True)
     order_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
     profiles: Mapped[list["Profile"]] = relationship(
         secondary=profile_group_members, back_populates="groups"
@@ -594,7 +602,7 @@ class ReactiveRule(Base):
         ForeignKey("folders.id", ondelete="SET NULL"), nullable=True
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 
 class AppSetting(Base):
@@ -613,6 +621,8 @@ class RemoteDevice(Base):
     name: Mapped[str] = mapped_column(String(120), default="")
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     role: Mapped[str] = mapped_column(String(20), default="control")
+    # 기기 토큰 만료·`last_seen_at` 은 aware UTC 로 다룬다(remote_access). 이 테이블만
+    # UTC 규칙을 유지하므로 created_at 도 UTC 로 둔다.
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -679,11 +689,21 @@ def update_app_settings(values: dict) -> dict:
     return get_app_settings()
 
 
-def folder_chain(session, folder_id):
+def folder_chain(session, folder_id, cache: dict | None = None):
+    """루트→리프 순서의 폴더 체인.
+
+    `cache` 를 넘기면 호출 사이에 폴더 행을 재사용한다. SQLAlchemy 의 identity map 은
+    약한 참조라, 참조를 붙들지 않는 목록 조회에서는 같은 폴더를 소스마다 다시 읽는다
+    (`list_all_sources` 1,018쿼리 중 646개가 폴더 SELECT 였다).
+    """
     chain: list[Folder] = []
     current = folder_id
     while current is not None:
-        folder = session.get(Folder, current)
+        folder = cache.get(("folder", current)) if cache is not None else None
+        if folder is None:
+            folder = session.get(Folder, current)
+            if folder is not None and cache is not None:
+                cache[("folder", current)] = folder
         if folder is None:
             break
         chain.append(folder)
@@ -731,11 +751,18 @@ def _row_site_norm(value) -> str:
     return site_url.normalize_site(site_name)
 
 
-def default_profile_for_site(session, site) -> "Profile | None":
-    """해당 사이트의 디폴트 단일 프로파일(사이트당 1개)을 찾는다."""
+def default_profile_for_site(session, site, cache: dict | None = None) -> "Profile | None":
+    """해당 사이트의 디폴트 단일 프로파일(사이트당 1개)을 찾는다.
+
+    `cache` 는 사이트별 조회 결과(없음 포함)를 재사용한다 → 목록 조회에서 소스마다
+    같은 사이트를 다시 질의하지 않는다.
+    """
     norm = site_url.normalize_site(site)
     if not norm:
         return None
+    key = ("default_profile", norm)
+    if cache is not None and key in cache:
+        return cache[key]
     rows = (
         session.execute(
             select(Profile).where(Profile.is_site_default.is_(True)).order_by(Profile.id)
@@ -743,17 +770,26 @@ def default_profile_for_site(session, site) -> "Profile | None":
         .scalars()
         .all()
     )
+    found = None
     for profile in rows:
         if _row_site_norm(profile.site) == norm:
-            return profile
-    return None
+            found = profile
+            break
+    if cache is not None:
+        cache[key] = found
+    return found
 
 
-def default_profile_group_for_site(session, site) -> "ProfileGroup | None":
+def default_profile_group_for_site(
+    session, site, cache: dict | None = None
+) -> "ProfileGroup | None":
     """해당 사이트의 디폴트 합동 프로파일(사이트당 1개)을 찾는다."""
     norm = site_url.normalize_site(site)
     if not norm:
         return None
+    key = ("default_group", norm)
+    if cache is not None and key in cache:
+        return cache[key]
     rows = (
         session.execute(
             select(ProfileGroup)
@@ -763,10 +799,14 @@ def default_profile_group_for_site(session, site) -> "ProfileGroup | None":
         .scalars()
         .all()
     )
+    found = None
     for group in rows:
         if _row_site_norm(group.site) == norm:
-            return group
-    return None
+            found = group
+            break
+    if cache is not None:
+        cache[key] = found
+    return found
 
 
 def site_default_profiles(session, site) -> list["Profile"]:
@@ -1013,7 +1053,9 @@ def _compute_inherited(own, ancestor_nodes, profile_source=None, own_is_root=Fal
     }, "explicit": sorted(explicit)}
 
 
-def _resolve_effective_profile(session, own, ancestor_nodes, site=None) -> dict:
+def _resolve_effective_profile(
+    session, own, ancestor_nodes, site=None, cache: dict | None = None
+) -> dict:
     """유효 프로파일 참조: ①근접 단일 ②근접 그룹 ③사이트 디폴트(단일 → 합동) ④없음."""
     ref = resolve_profile_ref(own, ancestor_nodes)
     if ref is not None:
@@ -1021,14 +1063,14 @@ def _resolve_effective_profile(session, own, ancestor_nodes, site=None) -> dict:
             return {"profile_id": ref[1], "profile_group_id": None, "profile_source": "explicit"}
         return {"profile_id": None, "profile_group_id": ref[1], "profile_source": "explicit"}
     if site:
-        default = default_profile_for_site(session, site)
+        default = default_profile_for_site(session, site, cache=cache)
         if default is not None:
             return {
                 "profile_id": default.id,
                 "profile_group_id": None,
                 "profile_source": "site_default",
             }
-        default_group = default_profile_group_for_site(session, site)
+        default_group = default_profile_group_for_site(session, site, cache=cache)
         if default_group is not None:
             return {
                 "profile_id": None,
@@ -1093,10 +1135,10 @@ def folder_context(session, folder_id) -> dict:
     }
 
 
-def source_context(session, source: Source) -> dict:
+def source_context(session, source: Source, cache: dict | None = None) -> dict:
     if source.folder_id is None:
         effective_config = _merge_config([], _load_json(source.config))
-        profile_ref = _resolve_effective_profile(session, source, [], source.site)
+        profile_ref = _resolve_effective_profile(session, source, [], source.site, cache=cache)
         return {
             "save_path": utils.compute_base_path(""),
             "effective_tags": utils.resolve_effective_tags(source.tag_list, []),
@@ -1123,7 +1165,7 @@ def source_context(session, source: Source) -> dict:
             },
             "explicit": sorted(explicit_fields(source)),
         }
-    chain = folder_chain(session, source.folder_id)
+    chain = folder_chain(session, source.folder_id, cache=cache)
     root = chain[0]
     descendants = [item.name for item in chain[1:]]
     save_path = utils.join_save_path(root.name, descendants)
@@ -1132,7 +1174,7 @@ def source_context(session, source: Source) -> dict:
         [item.config for item in chain], _load_json(source.config)
     )
     profile_ref = _resolve_effective_profile(
-        session, source, list(reversed(chain)), source.site
+        session, source, list(reversed(chain)), source.site, cache=cache
     )
     flags = _compute_inherited(
         source, list(reversed(chain)), profile_ref["profile_source"], own_is_root=False
@@ -1168,10 +1210,21 @@ def source_status_allows_collection(status) -> bool:
 
 
 def _is_auto_status(source: Source) -> bool:
+    """자동 판정으로 바뀐 상태인지. 컬럼이 정본이고, 예전 행은 접두사로 판별한다."""
+    value = str(getattr(source, "status_source", "") or "")
+    if value:
+        return value == STATUS_SOURCE_AUTO
     return str(source.status_reason or "").startswith(SOURCE_AUTO_STATUS_PREFIX)
 
 
-def set_source_status(session, source: Source, status, reason=None, commit: bool = False) -> bool:
+def set_source_status(
+    session,
+    source: Source,
+    status,
+    reason=None,
+    commit: bool = False,
+    auto: bool = False,
+) -> bool:
     """생애주기 상태를 바꾼다(바뀌면 True). 근거·시각을 함께 남긴다."""
     value = str(status or "").strip().upper()
     if value not in SOURCE_STATUSES:
@@ -1179,10 +1232,11 @@ def set_source_status(session, source: Source, status, reason=None, commit: bool
     changed = (source.status or SOURCE_STATUS_ACTIVE) != value
     if changed:
         source.status = value
-        source.status_changed_at = _utc_naive(_utcnow())
+        source.status_changed_at = _now()
         source.status_reason = (reason or SOURCE_STATUS_REASONS[value])[:1024]
     elif reason and not source.status_reason:
         source.status_reason = reason[:1024]
+    source.status_source = STATUS_SOURCE_AUTO if auto else STATUS_SOURCE_USER
     if commit:
         session.commit()
     return changed
@@ -1191,7 +1245,7 @@ def set_source_status(session, source: Source, status, reason=None, commit: bool
 def set_source_status_auto(session, source: Source, status, reason: str, commit: bool = False) -> bool:
     """자동 판정으로 상태를 바꾼다. 근거에 자동 표시를 붙여 사람 지정과 구분한다."""
     return set_source_status(
-        session, source, status, SOURCE_AUTO_STATUS_PREFIX + reason, commit=commit
+        session, source, status, SOURCE_AUTO_STATUS_PREFIX + reason, commit=commit, auto=True
     )
 
 
@@ -1205,8 +1259,9 @@ def _resume_auto_stopped_source(source: Source) -> bool:
     if not _is_auto_status(source):
         return False
     source.status = SOURCE_STATUS_ACTIVE
-    source.status_changed_at = _utc_naive(_utcnow())
+    source.status_changed_at = _now()
     source.status_reason = SOURCE_STATUS_REASONS[SOURCE_STATUS_ACTIVE]
+    source.status_source = STATUS_SOURCE_USER
     return True
 
 
@@ -1249,8 +1304,8 @@ def folder_to_dict(session, folder: Folder, counts: dict | None = None) -> dict:
     }
 
 
-def source_to_dict(session, source: Source) -> dict:
-    context = source_context(session, source)
+def source_to_dict(session, source: Source, cache: dict | None = None) -> dict:
+    context = source_context(session, source, cache=cache)
     download_directory = utils.build_download_directory(
         context["save_path"],
         {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "folder_name": source.folder_name, "name": source.name or source.url, "url": source.url},
@@ -1979,6 +2034,9 @@ def mark_source_success(session, source_id, mtime=None, when=None) -> dict | Non
     _resume_auto_stopped_source(source)
     source.last_success_at = now
     source.recent_run_at = mtime or now
+    # 성공했으므로 이전 실패 구간은 끝났다. 지우지 않으면 UI 가 몇 달 전 오류를
+    # "가장 오래된 미해결 오류"로 계속 보여 준다(192/254 소스가 10~15 값을 유지했다).
+    source.oldest_err_at = None
     if mtime is not None:
         source.recent_file_mtime = mtime
         source.recent_file_date = mtime
@@ -1994,7 +2052,7 @@ def mark_source_failure(session, source_id, errors, category=None) -> dict | Non
     source = session.get(Source, source_id)
     if source is None:
         return None
-    now = _utcnow()
+    now = _now()
     source.run_status = "error"
     if source.oldest_err_at is None:
         source.oldest_err_at = now
@@ -2110,7 +2168,10 @@ def clear_source_backoff(session, source_id) -> bool:
 
 def list_all_sources(session) -> list[dict]:
     rows = session.execute(select(Source).order_by(Source.id)).scalars().all()
-    return [source_to_dict(session, row) for row in rows]
+    # 폴더 체인·사이트 디폴트 프로파일은 소스마다 같은 행을 다시 읽는다(identity map 은
+    # 약한 참조라 목록 조회에서는 유지되지 않는다). 목록 하나에 캐시 하나를 쓴다.
+    cache: dict = {}
+    return [source_to_dict(session, row, cache=cache) for row in rows]
 
 
 def record_upload_event(session, source_id, when=None) -> dict | None:
@@ -3510,6 +3571,35 @@ def _record_learning_event(
             created_at=_now(),
         )
     )
+    _prune_learning_events(session, profile.id)
+
+
+# 프로파일당 보관하는 학습 이벤트 수. 학습 곡선·감사에 쓰이는 최근 값만 남기고
+# 오래된 관측은 버린다. 예전에는 무한히 쌓여(4,800행) 목록 조회와 백업이 느려졌다.
+LEARNING_EVENT_KEEP = 500
+
+
+def _prune_learning_events(session, profile_id, keep: int | None = None) -> int:
+    """`profile_id` 의 학습 이벤트를 최근 `keep` 개만 남기고 지운다."""
+    if profile_id is None:
+        return 0
+    keep = LEARNING_EVENT_KEEP if keep is None else max(1, int(keep))
+    oldest_kept = session.execute(
+        select(ProfileLearningEvent.id)
+        .where(ProfileLearningEvent.profile_id == int(profile_id))
+        .order_by(ProfileLearningEvent.id.desc())
+        .offset(keep - 1)
+        .limit(1)
+    ).scalar_one_or_none()
+    if oldest_kept is None:
+        return 0
+    result = session.execute(
+        delete(ProfileLearningEvent).where(
+            ProfileLearningEvent.profile_id == int(profile_id),
+            ProfileLearningEvent.id < int(oldest_kept),
+        )
+    )
+    return int(result.rowcount or 0)
 
 
 def _acquire_egress_states(session, profiles, now, changed=False) -> tuple[dict, list, bool]:
@@ -4552,14 +4642,23 @@ def should_record(level: str, item_level: str | None) -> bool:
     return _log_level_rank(lv) >= _log_level_rank(item_level)
 
 
-def log_to_dict(session, row: GdlErrorLog) -> dict:
-    source = session.get(Source, row.source_id) if row.source_id is not None else None
+def log_to_dict(session, row: GdlErrorLog, source_names: dict | None = None) -> dict:
+    """로그 1건 → 딕셔너리.
+
+    `source_names`({source_id: name})를 넘기면 소스 이름을 미리 받아 쓴다(로그 목록은
+    행마다 `session.get(Source, ...)` 을 하면 200행에 128쿼리가 붙는다).
+    """
+    if source_names is not None:
+        name = source_names.get(row.source_id) if row.source_id is not None else None
+    else:
+        source = session.get(Source, row.source_id) if row.source_id is not None else None
+        name = source.name if source else None
     return {
         "id": row.id,
         "source_id": row.source_id,
         "profile_id": row.profile_id,
         "folder_id": row.folder_id,
-        "source_name": source.name if source else None,
+        "source_name": name,
         "scope": row.scope or "system",
         "level": (row.level or "ERROR").upper(),
         "category": row.category or "",
@@ -4612,8 +4711,16 @@ def list_logs(session, limit=200, offset=0, **filters) -> dict:
         .scalars()
         .all()
     )
+    source_ids = {row.source_id for row in rows if row.source_id is not None}
+    source_names: dict = {}
+    if source_ids:
+        source_names = dict(
+            session.execute(
+                select(Source.id, Source.name).where(Source.id.in_(source_ids))
+            ).all()
+        )
     return {
-        "items": [log_to_dict(session, row) for row in rows],
+        "items": [log_to_dict(session, row, source_names=source_names) for row in rows],
         "total": int(total or 0),
         "stats": log_stats(session),
     }
@@ -4658,26 +4765,34 @@ def dashboard_stats(session, days: int = 30) -> dict:
     now = _now()
     span = max(1, int(days))
     start_date = (now - timedelta(days=span - 1)).date()
-    trend_map: dict[str, int] = {}
-    monthly_map: dict[str, int] = {}
-    success_rows = (
-        session.execute(
-            select(GdlErrorLog)
-            .where(GdlErrorLog.level == "SUCCESS")
-            .where(GdlErrorLog.category == "run")
-        )
-        .scalars()
-        .all()
+    # 추이는 SQL 로 집계한다. 예전에는 SUCCESS 로그를 전부 ORM 객체로 만들어 파이썬에서
+    # 날짜를 셌는데, 로그가 쌓일수록 SSE(3초)마다 그 비용을 다시 냈다.
+    moment = func.coalesce(GdlErrorLog.last_at, GdlErrorLog.created_at)
+    day_key = func.strftime("%Y-%m-%d", moment)
+    month_key = func.strftime("%Y-%m", moment)
+    success_filter = (
+        GdlErrorLog.level == "SUCCESS",
+        GdlErrorLog.category == "run",
     )
-    for row in success_rows:
-        moment = _naive(row.last_at) or _naive(row.created_at)
-        if moment is None:
-            continue
-        if moment.date() >= start_date:
-            key = moment.strftime("%Y-%m-%d")
-            trend_map[key] = trend_map.get(key, 0) + 1
-        mkey = moment.strftime("%Y-%m")
-        monthly_map[mkey] = monthly_map.get(mkey, 0) + 1
+    trend_map = {
+        key: int(count)
+        for key, count in session.execute(
+            select(day_key, func.count())
+            .where(*success_filter)
+            .where(moment.is_not(None))
+            .where(day_key >= start_date.isoformat())
+            .group_by(day_key)
+        ).all()
+    }
+    monthly_map = {
+        key: int(count)
+        for key, count in session.execute(
+            select(month_key, func.count())
+            .where(*success_filter)
+            .where(moment.is_not(None))
+            .group_by(month_key)
+        ).all()
+    }
     daily = []
     for offset in range(span):
         day = start_date + timedelta(days=offset)
@@ -4688,9 +4803,16 @@ def dashboard_stats(session, days: int = 30) -> dict:
         for key in sorted(monthly_map.keys())[-12:]
     ]
 
-    sources = session.execute(select(Source)).scalars().all()
-    active = sum(1 for s in sources if (s.cyc_option or 0) in (1, 2))
-    manual = sum(1 for s in sources if (s.cyc_option or 0) == 0)
+    # 소스 수는 세 종류뿐이므로 GROUP BY 한 번으로 센다(전 행을 올리지 않는다).
+    cyc_counts = {
+        int(option or 0): int(count)
+        for option, count in session.execute(
+            select(Source.cyc_option, func.count()).group_by(Source.cyc_option)
+        ).all()
+    }
+    total_sources = sum(cyc_counts.values())
+    active = sum(count for option, count in cyc_counts.items() if option in (1, 2))
+    manual = cyc_counts.get(0, 0)
 
     profiles = []
     for row in session.execute(select(Profile)).scalars().all():
@@ -4712,14 +4834,14 @@ def dashboard_stats(session, days: int = 30) -> dict:
                 "last_error_kind": info.get("last_error_kind"),
             })
 
-    open_rows = (
+    unresolved_errors = int(
         session.execute(
-            select(GdlErrorLog)
+            select(func.count())
+            .select_from(GdlErrorLog)
             .where(GdlErrorLog.status == "open")
             .where(GdlErrorLog.level.in_(("ERROR", "WARN")))
-        )
-        .scalars()
-        .all()
+        ).scalar_one()
+        or 0
     )
     watcher_rows = (
         session.execute(
@@ -4750,7 +4872,12 @@ def dashboard_stats(session, days: int = 30) -> dict:
         session.execute(
             select(Source)
             .where(Source.status.in_(SOURCE_STOPPED_STATUSES))
-            .where(Source.status_reason.startswith(SOURCE_AUTO_STATUS_PREFIX))
+            .where(
+                or_(
+                    Source.status_source == STATUS_SOURCE_AUTO,
+                    Source.status_reason.startswith(SOURCE_AUTO_STATUS_PREFIX),
+                )
+            )
             .order_by(Source.status_changed_at.desc().nullslast(), Source.id.desc())
             .limit(5)
         )
@@ -4781,8 +4908,8 @@ def dashboard_stats(session, days: int = 30) -> dict:
     return {
         "active_sources": active,
         "manual_sources": manual,
-        "total_sources": len(sources),
-        "unresolved_errors": len(open_rows),
+        "total_sources": total_sources,
+        "unresolved_errors": unresolved_errors,
         "trend": {"daily": daily, "monthly": monthly},
         "profiles": profiles,
         "recent_alerts": recent_alerts,
@@ -5039,7 +5166,7 @@ class Friend(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_status: Mapped[str] = mapped_column(Text, default="{}")
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 
 class FriendRequest(Base):
@@ -5058,7 +5185,7 @@ class FriendRequest(Base):
     token: Mapped[str] = mapped_column(String(128), default="")
     friend_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     memo: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
@@ -5096,8 +5223,8 @@ class Artist(Base):
     source: Mapped[str] = mapped_column(String(16), default="human")
     review_status: Mapped[str] = mapped_column(String(16), default="approved")
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
     accounts: Mapped[list["ArtistAccount"]] = relationship(
         back_populates="artist", cascade="all, delete-orphan"
@@ -5133,8 +5260,8 @@ class ArtistAccount(Base):
     source: Mapped[str] = mapped_column(String(16), default="human")
     review_status: Mapped[str] = mapped_column(String(16), default="approved")
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
     artist: Mapped["Artist"] = relationship(back_populates="accounts")
 
@@ -5163,8 +5290,8 @@ class ArtistTag(Base):
     value: Mapped[str] = mapped_column(String(80), default="")
     source: Mapped[str] = mapped_column(String(16), default="human")
     confidence: Mapped[float] = mapped_column(Float, default=1.0)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
     artist: Mapped["Artist"] = relationship(back_populates="tags")
 
@@ -5226,20 +5353,6 @@ TWITTER_METADATA_FRESH_DAYS = 30
 # 핸들 확인(/info)이 연속 실패하면 자동 중지한다. 실패의 뜻은 대부분 "계정이 없다"이므로
 # 계속 시도해도 결과가 바뀌지 않고 요청만 하루 1건씩 나간다.
 TWITTER_IDENTITY_MAX_FAILURES = 3
-
-
-def _utc_naive(value: datetime | None) -> datetime | None:
-    """UTC naive 로 정규화한다.
-
-    `twitter_handle_checked_at` 은 naive DATETIME 컬럼에 UTC 로 저장된다. aware 와
-    naive 를 그대로 빼면 TypeError 가 나므로(과거 버그: 92/105 소스가 매번 실패)
-    비교 전에 한쪽으로 맞춘다.
-    """
-    if value is None:
-        return None
-    if value.tzinfo is None:
-        return value
-    return value.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def _apply_twitter_identity(session, source: Source, handle, user_id) -> bool:
@@ -5322,10 +5435,10 @@ def refresh_twitter_source_identity(
         if mode == "never" and not force:
             out["skipped"] = "disabled"
             return out
-        now = _utc_naive(_utcnow())
+        now = _now()
         due = bool(force) or mode == "always"
         if mode == "24h" and not force:
-            last = _utc_naive(source.twitter_handle_checked_at)
+            last = _naive(source.twitter_handle_checked_at)
             due = last is None or (now - last).total_seconds() >= (
                 TWITTER_HANDLE_REFRESH_HOURS * 3600
             )
@@ -5387,7 +5500,7 @@ def record_twitter_identity(source_id: int, handle, user_id) -> dict:
         if source is None or (source.site or "").lower() not in ("twitter", "x"):
             return {"changed": False}
         changed = _apply_twitter_identity(session, source, handle, user_id)
-        source.twitter_handle_checked_at = _utc_naive(_utcnow())
+        source.twitter_handle_checked_at = _now()
         source.twitter_identity_failures = 0
         # 조회가 성공했다는 것은 계정이 살아 있다는 뜻이다 → 자동 소실 판정을 되돌린다.
         _resume_auto_stopped_source(source)
@@ -5452,7 +5565,7 @@ def mark_twitter_identity_checked(source_id: int) -> None:
         source = session.get(Source, source_id)
         if source is None:
             return
-        source.twitter_handle_checked_at = _utc_naive(_utcnow())
+        source.twitter_handle_checked_at = _now()
         session.commit()
     finally:
         session.close()

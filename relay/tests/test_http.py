@@ -58,6 +58,23 @@ def test_healthz_counts_after_bind(relay_urls, client, make_agent, host_id, toke
     }
 
 
+def test_healthz_hides_detail_when_token_is_set(relay_urls, client, monkeypatch):
+    """/healthz 는 공개 엔드포인트다. 토큰을 설정하면 상세 수치를 숨긴다."""
+    monkeypatch.setenv("LAF_RELAY_HEALTH_TOKEN", "s3cret-health")
+    body = client.get(f"{relay_urls[0]}/healthz").json()
+    assert body == {"ok": True}
+
+    wrong = client.get(
+        f"{relay_urls[0]}/healthz", headers={"X-Relay-Health-Token": "nope"}
+    ).json()
+    assert wrong == {"ok": True}
+
+    allowed = client.get(
+        f"{relay_urls[0]}/healthz", headers={"X-Relay-Health-Token": "s3cret-health"}
+    ).json()
+    assert allowed["ok"] is True and "hosts" in allowed and "transfer" in allowed
+
+
 # ── 경로/쿼리/헤더 ──────────────────────────────────────────────────────
 def test_path_prefix_stripped_and_query_passed(relay_urls, client, make_agent, host_id, token):
     agent = make_agent(host_id, token)

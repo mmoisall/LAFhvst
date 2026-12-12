@@ -15,6 +15,7 @@ TLS 는 Caddy 가 담당한다(`relay/deploy/Caddyfile`). relayd 는 루프백�
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import math
 import os
@@ -257,17 +258,28 @@ def _log_line(
 
 # ── 헬스 ────────────────────────────────────────────────────────────────
 @app.get("/healthz", include_in_schema=False)
-async def healthz() -> dict[str, Any]:
-    """protocol.md §7 — 인증 없음, 본문 없음."""
+async def healthz(request: Request) -> dict[str, Any]:
+    """protocol.md §7 — 인증 없음, 본문 없음.
+
+    `/healthz` 는 인터넷에 열려 있으므로 누구나 등록 호스트 수·활성 세션 수·전송량을 읽을
+    수 있었다(운영 정보 노출). `LAF_RELAY_HEALTH_TOKEN` 을 설정하면 그 값을 아는 클라이언트
+    (`X-Relay-Health-Token` 헤더)에게만 상세를 주고, 그 외에는 `{"ok": true}` 만 준다.
+    설정하지 않으면 예전과 같은 전체 본문이다(모니터링 호환).
+    """
     hosts, sessions, streams = hub.counts()
-    return {
-        "ok": True,
+    detail = {
         "hosts": hosts,
         "sessions": sessions,
         "streams": streams,
         "rate_limited": limiter.limited,
         "transfer": transfer_cap.snapshot(),
     }
+    expected = os.environ.get("LAF_RELAY_HEALTH_TOKEN", "").strip()
+    if expected:
+        provided = (request.headers.get("x-relay-health-token") or "").strip()
+        if not provided or not hmac.compare_digest(provided, expected):
+            return {"ok": True}
+    return {"ok": True, **detail}
 
 
 # ── 에이전트 WS ─────────────────────────────────────────────────────────

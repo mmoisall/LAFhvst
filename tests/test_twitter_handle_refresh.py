@@ -307,12 +307,24 @@ def test_refresh_exception_never_escapes(monkeypatch):
 
 
 def _set_identity_state(source_id, failures=0, status=None, reason=None):
+    """`reason` 가 자동 판정 접두사("auto: ...")로 시작하면 자동 경로로 기록한다.
+
+    자동/사람 구분은 `status_source` 컬럼이 정본이다. 예전처럼 사유 문자열만 보고
+    판별하지 않으므로, 자동 소실을 흉내내려면 실제 자동 경로(`set_source_status_auto`)를
+    써야 한다. 접두사를 그대로 넘겨도 되도록 여기서 벗겨 준다.
+    """
     session = database.SessionLocal()
     try:
         source = session.get(models.Source, source_id)
         source.twitter_identity_failures = failures
         if status is not None:
-            models.set_source_status(session, source, status, reason)
+            text = str(reason or "")
+            if text.startswith(models.SOURCE_AUTO_STATUS_PREFIX):
+                models.set_source_status_auto(
+                    session, source, status, text[len(models.SOURCE_AUTO_STATUS_PREFIX) :]
+                )
+            else:
+                models.set_source_status(session, source, status, reason)
         session.commit()
     finally:
         session.close()

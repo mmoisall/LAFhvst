@@ -2,12 +2,13 @@ import logging
 import os
 import threading
 import time
+from datetime import datetime, timedelta
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
-from . import utils
+from . import models, utils
 from .models import Base
 
 DB_PATH = os.environ.get("LAF_DB_PATH") or os.path.join(utils.project_root(), "lafhvst.db")
@@ -137,6 +138,7 @@ _MIGRATIONS = {
         "status": "VARCHAR(16) DEFAULT 'ACTIVE'",
         "status_changed_at": "DATETIME",
         "status_reason": "VARCHAR(1024)",
+        "status_source": "VARCHAR(8) DEFAULT 'user'",
         "run_status": "VARCHAR(20) DEFAULT 'idle'",
         "recent_file_date": "DATETIME",
         "recent_file_mtime": "DATETIME",
@@ -271,9 +273,71 @@ _INDEXES = (
     ("ix_post_index_posted_at", "post_index", "posted_at"),
     ("ix_post_index_source", "post_index", "source_id"),
     ("ix_post_index_site_uploader", "post_index", "site, uploader_key"),
+    ("ix_post_index_sensitive_posted", "post_index", "sensitive, posted_at"),
+    ("ix_profile_learning_profile", "profile_learning_events", "profile_id, id"),
     ("ix_sources_cyc_attempt", "sources", "cyc_option, last_attempt_at"),
     ("ix_sources_status", "sources", "status, run_status"),
 )
+
+
+# 앱의 타임스탬프 규칙은 **로컬 naive(벽시계)** 하나다. 예전에는 created_at 계열이
+# aware UTC 로 저장되고 last_attempt_at/recent_run_at 은 로컬로 저장돼, 같은 행 안에서
+# 9시간(Asia/Seoul)이 어긋났다(라이브 110행 전부 정확히 +9.0h). 기존 값은 최초 1회만
+# 보정한다. 두 번 돌면 +9h 가 두 번 붙으므로 schema_meta 로 실행 여부를 기록한다.
+_TIMESTAMP_SHIFT_KEY = "timestamps_utc_to_local_v1"
+_UTC_TIMESTAMP_COLUMNS = {
+    "folders": ("created_at",),
+    "sources": (
+        "created_at",
+        "status_changed_at",
+        "oldest_err_at",
+        "twitter_handle_checked_at",
+    ),
+    "gdl_error_logs": ("created_at",),
+    "profiles": ("created_at",),
+    "profile_groups": ("created_at",),
+    "reactive_rules": ("created_at",),
+    "friends": ("created_at",),
+    "friend_requests": ("created_at",),
+    "artists": ("created_at", "updated_at", "status_changed_at"),
+    "artist_accounts": ("created_at", "updated_at"),
+    "artist_tags": ("created_at", "updated_at"),
+}
+
+
+def _shift_utc_timestamps(connection, tables) -> None:
+    """`_UTC_TIMESTAMP_COLUMNS` 의 값을 로컬 벽시계로 한 번만 옮긴다."""
+    connection.exec_driver_sql(
+        "CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT)"
+    )
+    applied = connection.exec_driver_sql(
+        "SELECT value FROM schema_meta WHERE key = ?", (_TIMESTAMP_SHIFT_KEY,)
+    ).fetchone()
+    if applied:
+        return
+    offset = datetime.now().astimezone().utcoffset() or timedelta(0)
+    minutes = int(offset.total_seconds() // 60)
+    if minutes:
+        modifier = "%+d minutes" % minutes
+        for table, columns in _UTC_TIMESTAMP_COLUMNS.items():
+            if table not in tables:
+                continue
+            existing = {
+                row[1]
+                for row in connection.exec_driver_sql("PRAGMA table_info(" + table + ")")
+            }
+            for column in columns:
+                if column not in existing:
+                    continue
+                connection.exec_driver_sql(
+                    "UPDATE " + table + " SET " + column + " = datetime("
+                    + column + ", ?) WHERE " + column + " IS NOT NULL",
+                    (modifier,),
+                )
+    connection.exec_driver_sql(
+        "INSERT INTO schema_meta (key, value) VALUES (?, ?)",
+        (_TIMESTAMP_SHIFT_KEY, str(minutes)),
+    )
 
 
 def _migrate() -> None:
@@ -302,6 +366,7 @@ def _migrate() -> None:
             connection.exec_driver_sql(
                 "CREATE INDEX IF NOT EXISTS " + name + " ON " + table + " (" + spec + ")"
             )
+        _shift_utc_timestamps(connection, tables)
         # 노출 등급은 artist_tags(namespace='rating') 하나로 통일했다. 예전 계정 단위
         # 등급 컬럼이 남아 있으면 지운다(멱등).
         account_columns = {
@@ -322,10 +387,23 @@ def _migrate() -> None:
             "UPDATE sources SET run_status = lower(trim(status)) "
             "WHERE lower(trim(status)) IN ('idle', 'running', 'done', 'error')"
         )
+        # 허용 목록은 모델의 enum 에서 만든다. 값을 여기에 직접 적으면, 코드에 상태를 하나
+        # 추가하는 순간 그 값을 가진 행이 모두 기동 시 ACTIVE 로 되돌아간다.
+        allowed = ",".join("'%s'" % value for value in models.SOURCE_STATUSES)
         connection.exec_driver_sql(
             "UPDATE sources SET status = 'ACTIVE', status_changed_at = NULL "
-            "WHERE upper(trim(coalesce(status, ''))) "
-            "NOT IN ('ACTIVE', 'ENDED', 'DELETED')"
+            "WHERE upper(trim(coalesce(status, ''))) NOT IN (" + allowed + ")"
+        )
+        # 상태를 바꾼 주체(status_source)를 예전 행에 채운다. 자동 판정은 지금까지
+        # `status_reason` 접두사로만 구분돼 있었다. 멱등(이미 값이 있으면 덮지 않는다).
+        connection.exec_driver_sql(
+            "UPDATE sources SET status_source = 'auto' "
+            "WHERE (status_source IS NULL OR status_source = '') "
+            "AND status_reason LIKE 'auto:%'"
+        )
+        connection.exec_driver_sql(
+            "UPDATE sources SET status_source = 'user' "
+            "WHERE status_source IS NULL OR status_source = ''"
         )
         # 프로필 context_dir을 프로젝트 루트 기준 상대경로로 정규화한다(멱등).
         # 루트 밖 경로는 절대경로 그대로 유지되므로 두 번 실행해도 안전하다.
@@ -344,6 +422,52 @@ def _migrate() -> None:
 def init_db() -> None:
     Base.metadata.create_all(bind=engine)
     _migrate()
+
+
+# freelist(삭제 후 재사용 대기 페이지)가 이만큼 쌓이면 기동 시 VACUUM 으로 회수한다.
+# 페이지 하나가 4KB 라 2,000페이지 ≈ 8MB. 라이브 DB 는 6,111페이지(약 25MB)가 낭비였다.
+VACUUM_MIN_FREE_PAGES = int(os.environ.get("LAF_VACUUM_MIN_FREE_PAGES") or 2000)
+
+
+def maintain(min_free_pages: int | None = None) -> dict:
+    """기동 시 DB 유지보수: 통계 갱신 + 필요할 때만 VACUUM.
+
+    SQLite 는 행을 지워도 파일을 줄이지 않는다(페이지를 freelist 에 넣어 재사용한다).
+    VACUUM 은 DB 전체를 다시 쓰므로 매번 하면 기동이 느려진다 → freelist 가 임계 이상일
+    때만 한다. 실패해도 기동을 막지 않는다.
+    """
+    threshold = VACUUM_MIN_FREE_PAGES if min_free_pages is None else int(min_free_pages)
+    result = {"free_pages": 0, "reclaimable_bytes": 0, "vacuumed": False}
+    try:
+        with engine.connect() as connection:
+            free = int(connection.exec_driver_sql("PRAGMA freelist_count").scalar() or 0)
+            page_size = int(connection.exec_driver_sql("PRAGMA page_size").scalar() or 0)
+    except Exception as exc:  # pragma: no cover - 환경 의존
+        _log.warning("DB 유지보수 조회 실패: %s", exc)
+        return result
+    result["free_pages"] = free
+    result["reclaimable_bytes"] = free * page_size
+    # 쿼리 플래너 통계 갱신. 빠르고 부작용이 없다.
+    try:
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.exec_driver_sql("PRAGMA optimize")
+    except Exception:  # pragma: no cover - 환경 의존
+        pass
+    if free < max(1, threshold):
+        return result
+    try:
+        # VACUUM 은 트랜잭션 안에서 실행할 수 없다 → AUTOCOMMIT 연결로 돌린다.
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.exec_driver_sql("VACUUM")
+        result["vacuumed"] = True
+        _log.info(
+            "DB VACUUM 완료: freelist %d 페이지(%d bytes) 회수",
+            free,
+            result["reclaimable_bytes"],
+        )
+    except Exception as exc:  # pragma: no cover - 환경 의존
+        _log.warning("DB VACUUM 실패: %s", exc)
+    return result
 
 
 def get_session():

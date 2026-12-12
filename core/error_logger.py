@@ -224,13 +224,16 @@ def log(
                 return merged_row.id
         # 영구 오류는 이미 남은 행(해결 포함)에 반복 횟수만 누적한다.
         if dedupe and (permanent or not _is_error_level(level)):
+            # 소스별로 찾는다. fingerprint 에 source_id 가 들어가지 않으므로, 필터가 없으면
+            # 서로 다른 소스의 같은 메시지(예: 모든 소스의 SUCCESS 1줄)가 한 행으로 합쳐져
+            # 한 소스의 이력이 다른 소스 행에 쌓였다(추이 집계가 실제보다 적게 나온다).
+            existing_stmt = select(GdlErrorLog).where(GdlErrorLog.fingerprint == fp)
+            if source_id is not None:
+                existing_stmt = existing_stmt.where(GdlErrorLog.source_id == int(source_id))
+            else:
+                existing_stmt = existing_stmt.where(GdlErrorLog.source_id.is_(None))
             existing = (
-                session.execute(
-                    select(GdlErrorLog)
-                    .where(GdlErrorLog.fingerprint == fp)
-                    .order_by(GdlErrorLog.id)
-                    .limit(1)
-                )
+                session.execute(existing_stmt.order_by(GdlErrorLog.id).limit(1))
                 .scalars()
                 .first()
             )

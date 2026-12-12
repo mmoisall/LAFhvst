@@ -14,6 +14,8 @@ import re
 import statistics
 from datetime import datetime, timedelta
 
+from sqlalchemy import case, func, or_
+
 from . import site_url, utils
 from .models import PostIndex, select
 
@@ -610,6 +612,12 @@ def refresh_sources(sources, prune=True, session_factory=None) -> dict:
 
 
 # -------------------------------------------------------------------- queries
+def window_rows(session, days=30, site=None, include_sensitive=False, query=None):
+    """기간 창의 색인 행. `recommendations` 는 섹션마다 같은 창을 다시 스캔하지 않고
+    이 함수로 한 번만 읽어 각 섹션에 넘긴다(예전에는 5~6회 전체 스캔)."""
+    return _window_rows(session, days, site, include_sensitive, query)
+
+
 def _window_rows(session, days, site=None, include_sensitive=False, query=None):
     statement = select(PostIndex)
     if days and days > 0:
@@ -760,11 +768,14 @@ def _sort_recent(rows):
 
 
 def section_recent(
-    session, days=30, limit=24, site=None, include_sensitive=False, query=None, weights=None
+    session, days=30, limit=24, site=None, include_sensitive=False, query=None, weights=None,
+    rows=None,
 ):
     weights = weights or DEFAULT_WEIGHTS
     meta_map = _source_meta_map(session)
-    rows = _sort_recent(_window_rows(session, days, site, include_sensitive, query))
+    rows = _sort_recent(
+        window_rows(session, days, site, include_sensitive, query) if rows is None else rows
+    )
     return [
         _row_to_dict(
             row,
@@ -776,12 +787,15 @@ def section_recent(
 
 
 def section_fresh_drops(
-    session, days=30, limit=6, site=None, include_sensitive=False, query=None, weights=None
+    session, days=30, limit=6, site=None, include_sensitive=False, query=None, weights=None,
+    rows=None,
 ):
     """내 소스 새 글: 소스별 최신 수집 게시물을 중복 없이 우선 추출한다."""
     weights = weights or DEFAULT_WEIGHTS
     meta_map = _source_meta_map(session)
-    rows = _sort_recent(_window_rows(session, days, site, include_sensitive, query))
+    rows = _sort_recent(
+        window_rows(session, days, site, include_sensitive, query) if rows is None else rows
+    )
     scores = _normalized_scores([r for r in rows if r.has_engagement], weights)
     picked = []
     seen_sources = set()
@@ -823,6 +837,45 @@ def _percentile_groups(rows, key_fn, value_fn):
     return result
 
 
+def _previous_post_rows(session, rows, site=None, include_sensitive=False, query=None):
+    """`rows` 에 등장하는 업로더들의 게시물 시각만 (id, site, uploader, posted_at) 로 읽는다.
+
+    `return_bonus`(같은 업로더의 직전 게시물과의 공백)를 계산하려면 창 **밖**의 게시물도
+    필요하다. 예전에는 전체 색인(6.5만행)을 ORM 엔티티로 hydrate 했다(1.2초, 요청의 70%).
+    필요한 업로더로 SQL 에서 좁히면 같은 의미를 유지하면서 수십 배 싸다.
+    """
+    keys = {row.uploader_key or "" for row in rows}
+    names = {row.uploader_name or "" for row in rows}
+    sites = {row.site or "" for row in rows}
+    columns = (
+        PostIndex.id,
+        PostIndex.site,
+        PostIndex.uploader_key,
+        PostIndex.uploader_name,
+        PostIndex.posted_at,
+    )
+    statement = select(*columns)
+    if site:
+        statement = statement.where(PostIndex.site == site)
+    if not include_sensitive:
+        statement = statement.where(PostIndex.sensitive.is_(False))
+    # SQLite 바인딩 상한(999)을 넘지 않게, 업로더가 너무 많으면 필터를 포기한다.
+    if len(keys) + len(names) + len(sites) <= 900:
+        if "" in sites:
+            statement = statement.where(
+                or_(PostIndex.site.in_(sites), PostIndex.site.is_(None))
+            )
+        else:
+            statement = statement.where(PostIndex.site.in_(sites))
+        statement = statement.where(
+            or_(
+                PostIndex.uploader_key.in_(keys),
+                PostIndex.uploader_name.in_(names),
+            )
+        )
+    return session.execute(statement).all()
+
+
 def _popular_breakdown(session, rows, weights, site=None, include_sensitive=False, query=None):
     """인기 게시물의 종합 랭킹 구성요소.
 
@@ -859,7 +912,7 @@ def _popular_breakdown(session, rows, weights, site=None, include_sensitive=Fals
         uploader_counts[key] = uploader_counts.get(key, 0) + 1
     max_count = max(uploader_counts.values(), default=1)
 
-    all_rows = _window_rows(session, 0, site, include_sensitive, query)
+    all_rows = _previous_post_rows(session, rows, site, include_sensitive, query)
     dates = {}
     for row in all_rows:
         key = (row.site or "", row.uploader_key or row.uploader_name or "")
@@ -895,11 +948,12 @@ def _popular_breakdown(session, rows, weights, site=None, include_sensitive=Fals
 
 def section_popular(
     session, days=30, limit=24, min_engagement=0, site=None,
-    include_sensitive=False, query=None, weights=None,
+    include_sensitive=False, query=None, weights=None, window=None,
 ):
     weights = weights or DEFAULT_WEIGHTS
     meta_map = _source_meta_map(session)
-    rows = [row for row in _window_rows(session, days, site, include_sensitive, query) if row.has_engagement]
+    source_rows = window_rows(session, days, site, include_sensitive, query) if window is None else window
+    rows = [row for row in source_rows if row.has_engagement]
     rows = [row for row in rows if _row_engagement(row, weights) >= float(min_engagement or 0)]
     scores = _normalized_scores(rows, weights)
     breakdown = _popular_breakdown(
@@ -928,11 +982,11 @@ def section_popular(
 
 def section_rare_uploaders(
     session, days=30, limit=12, rare_max_posts=3, rare_min_gap_hours=168,
-    site=None, include_sensitive=False, query=None, weights=None,
+    site=None, include_sensitive=False, query=None, weights=None, rows=None,
 ):
     weights = weights or DEFAULT_WEIGHTS
     meta_map = _source_meta_map(session)
-    rows = _window_rows(session, days, site, include_sensitive, query)
+    rows = window_rows(session, days, site, include_sensitive, query) if rows is None else rows
     grouped = {}
     for row in rows:
         clean_key = _clean_uploader_name(row.uploader_key, row.uploader_name) or "?"
@@ -1004,37 +1058,38 @@ def section_rare_uploaders(
 
 def section_collections(
     session, days=30, group_limit=8, posts_per_group=10, site=None,
-    include_sensitive=False, query=None, weights=None,
+    include_sensitive=False, query=None, weights=None, rows=None,
 ):
     """폴더·태그(테마)별 묶음. 각 묶음은 최신/반응 순 게시물을 가진다."""
     weights = weights or DEFAULT_WEIGHTS
     meta_map = _source_meta_map(session)
-    rows = _window_rows(session, days, site, include_sensitive, query)
+    rows = window_rows(session, days, site, include_sensitive, query) if rows is None else rows
+    # 행을 먼저 묶고, 각 묶음의 상위 N개만 dict 로 만든다. 예전에는 6만여 행을 전부
+    # `_row_to_dict`(json.loads + URL 정규화)로 변환한 뒤 묶어서 1초 이상 걸렸다.
+    engagement = {row.id: _row_engagement(row, weights) for row in rows}
     folders = {}
     themes = {}
     for row in rows:
-        post = _row_to_dict(
-            row,
-            engagement=_row_engagement(row, weights),
-            folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
-        )
-        folder_name = post.get("folder_name") or ""
+        folder_name = (meta_map.get(row.source_id) or {}).get("folder_name") or ""
         if folder_name:
-            folders.setdefault(folder_name, []).append(post)
-        for tag in post.get("tags") or []:
+            folders.setdefault(folder_name, []).append(row)
+        for tag in json.loads(row.tags or "[]"):
             clean = _as_text(tag).lstrip("#")
             if clean:
-                themes.setdefault(clean, []).append(post)
+                themes.setdefault(clean, []).append(row)
 
     def _pack(kind, mapping, minimum):
         groups = []
-        for title, posts in mapping.items():
+        for title, items in mapping.items():
             unique = {}
-            for post in posts:
-                unique[post["id"]] = post
+            for row in items:
+                unique[row.id] = row
             values = list(unique.values())
             values.sort(
-                key=lambda post: (post.get("engagement") or 0.0, post.get("posted_at") or ""),
+                key=lambda row: (
+                    engagement.get(row.id, 0.0),
+                    row.posted_at or datetime.min,
+                ),
                 reverse=True,
             )
             if len(values) < minimum:
@@ -1043,7 +1098,14 @@ def section_collections(
                 "kind": kind,
                 "title": title,
                 "count": len(values),
-                "posts": values[:posts_per_group],
+                "posts": [
+                    _row_to_dict(
+                        row,
+                        engagement=engagement.get(row.id, 0.0),
+                        folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
+                    )
+                    for row in values[:posts_per_group]
+                ],
             })
         groups.sort(key=lambda group: (group["count"], group["title"]), reverse=True)
         return groups[:group_limit]
@@ -1056,18 +1118,40 @@ def section_collections(
 
 
 def stats(session, days=30):
-    total = session.execute(select(PostIndex)).scalars().all()
-    rows = _window_rows(session, days)
-    with_engagement = sum(1 for row in rows if row.has_engagement)
-    sites = {}
-    for row in rows:
-        sites[row.site or "?"] = sites.get(row.site or "?", 0) + 1
-    last = max((row.indexed_at for row in total if row.indexed_at), default=None)
+    """색인 통계.
+
+    예전에는 `select(PostIndex)` 로 6만여 행을 전부 hydrate 해 개수·출처 수·최근 시각을
+    파이썬에서 셌다(1.5초, 66k행). 지금은 전부 SQL 집계다.
+    """
+    total = session.execute(select(func.count()).select_from(PostIndex)).scalar_one()
+    indexed_sources = session.execute(
+        select(func.count(func.distinct(PostIndex.source_id)))
+    ).scalar_one()
+    last = session.execute(select(func.max(PostIndex.indexed_at))).scalar_one()
+
+    window = select(
+        func.count(),
+        func.sum(case((PostIndex.has_engagement.is_(True), 1), else_=0)),
+    ).where(PostIndex.sensitive.is_(False))
+    by_site = select(PostIndex.site, func.count()).where(PostIndex.sensitive.is_(False))
+    if days and days > 0:
+        start = datetime.now() - timedelta(days=int(days))
+        window = window.where(PostIndex.posted_at.is_not(None)).where(
+            PostIndex.posted_at >= start
+        )
+        by_site = by_site.where(PostIndex.posted_at.is_not(None)).where(
+            PostIndex.posted_at >= start
+        )
+    window_posts, window_engagement = session.execute(window).one()
+    sites = {
+        (site or "?"): int(count)
+        for site, count in session.execute(by_site.group_by(PostIndex.site)).all()
+    }
     return {
-        "indexed_posts": len(total),
-        "window_posts": len(rows),
-        "window_with_engagement": with_engagement,
-        "indexed_sources": len({row.source_id for row in total if row.source_id}),
+        "indexed_posts": int(total or 0),
+        "window_posts": int(window_posts or 0),
+        "window_with_engagement": int(window_engagement or 0),
+        "indexed_sources": int(indexed_sources or 0),
         "sites": dict(sorted(sites.items(), key=lambda kv: kv[1], reverse=True)),
         "last_indexed_at": last.isoformat() if last else None,
     }

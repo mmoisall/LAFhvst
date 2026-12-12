@@ -52,7 +52,10 @@
 // v61: 셸 프리캐시 키에서 `?v=` 쿼리를 뗀다 — index.html 은 `css/style.css?v=101` 처럼 요청하는데
 //      프리캐시는 쿼리 없이 저장해 키가 어긋났다(오프라인 셸 미스 + 캐시가 배포마다 증가).
 // v62: db.js ?v=110 — 소스 링크에서 트위터 핸들 즉시 갱신(bindTwitterLinkRefresh 를 init 에서 호출).
-var SHELL_CACHE = "lafhvst-shell-v62";
+// v63: 프리캐시 목록을 index.html 의 실제 로드 목록과 맞춘다(예전에는 JS 8개만 담아, 오프라인에서
+//      셸이 뜨는 순간 modals.js·db.js·profiles.js 등이 없어 부팅이 실패했다).
+// v64: db.js ?v=111(검색 디바운스) · home.js ?v=90(작은따옴표 이스케이프).
+var SHELL_CACHE = "lafhvst-shell-v64";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;
@@ -91,8 +94,11 @@ var SHELL_ASSETS = [
   "",
   "index.html",
   "pair.html",
+  "recommend.html",
   "css/style.css",
   "css/themes.css",
+  "css/recommend.css",
+  "js/vendor/Sortable.min.js",
   "js/api.js",
   "js/e2e.js",
   "js/pairing.js",
@@ -102,6 +108,20 @@ var SHELL_ASSETS = [
   "js/nav.js",
   "js/peer.js",
   "js/theme.js",
+  "js/sites.js",
+  "js/help.js",
+  "js/urlsync.js",
+  "js/router.js",
+  "js/modals.js",
+  "js/db.js",
+  "js/profiles.js",
+  "js/rules.js",
+  "js/watcher.js",
+  "js/logs.js",
+  "js/trash.js",
+  "js/home.js",
+  "js/update.js",
+  "js/recommend.js",
   "manifest.webmanifest",
   "icons/icon-192.png"
 ];

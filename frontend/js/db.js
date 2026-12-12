@@ -2732,7 +2732,18 @@
     byId("emptyNewSourceBtn").addEventListener("click", function () {
       window.Modals.openSource(null);
     });
-    byId("dbSearchInput").addEventListener("input", render);
+    // 검색은 한 글자마다 전체 목록(innerHTML)과 행당 리스너를 다시 만들었다. 250ms 로 묶어
+    // 입력이 멈춘 뒤 한 번만 그린다(타이핑 중 재구성으로 포커스가 튀는 것도 막는다).
+    var searchTimer = null;
+    byId("dbSearchInput").addEventListener("input", function () {
+      if (searchTimer !== null) {
+        window.clearTimeout(searchTimer);
+      }
+      searchTimer = window.setTimeout(function () {
+        searchTimer = null;
+        render();
+      }, 250);
+    });
     byId("batchRunBtn").addEventListener("click", handleBatchRun);
     byId("batchDeleteBtn").addEventListener("click", handleBatchDelete);
     byId("batchMoveSelect").addEventListener("change", handleBatchMove);

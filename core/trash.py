@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, inspect, select
+from sqlalchemy import Boolean, DateTime, inspect, select, update
 
 from . import models
 
@@ -67,6 +67,60 @@ def _new_row(cls, data: dict, overrides: dict | None = None):
     if overrides:
         kwargs.update(overrides)
     return cls(**kwargs)
+
+
+def _relink_post_index(session, new_source_id, post_ids) -> int:
+    """복원된 소스에 게시물 색인을 다시 연결한다.
+
+    `post_index.source_id` 는 `ON DELETE SET NULL` 이라 소스를 지우면 연결만 끊긴다.
+    복원은 새 id 를 발급하고, SQLite 는 마지막 rowid 를 재사용하므로 "이전 id == 새 id" 도
+    보장되지 않는다. 그래서 매니페스트에 남긴 `{site: [post_id, ...]}` 로 정확히 찾아 붙인다.
+    이미 연결된 행은 건드리지 않는다 — 그 사이 같은 id 를 차지한 다른 소스의 색인을
+    훔치지 않기 위해서다.
+    """
+    if new_source_id is None or not isinstance(post_ids, dict):
+        return 0
+    relinked = 0
+    for site, ids in post_ids.items():
+        values = [str(value) for value in (ids or []) if value]
+        for start in range(0, len(values), 500):
+            chunk = values[start : start + 500]
+            result = session.execute(
+                update(models.PostIndex)
+                .where(models.PostIndex.site == str(site or ""))
+                .where(models.PostIndex.post_id.in_(chunk))
+                .where(models.PostIndex.source_id.is_(None))
+                .values(source_id=int(new_source_id))
+            )
+            relinked += int(result.rowcount or 0)
+    return relinked
+
+
+def _source_post_ids(session, source_ids) -> dict:
+    """휴지통 매니페스트에 남길 `{site: [post_id, ...]}` (복원 시 색인 재연결용)."""
+    ids = [int(value) for value in (source_ids or []) if value]
+    if not ids:
+        return {}
+    grouped: dict[str, list[str]] = {}
+    for site, post_id in session.execute(
+        select(models.PostIndex.site, models.PostIndex.post_id).where(
+            models.PostIndex.source_id.in_(ids)
+        )
+    ).all():
+        if not post_id:
+            continue
+        grouped.setdefault(str(site or ""), []).append(str(post_id))
+    return grouped
+
+
+def _post_ids_by_source(session, source_ids) -> dict:
+    """`{source_id: {site: [post_id, ...]}}` — 폴더 스냅숏용."""
+    mapping: dict[str, dict] = {}
+    for source_id in (source_ids or []):
+        grouped = _source_post_ids(session, [source_id])
+        if grouped:
+            mapping[str(source_id)] = grouped
+    return mapping
 
 
 def _root() -> str:
@@ -193,7 +247,12 @@ def snapshot_source(session, source_id: int) -> dict | None:
     logs = session.execute(
         select(models.GdlErrorLog).where(models.GdlErrorLog.source_id == source.id)
     ).scalars().all()
-    return {"type": "source", "source": _row(source), "logs": [_row(row) for row in logs]}
+    return {
+        "type": "source",
+        "source": _row(source),
+        "logs": [_row(row) for row in logs],
+        "post_ids": _source_post_ids(session, [source.id]),
+    }
 
 
 def snapshot_folder(session, folder_id: int) -> dict | None:
@@ -221,7 +280,13 @@ def snapshot_folder(session, folder_id: int) -> dict | None:
         logs = session.execute(
             select(models.GdlErrorLog).where(models.GdlErrorLog.source_id.in_(source_ids))
         ).scalars().all()
-    return {"type": "folder", "folders": folders, "sources": sources, "logs": [_row(row) for row in logs]}
+    return {
+        "type": "folder",
+        "folders": folders,
+        "sources": sources,
+        "logs": [_row(row) for row in logs],
+        "post_ids": _post_ids_by_source(session, source_ids),
+    }
 
 
 def snapshot_profile(session, profile_id: int) -> dict | None:
@@ -300,6 +365,7 @@ def restore(trash_id: str) -> dict:
                 session.add(source)
                 session.flush()
                 result["sources"].append(source.id)
+                _relink_post_index(session, source.id, item.get("post_ids"))
                 for log in item.get("logs") or []:
                     row = _new_row(models.GdlErrorLog, log, {"source_id": source.id})
                     session.add(row)
@@ -331,6 +397,11 @@ def restore(trash_id: str) -> dict:
                     session.add(row)
                     session.flush()
                     source_map[old.get("id")] = row.id
+                    _relink_post_index(
+                        session,
+                        row.id,
+                        (item.get("post_ids") or {}).get(str(old.get("id"))),
+                    )
                     result["sources"].append(row.id)
                     result["restored"] += 1
                 for log in item.get("logs") or []:

@@ -109,6 +109,9 @@ byte 5..    : payload (JSON(UTF-8) 또는 raw bytes)
   `transfer` 는 `{"cap_bytes":N,"used_bytes":N,"hosts":N,"blocked":N,"truncated":N}` — `blocked` 는 상한 때문에
   거절한 요청 수, `truncated` 는 상한에서 중간에 끊은 스트림 수다. `used_bytes` 가 `cap_bytes` 에 근접하면
   경보를 걸어 두면 사용자 문의 전에 원인(앱 폭주)을 찾을 수 있다.
+  이 엔드포인트는 인터넷에 열려 있으므로 등록 호스트 수·전송량이 누구에게나 보인다. 운영자는
+  `LAF_RELAY_HEALTH_TOKEN` 을 설정해 상세를 감출 수 있다. 설정하면 `X-Relay-Health-Token` 헤더가
+  일치할 때만 상세를 주고, 그 외에는 `{"ok":true}` 만 반환한다(값을 설정하지 않으면 위 전체 본문).
 - 레지스트리(`host_id` → `token_hash`)는 파일에 원자적으로 저장한다(재시작 후에도 선점 방지 유지).
 - 로그는 메타데이터만(시각, host_id, 메서드, 경로, 상태, 바이트). 본문/파일은 저장하지 않는다.
 - TLS 는 Caddy(Let's Encrypt 자동) 담당. relayd 는 `127.0.0.1:8788` 에만 바인딩한다.

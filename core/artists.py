@@ -33,7 +33,7 @@ import csv
 import json
 import re
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime
 
 from sqlalchemy import case, func, select
 
@@ -430,8 +430,9 @@ _KANA_RE = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")
 _WS_RE = re.compile(r"[\s_\u00b7]+")
 
 
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+def _now() -> datetime:
+    """로컬 naive 시각. 앱의 다른 타임스탬프와 같은 규칙(로컬 벽시계)을 쓴다."""
+    return datetime.now()
 
 
 def dedupe_key(name) -> str:
@@ -640,9 +641,9 @@ def set_status(
         raise ValueError("허용되지 않은 상태입니다: %r" % (status,))
     if artist.status != value:
         artist.status = value
-        artist.status_changed_at = _utcnow()
+        artist.status_changed_at = _now()
         artist.status_reason = (reason or STATUS_REASONS[value])[:1000]
-        artist.updated_at = _utcnow()
+        artist.updated_at = _now()
     elif reason and not artist.status_reason:
         artist.status_reason = reason[:1000]
     if commit:
@@ -730,7 +731,7 @@ def set_region(
         if tag is not None:
             tag.source = source
             tag.confidence = max(0.0, min(1.0, float(confidence)))
-            tag.updated_at = _utcnow()
+            tag.updated_at = _now()
         else:
             tag = ArtistTag(
                 artist_id=artist.id,
@@ -810,7 +811,7 @@ def approve_tag(session, tag: ArtistTag, *, commit: bool = False) -> ArtistTag:
     """자동 분류 제안을 사람 확정으로 전환한다(검토 대기열 승인)."""
     tag.source = "human"
     tag.confidence = 1.0
-    tag.updated_at = _utcnow()
+    tag.updated_at = _now()
     if commit:
         session.commit()
     return tag
@@ -1425,7 +1426,7 @@ def set_rating(
     if tag is not None:
         tag.source = source
         tag.confidence = max(0.0, min(1.0, float(confidence)))
-        tag.updated_at = _utcnow()
+        tag.updated_at = _now()
     else:
         tag = ArtistTag(
             artist_id=artist.id,
@@ -1804,7 +1805,7 @@ def add_account(
             return None
         if url and not existing.url:
             existing.url = url
-        existing.updated_at = _utcnow()
+        existing.updated_at = _now()
         session.flush()
         return existing
     row = ArtistAccount(

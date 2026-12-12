@@ -17,7 +17,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -53,7 +53,7 @@ from core import (
     updater,
     utils,
 )
-from core.database import get_session, init_db
+from core.database import get_session, init_db, maintain as db_maintain
 
 
 def proactor_loop_factory():
@@ -256,6 +256,32 @@ def _sse_message(event: str, data, event_id: int | None = None) -> bytes:
         + json.dumps(data, ensure_ascii=False, default=str)
         + "\n\n"
     ).encode("utf-8")
+
+
+# 대시보드 스냅숏(SSE 공유). 클라이언트마다 `SSE_INTERVAL_SECONDS` 마다 `_build_dashboard` 를
+# 다시 돌리면 동시 4개 연결에서 같은 집계를 4번 하게 된다(집계 한 번에 수천 쿼리).
+# `SSE_INTERVAL_SECONDS` 안에 만든 스냅숏을 재사용해 연결 수와 무관하게 한 번만 만든다.
+_dashboard_cache_lock = threading.Lock()
+_dashboard_cache: dict = {"at": 0.0, "payload": None, "digest": None}
+
+
+def _dashboard_snapshot() -> tuple[dict, str]:
+    """`(payload, digest)` 를 돌려준다. 최근 스냅숏이 있으면 그대로 쓴다."""
+    with _dashboard_cache_lock:
+        payload = _dashboard_cache["payload"]
+        if payload is not None and (
+            time.monotonic() - _dashboard_cache["at"]
+        ) < SSE_INTERVAL_SECONDS:
+            return payload, _dashboard_cache["digest"]
+    payload = _build_dashboard()
+    digest = hashlib.sha1(
+        json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+    ).hexdigest()
+    with _dashboard_cache_lock:
+        _dashboard_cache.update(
+            {"at": time.monotonic(), "payload": payload, "digest": digest}
+        )
+    return payload, digest
 
 
 def _sse_resume_seq(request: Request) -> int:
@@ -683,6 +709,11 @@ async def _startup_update_check() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    # 기동 시에만 아무도 쓰지 않으므로, 이때 freelist 를 회수한다(VACUUM). 실패해도 기동은 계속.
+    try:
+        await asyncio.to_thread(db_maintain)
+    except Exception:
+        pass
     persisted = models.get_app_settings()
     for key in DEFAULT_SETTINGS:
         if key in persisted:
@@ -1126,6 +1157,65 @@ async def security_headers(request: Request, call_next):
     if request.url.path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")
     return response
+
+
+# loopback 요청은 기기 토큰 없이 통과한다. 그래서 브라우저로 열린 아무 웹페이지가
+# `http://127.0.0.1:17363/api/...` 로 POST 를 보내면 상태가 바뀐다(CSRF). 응답은 SOP 가
+# 막지만 요청은 이미 실행된 뒤다. 공격자 도메인이 127.0.0.1 을 가리키는 DNS 리바인딩도
+# 같은 경로로 통한다. 로컬 요청만 Host 와 Origin 을 함께 본다:
+#   - Host: IP 리터럴 또는 localhost 여야 한다(도메인 이름이면 거부 → 리바인딩 차단)
+#   - Origin: 있으면 요청 Host 와 같은 호스트여야 한다(없으면 curl·네이티브 클라이언트)
+# 릴레이 경유 원격 요청은 Bearer 토큰을 이미 요구하므로 여기서 손대지 않는다
+# (휴대폰 브라우저의 Origin 은 릴레이 주소라 로컬 Host 와 다르다).
+_LOCAL_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+_TRUSTED_HOST_NAMES = {"localhost", "testserver"}
+
+
+def _host_only(value) -> str:
+    """`[::1]:17363` / `127.0.0.1:17363` / `localhost` → 호스트 부분만 소문자로."""
+    text = str(value or "").strip().lower()
+    if text.startswith("["):
+        return text[1:].split("]", 1)[0]
+    if text.count(":") == 1:  # host:port (IPv6 리터럴은 대괄호로 온다)
+        return text.split(":", 1)[0]
+    return text
+
+
+def _host_header_allowed(value) -> bool:
+    host = _host_only(value)
+    if not host:
+        return False
+    if host in _TRUSTED_HOST_NAMES:
+        return True
+    return remote_access.valid_ip_literal(host) is not None
+
+
+def _origin_matches_host(request: Request) -> bool:
+    origin = request.headers.get("origin")
+    if not origin:
+        return True
+    if origin.strip().lower() == "null":
+        return False
+    parsed = urlsplit(origin.strip())
+    if parsed.scheme not in ("http", "https"):
+        return False
+    return _host_only(parsed.netloc) == _host_only(request.headers.get("host"))
+
+
+@app.middleware("http")
+async def local_cross_origin_guard(request: Request, call_next):
+    """로컬(loopback) 상태 변경 요청을 같은 출처로 제한한다(CSRF·DNS 리바인딩)."""
+    if _remote_request_is_remote(request):
+        return await call_next(request)
+    if not _host_header_allowed(request.headers.get("host")):
+        return JSONResponse(
+            {"detail": "허용되지 않은 Host 헤더입니다."}, status_code=421
+        )
+    if request.method not in _LOCAL_SAFE_METHODS and not _origin_matches_host(request):
+        return JSONResponse(
+            {"detail": "다른 출처에서 온 요청은 허용되지 않습니다."}, status_code=403
+        )
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -2080,15 +2170,10 @@ async def api_events(request: Request) -> Response:
                     break
                 sent = False
                 try:
-                    dashboard = await asyncio.to_thread(_build_dashboard)
+                    dashboard, digest = await asyncio.to_thread(_dashboard_snapshot)
                 except Exception:
-                    dashboard = None
+                    dashboard, digest = None, None
                 if dashboard is not None:
-                    digest = hashlib.sha1(
-                        json.dumps(
-                            dashboard, sort_keys=True, ensure_ascii=False, default=str
-                        ).encode("utf-8")
-                    ).hexdigest()
                     if digest != last_dashboard:
                         last_dashboard = digest
                         yield _sse_message("dashboard", dashboard)
@@ -5303,16 +5388,20 @@ def recommendations(
     query_value = (q or "").strip() or None
     session = _session()
     try:
+        # 섹션마다 같은 기간 창을 다시 스캔하지 않는다(예전: 5~6회 전체 스캔, 2.8초).
+        window = post_index.window_rows(session, days_value, site_value, include, query_value)
         return {
             "days": days_value,
             "site": site_value,
             "query": query_value,
             "limit": limit,
             "recent": post_index.section_recent(
-                session, days_value, limit, site_value, include, query_value, weights
+                session, days_value, limit, site_value, include, query_value, weights,
+                rows=window,
             ),
             "fresh_drops": post_index.section_fresh_drops(
-                session, days_value, min(limit, 8), site_value, include, query_value, weights
+                session, days_value, min(limit, 8), site_value, include, query_value, weights,
+                rows=window,
             ),
             "popular": post_index.section_popular(
                 session,
@@ -5323,6 +5412,7 @@ def recommendations(
                 include,
                 query_value,
                 weights,
+                window=window,
             ),
             "rare_uploaders": post_index.section_rare_uploaders(
                 session,
@@ -5334,6 +5424,7 @@ def recommendations(
                 include,
                 query_value,
                 weights,
+                rows=window,
             ),
             "collections": post_index.section_collections(
                 session,
@@ -5344,6 +5435,7 @@ def recommendations(
                 include,
                 query_value,
                 weights,
+                rows=window,
             ),
             "sites": post_index.site_options(session),
             "stats": post_index.stats(session, days_value),
