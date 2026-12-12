@@ -24,7 +24,7 @@ from sqlalchemy import (
     select,
     update,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, aliased, mapped_column, relationship
 
 from . import kde, site_url, utils
 
@@ -4127,28 +4127,60 @@ def list_profile_learning_events(
         ProfileLearningEvent.id.asc() if ascending else ProfileLearningEvent.id.desc()
     )
     rows = session.execute(statement.order_by(order).limit(limit)).scalars().all()
-    return [
-        {
-            "id": row.id,
-            "profile_id": row.profile_id,
-            "source_id": row.source_id,
-            "kind": row.kind,
-            "actor": row.actor or "system",
-            "reason": row.reason or "",
-            "usage_delta": row.usage_delta,
-            "capacity_before": row.capacity_before,
-            "capacity_after": row.capacity_after,
-            "cooldown_minutes": row.cooldown_minutes,
-            "rate_per_hour": round(float(row.rate_per_hour or 0.0), 2),
-            "pace_before": round(float(row.pace_before or 0.0), 3),
-            "pace_after": round(float(row.pace_after or 0.0), 3),
-            "jitter_before": round(float(row.jitter_before or 0.0), 3),
-            "jitter_after": round(float(row.jitter_after or 0.0), 3),
-            "detail": _load_json(row.detail),
-            "created_at": _iso(row.created_at),
-        }
-        for row in rows
-    ]
+    return [_learning_event_dict(row) for row in rows]
+
+
+def _learning_event_dict(row) -> dict:
+    return {
+        "id": row.id,
+        "profile_id": row.profile_id,
+        "source_id": row.source_id,
+        "kind": row.kind,
+        "actor": row.actor or "system",
+        "reason": row.reason or "",
+        "usage_delta": row.usage_delta,
+        "capacity_before": row.capacity_before,
+        "capacity_after": row.capacity_after,
+        "cooldown_minutes": row.cooldown_minutes,
+        "rate_per_hour": round(float(row.rate_per_hour or 0.0), 2),
+        "pace_before": round(float(row.pace_before or 0.0), 3),
+        "pace_after": round(float(row.pace_after or 0.0), 3),
+        "jitter_before": round(float(row.jitter_before or 0.0), 3),
+        "jitter_after": round(float(row.jitter_after or 0.0), 3),
+        "detail": _load_json(row.detail),
+        "created_at": _iso(row.created_at),
+    }
+
+
+def all_profile_learning(session, limit=30) -> dict[int, list[dict]]:
+    """모든 프로파일의 최근 학습 이벤트를 한 번에 읽는다.
+
+    프로파일 목록 화면은 프로파일마다 `GET /api/profiles/{id}/learning` 을 호출해
+    2+N 요청을 만들었다. `ROW_NUMBER()` 로 프로파일별 최근 N개만 잘라 한 쿼리로 준다.
+    """
+    limit = max(1, min(int(limit), 500))
+    ranked = (
+        select(
+            ProfileLearningEvent,
+            func.row_number()
+            .over(
+                partition_by=ProfileLearningEvent.profile_id,
+                order_by=ProfileLearningEvent.id.desc(),
+            )
+            .label("rank"),
+        )
+        .subquery()
+    )
+    entity = aliased(ProfileLearningEvent, ranked)
+    statement = (
+        select(entity)
+        .where(ranked.c.rank <= limit)
+        .order_by(entity.profile_id, entity.id.desc())
+    )
+    grouped: dict[int, list[dict]] = {}
+    for row in session.execute(statement).scalars().all():
+        grouped.setdefault(row.profile_id, []).append(_learning_event_dict(row))
+    return grouped
 
 
 def reset_profile_learning(session, profile_id) -> dict | None:

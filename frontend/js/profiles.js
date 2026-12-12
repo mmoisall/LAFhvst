@@ -555,17 +555,18 @@
   }
 
   function loadLearning(profiles) {
-    var requests = (profiles || []).map(function (profile) {
-      return window.API.getProfileLearning(profile.id, 30).then(function (events) {
-        return { id: profile.id, events: events || [] };
-      }).catch(function () {
-        return { id: profile.id, events: [] };
-      });
-    });
-    return Promise.all(requests).then(function (results) {
+    // 프로파일마다 따로 받지 않고 한 번에 받는다(예전: 탭 진입마다 2+N 요청).
+    // 학습 이벤트를 못 받아도 목록은 그려야 하므로 실패는 빈 값으로 흡수한다.
+    return window.API.getAllProfileLearning(30).then(function (grouped) {
       var map = {};
-      results.forEach(function (entry) {
-        map[entry.id] = entry.events;
+      (profiles || []).forEach(function (profile) {
+        map[profile.id] = (grouped && grouped[String(profile.id)]) || [];
+      });
+      state.events = map;
+    }).catch(function () {
+      var map = {};
+      (profiles || []).forEach(function (profile) {
+        map[profile.id] = [];
       });
       state.events = map;
     });

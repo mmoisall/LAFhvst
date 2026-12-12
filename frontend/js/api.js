@@ -729,6 +729,11 @@
     getProfileLearning: function (id, limit) {
       return request("/api/profiles/" + encodeId(id) + "/learning?limit=" + encodeId(limit || 30));
     },
+    getAllProfileLearning: function (limit) {
+      // 프로파일 목록 화면은 프로파일마다 학습 이벤트를 따로 받았다(2+N 요청).
+      // 한 번에 받아 프로파일 수와 무관하게 1요청으로 만든다.
+      return request("/api/profile-learning?limit=" + encodeId(limit || 30));
+    },
     getProfilePacing: function (id, history) {
       return request("/api/profiles/" + encodeId(id) + "/pacing?history=" + encodeId(history || 20));
     },

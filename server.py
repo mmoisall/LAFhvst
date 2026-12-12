@@ -3718,6 +3718,22 @@ def set_profile_default(profile_id: int, payload: ProfileDefaultPayload) -> dict
         session.close()
 
 
+@app.get("/api/profile-learning")
+def all_profile_learning(limit: int = 30) -> dict[str, list[dict]]:
+    """모든 프로파일의 최근 학습 이벤트(`{profile_id: [...]}`).
+
+    프로파일 목록 화면이 프로파일마다 따로 요청하던 것을 한 번에 준다. 경로를
+    `/api/profiles/...` 아래에 두지 않은 이유는 `/api/profiles/{profile_id}` 와
+    순서에 따라 충돌할 수 있어서다.
+    """
+    session = _session()
+    try:
+        grouped = models.all_profile_learning(session, limit)
+    finally:
+        session.close()
+    return {str(key): value for key, value in grouped.items()}
+
+
 @app.get("/api/profiles/{profile_id}/learning")
 def profile_learning(profile_id: int, limit: int = 50) -> list[dict]:
     session = _session()

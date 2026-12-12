@@ -447,6 +447,37 @@ def test_learning_events_endpoint_exposes_pace_delta(local_client, profile_id):
     assert "cooldown_pattern" in events[0]["detail"]
 
 
+def test_learning_events_bulk_endpoint_groups_per_profile(local_client, profile_id):
+    """목록 화면은 프로파일마다 따로 받지 않고 한 번에 받는다(예전 탭 진입마다 2+N 요청)."""
+    other = _create(name="pacing-bulk", site="pixiv")
+    try:
+        for _ in range(3):
+            _rate_limit(profile_id)
+        _rate_limit(other)
+
+        grouped = local_client.get("/api/profile-learning", params={"limit": 2}).json()
+
+        assert len(grouped[str(profile_id)]) == 2
+        assert [event["profile_id"] for event in grouped[str(profile_id)]] == [profile_id, profile_id]
+        assert len(grouped[str(other)]) == 1
+        assert grouped[str(other)][0]["profile_id"] == other
+        # 최신순이므로 단건 조회와 같은 순서여야 한다.
+        single = local_client.get(f"/api/profiles/{profile_id}/learning", params={"limit": 2}).json()
+        assert [event["id"] for event in grouped[str(profile_id)]] == [event["id"] for event in single]
+    finally:
+        _delete(other)
+
+
+def test_learning_events_bulk_endpoint_skips_profiles_without_events(local_client):
+    """이벤트가 없는 프로파일은 키 자체가 없다(화면은 빈 배열로 채운다)."""
+    quiet = _create(name="pacing-quiet", site="pixiv")
+    try:
+        grouped = local_client.get("/api/profile-learning").json()
+        assert str(quiet) not in grouped
+    finally:
+        _delete(quiet)
+
+
 def test_profile_edit_records_pace_seed_event(profile_id):
     """편집에서 학습값을 직접 고쳐도 누가·언제 바꿨는지 남는다(에이전트 감사)."""
     session = _session()
