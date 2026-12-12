@@ -55,7 +55,8 @@
 // v63: 프리캐시 목록을 index.html 의 실제 로드 목록과 맞춘다(예전에는 JS 8개만 담아, 오프라인에서
 //      셸이 뜨는 순간 modals.js·db.js·profiles.js 등이 없어 부팅이 실패했다).
 // v64: db.js ?v=111(검색 디바운스) · home.js ?v=90(작은따옴표 이스케이프).
-var SHELL_CACHE = "lafhvst-shell-v64";
+// v65: 모달 6개에 role="dialog" aria-modal aria-labelledby 를 붙임(index.html 변경).
+var SHELL_CACHE = "lafhvst-shell-v65";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;

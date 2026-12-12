@@ -156,6 +156,9 @@ def test_stop_running_collection(local_client, blocked_collect):
 
     source = local_client.get("/api/sources/%d" % source_id).json()
     assert source.get("status") != "error"
+    # 취소된 런은 종료 상태로 정리돼야 한다. 예전에는 run_status 가 'running' 으로 남아
+    # 앱을 재시작할 때까지 UI 가 그 소스를 "수집 중"으로 표시했다.
+    assert source.get("run_status") == "idle", source.get("run_status")
 
 
 def test_stop_idle_source_reports_not_running(local_client):

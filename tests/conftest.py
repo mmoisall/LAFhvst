@@ -5,6 +5,7 @@
 """
 
 import os
+import shutil
 import socket
 import sys
 import tempfile
@@ -32,6 +33,13 @@ REMOTE_CLIENT = ("192.168.0.9", 51234)
 def _database():
     database.init_db()
     yield
+    # 세션마다 새 임시 DB 를 만드는데 지우지 않아 `%TEMP%\lafhvst-tests-*` 가 무한히
+    # 쌓였다(프로브·백업까지 합치면 수백 MB). 엔진을 먼저 닫아야 Windows 에서 파일이 풀린다.
+    try:
+        database.engine.dispose()
+    except Exception:
+        pass
+    shutil.rmtree(_TMP_DIR, ignore_errors=True)
 
 
 def _reset_state():
