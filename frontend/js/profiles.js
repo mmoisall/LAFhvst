@@ -106,6 +106,21 @@
     return '<span class="cookie-badge" title="' + escapeHtml(tip) + '">' + label + "</span>";
   }
 
+  // 같은 브라우저 세션(context_dir)을 공유하는 프로파일 → 카드 배지
+  function sessionBadge(profile) {
+    var items = profile.session_shared_with || [];
+    if (!items.length) {
+      return "";
+    }
+    var names = items.map(function (item) {
+      return (item.name || ("ID " + item.id)) + (item.site ? " (" + item.site + ")" : "");
+    }).join(", ");
+    var tip = "같은 브라우저 세션 공유: " + names +
+      "\n한 번 로그인하면 이 세션을 쓰는 프로파일이 모두 인증됩니다.";
+    return '<span class="session-badge" title="' + escapeHtml(tip) + '">세션 공유 ' +
+      items.length + "</span>";
+  }
+
   function statusClass(status) {
     if (status === "차단") {
       return "profile-status-blocked";
@@ -136,6 +151,7 @@
     deviantart: "https://www.deviantart.com",
     artstation: "https://www.artstation.com",
     furaffinity: "https://www.furaffinity.net",
+    inkbunny: "https://inkbunny.net",
     e621: "https://e621.net",
     danbooru: "https://danbooru.donmai.us",
     gelbooru: "https://gelbooru.com",
@@ -144,6 +160,12 @@
     kemono: "https://kemono.cr",
     "the-collection": "https://the-collection.booru.org",
     rule34: "https://rule34.xxx"
+  };
+
+  // 브라우저 쿠키 대신 gallery-dl config 자격증명으로 인증하는 사이트.
+  // 이 사이트들은 '브라우저 열기' 대신 키 입력 버튼을 노출한다.
+  var CONFIG_CREDENTIAL_SITES = {
+    e621: true
   };
 
   function siteIconHtml(site) {
@@ -195,6 +217,7 @@
   }
 
   function profileCard(profile, index) {
+    var configCred = CONFIG_CREDENTIAL_SITES[String(profile.site || "").toLowerCase()];
     var ratio = Number(profile.usage_ratio || 0);
     var percent = Math.min(100, Math.max(0, Math.round(ratio * 100)));
     var barClass = percent >= 90 ? "danger" : (percent >= 70 ? "warn" : "");
@@ -206,6 +229,24 @@
     var context = profile.context_dir || "";
     var rate = Number(profile.learned_rate_per_hour || 0);
     var kind = profile.last_error_kind ? kindLabel(profile.last_error_kind) : "";
+    var paceBand = (profile.pace_band && profile.pace_band.length === 2) ? profile.pace_band : [0, 0];
+    var paceLow = Number(paceBand[0] || 0);
+    var paceHigh = Number(paceBand[1] || 0);
+    var paceText = paceHigh > 0
+      ? paceLow.toFixed(2) + "~" + paceHigh.toFixed(2) + "s"
+      : "미학습";
+    var jitterPct = Math.round(Number(profile.pace_jitter || 0) * 100);
+    var pattern = profile.cooldown_pattern || {};
+    var recovery = pattern.recovery || { samples: 0, mean_minutes: 0 };
+    var recoveryText = recovery.samples
+      ? Math.round(Number(recovery.mean_minutes || 0)) + "분"
+      : "—";
+    var override = profile.pace_override || null;
+    var overrideBadge = override
+      ? '<span class="stat-badge" title="' +
+        escapeHtml((override.actor || "agent") + " · " + (override.reason || "페이싱 개입")) +
+        '">개입 <b>' + escapeHtml(override.actor || "agent") + "</b></span>"
+      : "";
     var handle = state.manualOrder
       ? '<span class="drag-handle" title="드래그로 순서 변경">⠿</span>'
       : "";
@@ -218,6 +259,7 @@
         '<span class="status-badge ' + statusClass(profile.status) + '"' + lockTitle(profile) + '>' +
           escapeHtml(profile.status || "정상") + "</span>" +
         cookieBadge(profile) +
+        sessionBadge(profile) +
       "</header>" +
       '<p class="muted profile-meta profile-site">' + siteIconHtml(profile.site) + escapeHtml(profile.site || "사이트 미지정") + (profile.is_site_default ? '<span class="default-badge" title="사이트 디폴트">⭐</span>' : "") + proxy + "</p>" +
       '<div class="capacity-badges">' +
@@ -237,6 +279,12 @@
         '<span class="stat-badge">속도 <b>' + escapeHtml(rate) + "/h</b></span>" +
         '<span class="stat-badge">안정 <b>' + escapeHtml(profile.success_streak) + "</b></span>" +
       "</div>" +
+      '<div class="capacity-badges">' +
+        '<span class="stat-badge" title="다음 요청까지의 학습 간격(무작위 범위)">간격 <b>' + escapeHtml(paceText) + "</b></span>" +
+        '<span class="stat-badge" title="간격을 흔드는 랜덤 지연 폭">지터 <b>±' + jitterPct + "%</b></span>" +
+        '<span class="stat-badge" title="쿨다운 패턴: 실측 회복 시간 평균">회복 <b>' + escapeHtml(recoveryText) + "</b></span>" +
+        overrideBadge +
+      "</div>" +
       '<p class="muted profile-foot">연속 오류 ' + escapeHtml(profile.consecutive_errors) +
         " · 쿨다운 기준 " + escapeHtml(profile.learned_cooldown_minutes) + "분" +
         (profile.observed_recovery_minutes ? " · 실측 회복 " + escapeHtml(profile.observed_recovery_minutes) + "분" : "") +
@@ -244,7 +292,10 @@
       sparkline(state.events[profile.id]) +
       '<p class="muted profile-path" title="' + escapeHtml(context) + '">' + escapeHtml(context) + "</p>" +
       '<div class="card-actions">' +
-        '<button class="btn btn-sm primary" type="button" data-action="launch">🖥 브라우저 열기 (로그인)</button>' +
+        (configCred
+          ? '<button class="btn btn-sm primary" type="button" data-action="site-keys" title="gallery-dl config 에 계정 자격증명(username · API Key)을 저장합니다">🔑 API 키</button>'
+          : '<button class="btn btn-sm primary" type="button" data-action="launch">🖥 브라우저 열기 (로그인)</button>' +
+            '<button class="btn btn-sm" type="button" data-action="add-session" title="같은 세션(로그인)에 다른 사이트 계정 추가">+ 사이트</button>') +
         (profile.site === "pixiv" ? '<button class="btn btn-sm" type="button" data-action="pixiv-token" title="pixiv refresh token 발급(브라우저 자동)">🔑 pixiv 토큰</button>' : "") +
         '<button class="btn btn-sm' + (profile.is_site_default ? " active-toggle" : "") + '" type="button" data-action="default" title="사이트 디폴트로 설정/해제">⭐</button>' +
         '<button class="btn btn-sm" type="button" data-action="edit" title="편집">⚙️</button>' +
@@ -262,10 +313,30 @@
     if (!members) {
       members = '<span class="muted">포함된 프로파일이 없습니다.</span>';
     }
+    var egress = group.egress || null;
+    var egressText = "";
+    if (egress) {
+      if (egress.in_cooldown) {
+        egressText = "공유 대기 " + formatDuration(egress.cooldown_seconds || 0);
+      } else if (egress.budget_limited) {
+        egressText = "예산 소진 " + formatDuration(egress.window_remaining_seconds || 0);
+      } else {
+        egressText = "공유 " + (egress.usage || 0) + "/" + (egress.capacity || 0) + " (15분)";
+      }
+    }
+    // 예산 소진도 사전 게이트로 수집을 막는다. 배지가 "준비"로 보이면 안 된다.
+    var egressBudget = !!(
+      !group.in_cooldown && egress && egress.budget_limited && !egress.in_cooldown
+    );
     var cooldownText = group.in_cooldown
       ? "그룹 쿨다운 해제까지 " + formatDuration(group.cooldown_seconds || 0)
-      : (group.shared_limit ? "공유 한도 관리 중" : "독립 계정 운영");
-    var cooldownClass = group.in_cooldown ? "cooling" : "ready";
+      : (egress && egress.in_cooldown
+        ? "이그레스 한도 해제까지 " + formatDuration(egress.cooldown_seconds || 0)
+        : (egressBudget
+          ? "이그레스 예산 소진 · " + formatDuration(egress.window_remaining_seconds || 0) + " 후 재개"
+          : (group.shared_limit ? "공유 한도 관리 중" : "독립 계정 운영")));
+    var cooldownClass = (group.in_cooldown || (egress && (egress.in_cooldown || egressBudget)))
+      ? "cooling" : "ready";
     var handle = state.manualOrder
       ? '<span class="drag-handle" title="드래그로 순서 변경">⠿</span>'
       : "";
@@ -277,16 +348,26 @@
         '<h3>' + escapeHtml(group.name || "(이름 없음)") + "</h3>" +
         '<span class="count-badge">' + (group.profiles || []).length + "개 계정</span>" +
       "</header>" +
-      '<p class="muted profile-meta profile-site">' + siteIconHtml(group.site) + escapeHtml(group.site || "사이트 미지정") + "</p>" +
+      '<p class="muted profile-meta profile-site">' + siteIconHtml(group.site) + escapeHtml(group.site || "사이트 미지정") + (group.is_site_default ? '<span class="default-badge" title="사이트 디폴트">⭐</span>' : "") + "</p>" +
       '<div class="capacity-badges">' +
         '<span class="stat-badge">동시 <b>' + escapeHtml(group.concurrent_limit) + "</b></span>" +
         '<span class="stat-badge">pace <b>' + escapeHtml(group.pace_seconds) + "s</b></span>" +
         '<span class="stat-badge">' + (group.shared_limit ? "공유 한도" : "독립") + "</span>" +
+        (egress
+          ? '<span class="stat-badge" title="사이트 공유 한도 · 이그레스 ' +
+            escapeHtml(egress.proxy || "직접 연결") + ' (설정된 프록시 없음 = 같은 IP)">' +
+            escapeHtml(egressText) + (egress.shared ? " · 한도 공유" : "") + "</span>"
+          : "") +
       "</div>" +
       '<p class="cooldown-line ' + cooldownClass + '" data-group-cooldown="' +
-        escapeHtml(group.cooldown_until || "") + '">' + escapeHtml(cooldownText) + "</p>" +
+        escapeHtml(group.cooldown_until || "") + '"' +
+        (egressBudget
+          ? ' data-egress-budget="' +
+            (Date.now() + (egress.window_remaining_seconds || 0) * 1000) + '"'
+          : "") + '>' + escapeHtml(cooldownText) + "</p>" +
       '<div class="group-members">' + members + "</div>" +
       '<div class="card-actions">' +
+        '<button class="btn btn-sm' + (group.is_site_default ? " active-toggle" : "") + '" type="button" data-action="default" title="사이트 디폴트로 설정/해제">⭐</button>' +
         '<button class="btn btn-sm" type="button" data-action="edit">⚙️ 편집</button>' +
         '<button class="btn btn-sm" type="button" data-action="reset" title="그룹 쿨다운 해제">♻️ 리셋</button>' +
         '<button class="btn btn-sm danger" type="button" data-action="delete">🗑️ 삭제</button>' +
@@ -295,6 +376,7 @@
   }
 
   function profileCompactRow(profile, index) {
+    var configCred = CONFIG_CREDENTIAL_SITES[String(profile.site || "").toLowerCase()];
     var percent = Math.min(100, Math.max(0, Math.round(Number(profile.usage_ratio || 0) * 100)));
     var handle = state.manualOrder ? '<span class="drag-handle">⠿</span>' : "";
     var cooldown = profile.in_cooldown
@@ -309,12 +391,16 @@
       '<span class="status-badge ' + statusClass(profile.status) + '"' + lockTitle(profile) + '>' +
         escapeHtml(profile.status || "정상") + "</span>" +
       cookieBadge(profile) +
+      sessionBadge(profile) +
       '<span class="muted compact-meta">한도 ' + escapeHtml(profile.learned_capacity) +
         " · 사용 " + escapeHtml(profile.recent_usage_count) + " (" + percent + "%)</span>" +
       '<span class="cooldown-line ' + (profile.in_cooldown ? "cooling" : "ready") + '">' +
         escapeHtml(cooldown) + "</span>" +
       '<span class="row-actions">' +
-        '<button class="btn btn-sm primary" type="button" data-action="launch" title="브라우저 열기">🖥</button>' +
+        (configCred
+          ? '<button class="btn btn-sm primary" type="button" data-action="site-keys" title="API 키 입력">🔑</button>'
+          : '<button class="btn btn-sm primary" type="button" data-action="launch" title="브라우저 열기">🖥</button>' +
+            '<button class="btn btn-sm" type="button" data-action="add-session" title="같은 세션에 다른 사이트 추가">+ 사이트</button>') +
         (profile.site === "pixiv" ? '<button class="btn btn-sm" type="button" data-action="pixiv-token" title="pixiv 토큰 발급">🔑</button>' : "") +
         '<button class="btn btn-sm' + (profile.is_site_default ? " active-toggle" : "") + '" type="button" data-action="default" title="사이트 디폴트">⭐</button>' +
         '<button class="btn btn-sm" type="button" data-action="edit" title="편집">⚙️</button>' +
@@ -333,11 +419,12 @@
       '<span class="seq-badge">#' + ((index || 0) + 1) + "</span>" +
       '<span class="id-badge">' + escapeHtml(group.id) + "</span>" +
       '<span class="compact-title">' + escapeHtml(group.name || "(이름 없음)") + "</span>" +
-      '<span class="muted compact-meta profile-site">' + siteIconHtml(group.site) + escapeHtml(group.site || "-") + "</span>" +
+      '<span class="muted compact-meta profile-site">' + siteIconHtml(group.site) + escapeHtml(group.site || "-") + (group.is_site_default ? '<span class="default-badge" title="사이트 디폴트">⭐</span>' : "") + "</span>" +
       '<span class="count-badge">' + (group.profiles || []).length + "개</span>" +
       '<span class="cooldown-line ' + (group.in_cooldown ? "cooling" : "ready") + '">' +
         escapeHtml(cooldown) + "</span>" +
       '<span class="row-actions">' +
+        '<button class="btn btn-sm' + (group.is_site_default ? " active-toggle" : "") + '" type="button" data-action="default" title="사이트 디폴트">⭐</button>' +
         '<button class="btn btn-sm" type="button" data-action="edit">⚙️ 편집</button>' +
         '<button class="btn btn-sm" type="button" data-action="reset">♻️ 리셋</button>' +
         '<button class="btn btn-sm danger" type="button" data-action="delete">🗑️ 삭제</button>' +
@@ -418,14 +505,28 @@
   }
 
   function updateGroupCountdowns() {
-    var nodes = document.querySelectorAll("#groupGrid .cooldown-line[data-group-cooldown]");
+    var nodes = document.querySelectorAll(
+      "#groupGrid .cooldown-line[data-group-cooldown], #groupGrid .cooldown-line[data-egress-budget]"
+    );
     var needReload = false;
     Array.prototype.forEach.call(nodes, function (node) {
       var raw = node.getAttribute("data-group-cooldown");
       if (!raw) {
-        node.textContent = "공유 한도 관리 중";
-        node.classList.remove("cooling");
-        node.classList.add("ready");
+        var budgetRaw = Number(node.getAttribute("data-egress-budget"));
+        if (!isFinite(budgetRaw)) {
+          return;
+        }
+        var budgetRemaining = (budgetRaw - Date.now()) / 1000;
+        if (budgetRemaining <= 0) {
+          node.textContent = "이그레스 예산 회복됨";
+          node.classList.remove("cooling");
+          node.classList.add("ready");
+          needReload = true;
+        } else {
+          node.textContent = "이그레스 예산 소진 · " + formatDuration(budgetRemaining) + " 후 재개";
+          node.classList.add("cooling");
+          node.classList.remove("ready");
+        }
         return;
       }
       var target = parseTimestamp(raw);
@@ -504,6 +605,89 @@
     return null;
   }
 
+  function profileLabel(profile) {
+    return (profile.name || ("ID " + profile.id)) +
+      (profile.site ? " (" + profile.site + ")" : "");
+  }
+
+  function profilesWithContextDir(dir) {
+    var key = String(dir || "").trim().toLowerCase();
+    if (!key) {
+      return [];
+    }
+    return state.profiles.filter(function (item) {
+      return String(item.context_dir || "").toLowerCase() === key;
+    });
+  }
+
+  // 이미 존재하는 세션(context_dir)을 골라 재사용할 수 있게 목록을 채운다.
+  // 세션(경로) 단위로 묶어서, 같은 세션을 쓰는 프로파일이 여럿이면 한 항목으로 보여준다.
+  function fillSessionPicker() {
+    var pick = byId("profileSessionPick");
+    if (!pick) {
+      return;
+    }
+    var groups = {};
+    var order = [];
+    state.profiles.forEach(function (item) {
+      var dir = String(item.context_dir || "");
+      if (!dir) {
+        return;
+      }
+      var key = dir.toLowerCase();
+      if (!groups[key]) {
+        groups[key] = { dir: dir, names: [] };
+        order.push(key);
+      }
+      if (groups[key].names.length < 3) {
+        groups[key].names.push(profileLabel(item));
+      }
+    });
+    var options = ['<option value="">새 세션 (독립)</option>'];
+    order.forEach(function (key) {
+      var group = groups[key];
+      var label = group.names.join(", ");
+      options.push(
+        '<option value="' + escapeHtml(group.dir) + '">' +
+          escapeHtml(label) + (group.names.length >= 3 ? " ..." : "") +
+        "</option>"
+      );
+    });
+    pick.innerHTML = options.join("");
+    pick.value = "";
+  }
+
+  function renderSessionHint() {
+    var hint = byId("profileSessionHint");
+    if (!hint) {
+      return;
+    }
+    var dir = String(byId("profileContextDir").value || "").trim();
+    if (!dir) {
+      hint.textContent = "비워두면 이 프로파일 전용 세션이 만들어집니다." +
+        " 다른 프로파일의 경로를 그대로 쓰면 그 로그인(세션)을 함께 씁니다.";
+      return;
+    }
+    var shared = profilesWithContextDir(dir);
+    if (!shared.length) {
+      hint.textContent = "이 경로를 쓰는 프로파일이 없습니다. 저장하면 이 경로에 새 세션이 만들어집니다.";
+      return;
+    }
+    hint.textContent = "같은 세션: " +
+      shared.map(profileLabel).join(", ") + " — 로그인도 함께 공유합니다.";
+  }
+
+  function openSessionExtension(profile) {
+    openProfileModal(null);
+    byId("profileContextDir").value = profile.context_dir || "";
+    byId("profileSessionPick").value = profile.context_dir || "";
+    renderSessionHint();
+    var siteInput = byId("profileSite");
+    if (siteInput && siteInput.focus) {
+      siteInput.focus();
+    }
+  }
+
   function openProfileModal(profile) {
     currentProfile = profile || null;
     byId("profileModalTitle").textContent = profile ? "단일 프로파일 편집" : "새 단일 프로파일";
@@ -516,12 +700,21 @@
     byId("profileStatus").value = profile ? (profile.status || "정상") : "정상";
     byId("profileCapacity").value = profile ? profile.learned_capacity : 500;
     byId("profileCooldownMinutes").value = profile ? profile.learned_cooldown_minutes : 15;
+    byId("profilePaceSeconds").value = profile ? (profile.learned_pace_seconds || 0) : 0;
+    byId("profilePaceJitter").value = profile ? (profile.learned_pace_jitter || 0.25) : 0.25;
     if (window.SiteSuggestions) {
       window.SiteSuggestions.ensure();
     }
     if (window.UrlSync) {
       window.UrlSync.refresh();
     }
+    // 편집할 때는 현재 경로를 그대로 쓰므로 선택 목록은 새 프로파일에서만 노출한다.
+    var pickWrap = byId("profileSessionPickWrap");
+    if (pickWrap) {
+      pickWrap.classList.toggle("hidden", Boolean(profile));
+    }
+    fillSessionPicker();
+    renderSessionHint();
     byId("profileModal").classList.remove("hidden");
   }
 
@@ -535,7 +728,9 @@
       proxy_url: byId("profileProxy").value.trim() || null,
       status: byId("profileStatus").value,
       learned_capacity: parseInt(byId("profileCapacity").value, 10) || 500,
-      learned_cooldown_minutes: parseInt(byId("profileCooldownMinutes").value, 10) || 15
+      learned_cooldown_minutes: parseInt(byId("profileCooldownMinutes").value, 10) || 15,
+      learned_pace_seconds: parseFloat(byId("profilePaceSeconds").value) || 0,
+      learned_pace_jitter: parseFloat(byId("profilePaceJitter").value) || 0.25
     };
     var action = currentProfile
       ? window.API.updateProfile(currentProfile.id, payload)
@@ -645,7 +840,13 @@
   function launchProfile(profile) {
     showToast("[" + profile.name + "] 브라우저를 여는 중...", "info");
     window.API.launchProfile(profile.id).then(function (result) {
-      if (result && result.already_running) {
+      if (result && result.blocked_by) {
+        showToast(
+          "같은 세션을 쓰는 [" + (result.blocked_by_name || ("ID " + result.blocked_by)) +
+            "] 브라우저가 열려 있습니다. 그 창을 닫은 뒤 다시 시도하세요.",
+          "info"
+        );
+      } else if (result && result.already_running) {
         showToast("이미 브라우저가 실행 중입니다.", "info");
       } else {
         showToast("브라우저에서 로그인/캡차를 완료한 뒤 창을 닫아주세요.", "success");
@@ -680,6 +881,12 @@
       }
       if (action === "launch") {
         launchProfile(profile);
+      } else if (action === "add-session") {
+        openSessionExtension(profile);
+      } else if (action === "site-keys") {
+        if (window.Modals && window.Modals.openSiteKeys) {
+          window.Modals.openSiteKeys(profile.site);
+        }
       } else if (action === "pixiv-token") {
         issuePixivToken(profile);
       } else if (action === "default") {
@@ -727,6 +934,19 @@
     }
     if (action === "edit") {
       openGroupModal(group);
+    } else if (action === "default") {
+      var makeGroupDefault = !group.is_site_default;
+      window.API.setProfileGroupDefault(id, makeGroupDefault).then(function () {
+        showToast(
+          makeGroupDefault
+            ? "[" + group.name + "] 를 사이트 디폴트로 설정했습니다."
+            : "[" + group.name + "] 사이트 디폴트를 해제했습니다.",
+          "success"
+        );
+        load();
+      }).catch(function (error) {
+        showToast(error.message || "사이트 디폴트 설정 실패", "error");
+      });
     } else if (action === "reset") {
       window.API.resetProfileGroup(id).then(function () {
         showToast("그룹 쿨다운/pace가 초기화되었습니다.", "success");
@@ -915,6 +1135,17 @@
     var groupGrid = byId("groupGrid");
     if (groupGrid) {
       groupGrid.addEventListener("click", handleGridAction);
+    }
+    var sessionPick = byId("profileSessionPick");
+    if (sessionPick) {
+      sessionPick.addEventListener("change", function () {
+        byId("profileContextDir").value = sessionPick.value || "";
+        renderSessionHint();
+      });
+    }
+    var contextInput = byId("profileContextDir");
+    if (contextInput) {
+      contextInput.addEventListener("input", renderSessionHint);
     }
     byId("profileSave").addEventListener("click", saveProfile);
     byId("profileCancel").addEventListener("click", function () {

@@ -7,6 +7,7 @@ import mimetypes
 import os
 import platform
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from typing import Literal
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -29,6 +31,7 @@ from core import (
     browser_manager,
     browser_watcher,
     database,
+    dpi_relay,
     error_logger,
     favicons,
     friends,
@@ -39,6 +42,7 @@ from core import (
     models,
     notifier,
     peer_sync,
+    post_audit,
     post_index,
     remote_access,
     remote_crypto,
@@ -106,6 +110,11 @@ DEFAULT_SETTINGS = {
     "offset_buffer": 0,
     "schedulerEnabled": True,
     "maxConcurrency": 3,
+    # 사이트별 동시 실행 한도({"twitter": 2, ...}). 없는 사이트는 전체 한도만 적용된다.
+    "siteConcurrency": {},
+    # 이그레스 사전 게이트: 학습 상한의 비율을 넘으면 윈도우가 돌 때까지 새 수집을 멈춘다.
+    "egressBudgetGate": True,
+    "egressHeadroomRatio": 0.9,
     "watcherAutoStart": False,
     "watcherHeadless": True,
     "watcherSites": [],
@@ -129,6 +138,9 @@ DEFAULT_SETTINGS = {
     "itemSleepRequestMax": 8,
     "itemRetries": 4,
     "itemTimeout": 30,
+    # 수집 1회의 벽시계 상한(분). http-timeout 은 소켓 단위라 응답이 끊기지 않는
+    # 연결 하나에 런 전체가 매달릴 수 있다. 0 이면 무제한.
+    "itemRunTimeoutMinutes": 120,
     "itemLimitRate": "",
     "itemDateBasis": "filter",
     "itemMetadataYaml": False,
@@ -160,7 +172,19 @@ DEFAULT_SETTINGS = {
     "notifyPreset": "json",
     "notifyOnSuccess": False,
     "notifyOnError": True,
+    # 소스 자동 중지·해제 알림. 수집 실패 알림과 별개로 켜고 끌 수 있다.
+    "notifyOnSourceStop": True,
+    # 과거 재조회 감사에서 "원격 소실"을 확정했을 때의 알림.
+    "notifyOnPostMissing": True,
     "notifyMinIntervalSec": 60,
+    "notifyLocal": True,
+    # 과거 재조회 감사(원격 소실 감지). 수집 여유분의 일부만 쓴다.
+    "auditEnabled": True,
+    "auditBudgetShare": 0.15,
+    "auditHeadCount": 60,
+    "auditSweepCount": 200,
+    "auditHeadMinutes": 1440,
+    "auditSweepMinutes": 360,
     "peerToken": "",
     "peerNodeId": "",
     "peerNodeName": "",
@@ -179,6 +203,30 @@ DEFAULT_SETTINGS = {
     "friendAutoSync": False,
 }
 SETTINGS = dict(DEFAULT_SETTINGS)
+
+# API 로 절대 내보내지 않는 비밀값. `GET /api/settings` 는 화면 전체가 쓰는 dict 라
+# 여기에 E2E 개인키가 섞여 나가면 기기 하나만 페어링돼도 종단간 암호가 무너진다.
+SECRET_SETTINGS = ("remoteE2EPrivateKey", "remoteAgentToken", "peerToken")
+# 원격 기기가 바꿀 수 없는 설정(권한 상승 경로). 예: remoteAllowDestructive 를 스스로
+# 켜면 view 기기가 manage 로 승격된다.
+_LOCAL_ONLY_SETTINGS = frozenset(
+    {
+        "remoteEnabled",
+        "remoteAutoStart",
+        "remoteAllowDestructive",
+        "remoteRelayUrl",
+        "remoteHostId",
+        "remoteE2EPrivateKey",
+        "remoteE2EPublicKey",
+        "remoteAgentToken",
+        "peerToken",
+        "peerNodeId",
+        "peerNodeName",
+        "peerNodeUrl",
+        "peerNodes",
+        "peerAutoSync",
+    }
+)
 
 _running: set[int] = set()
 _cancel_tokens: dict[int, "gdl_executor.CancelToken"] = {}
@@ -235,6 +283,11 @@ _active: set[int] = set()
 # 실행 중 소스의 진행 상황(다운로드/건너뜀 집계). 대시보드 폴링이 읽는다.
 _progress: dict[int, dict] = {}
 
+# 프로파일/그룹 쿨다운 때문에 이번 주기를 건너뛴 소스. 세마포어를 잡지 않고 빠지므로
+# `_running` 에도 남지 않는다. 큐 화면에서 "대기"와 "지연"을 구분하려고 따로 보관한다.
+_deferred: dict[int, dict] = {}
+_DEFERRED_STALE = timedelta(minutes=5)
+
 _collect_sem: asyncio.Semaphore | None = None
 _collect_sem_limit: int | None = None
 
@@ -246,6 +299,58 @@ def _collect_semaphore() -> asyncio.Semaphore:
         _collect_sem = asyncio.Semaphore(limit)
         _collect_sem_limit = limit
     return _collect_sem
+
+
+# 사이트별 세마포어. 전체 세마포어와 별개로 사이트마다 실행 개수를 제한한다.
+MAX_SITE_CONCURRENCY = 64
+
+_site_sems: dict[str, tuple[asyncio.Semaphore, int]] = {}
+_site_active: dict[str, int] = {}
+
+
+def _normalize_site_concurrency(raw) -> dict[str, int]:
+    """사이트별 동시 실행 한도. 1 이상 정수만 남기고 0/빈 값은 '제한 없음'으로 버린다."""
+    result: dict[str, int] = {}
+    if not isinstance(raw, dict):
+        return result
+    for key, value in raw.items():
+        site = str(key or "").strip().lower()
+        if not site:
+            continue
+        try:
+            limit = int(value)
+        except (TypeError, ValueError):
+            continue
+        if limit > 0:
+            result[site] = min(limit, MAX_SITE_CONCURRENCY)
+    return result
+
+
+def _normalize_egress_headroom(raw) -> float:
+    """이그레스 게이트 비율. 0.5~1.0 밖의 값은 경계로 붙인다."""
+    try:
+        ratio = float(raw)
+    except (TypeError, ValueError):
+        return models.EGRESS_HEADROOM_RATIO
+    return round(min(1.0, max(models.EGRESS_HEADROOM_RATIO_MIN, ratio)), 2)
+
+
+def _site_limit(site: str) -> int:
+    limits = _normalize_site_concurrency(SETTINGS.get("siteConcurrency"))
+    return limits.get(str(site or "").strip().lower(), 0)
+
+
+def _site_semaphore(site: str) -> asyncio.Semaphore | None:
+    """사이트 한도가 설정된 경우에만 세마포어를 돌려준다(없으면 전체 한도만 적용)."""
+    limit = _site_limit(site)
+    if limit <= 0:
+        return None
+    key = str(site or "").strip().lower()
+    cached = _site_sems.get(key)
+    if cached is None or cached[1] != limit:
+        cached = (asyncio.Semaphore(limit), limit)
+        _site_sems[key] = cached
+    return cached[0]
 
 
 class FolderPayload(BaseModel):
@@ -274,7 +379,8 @@ class SourcePayload(BaseModel):
     log_level: str | None = None
     tag_list: list[str] | None = None
     memo: str | None = None
-    status: str | None = None
+    # 생애주기 상태 enum. 실행 상태(run_status)는 API 로 바꾸지 않는다.
+    status: Literal["ACTIVE", "ENDED", "DELETED"] | None = None
     recent_file_date: str | None = None
     recent_file_mtime: str | None = None
     recent_run_at: str | None = None
@@ -297,6 +403,8 @@ class ProfilePayload(BaseModel):
     recent_usage_count: int | None = None
     consecutive_errors: int | None = None
     learned_rate_per_hour: float | None = None
+    learned_pace_seconds: float | None = None
+    learned_pace_jitter: float | None = None
     cooldown_until: str | None = None
     group_ids: list[int] | None = None
     is_site_default: bool | None = None
@@ -312,10 +420,31 @@ class ProfileGroupPayload(BaseModel):
     pace_seconds: float | None = None
     shared_limit: bool | None = None
     cooldown_until: str | None = None
+    is_site_default: bool | None = None
 
 
 class ProfileLaunchPayload(BaseModel):
     url: str | None = None
+
+
+class ProfilePacingPayload(BaseModel):
+    """페이싱 개입(간격/지터/쿨다운 기준). 학습값은 보존하고 우선 적용만 한다."""
+
+    pace_seconds: float | None = None
+    jitter: float | None = None
+    cooldown_minutes: int | None = None
+    expires_minutes: float | None = None
+    expires_at: str | None = None
+    reason: str = ""
+    actor: str = "agent"
+
+
+class AgentJournalPayload(BaseModel):
+    profile_id: int | None = None
+    kind: str = "note"
+    actor: str = "agent"
+    message: str = ""
+    payload: dict = {}
 
 
 class ProfileDefaultPayload(BaseModel):
@@ -561,6 +690,10 @@ async def lifespan(_app: FastAPI):
     # 전역 config.args 는 항상 비운다(예시값 제거). 아이템 개별 args 는 유지.
     SETTINGS["itemConfig"] = _normalize_item_config(SETTINGS.get("itemConfig"))
     models.update_app_settings({"itemConfig": SETTINGS["itemConfig"]})
+    SETTINGS["siteConcurrency"] = _normalize_site_concurrency(SETTINGS.get("siteConcurrency"))
+    SETTINGS["egressHeadroomRatio"] = _normalize_egress_headroom(
+        SETTINGS.get("egressHeadroomRatio")
+    )
     if SETTINGS.get("twitterCanonicalKeys", True):
         try:
             await asyncio.to_thread(_normalize_twitter_sources_worker)
@@ -573,8 +706,25 @@ async def lifespan(_app: FastAPI):
         pass
     scheduler.start_scheduler(
         _start_collection, lambda: SETTINGS, _alt_scheduler_tick, _peer_scheduler_tick,
-        _friend_scheduler_tick,
+        _friend_scheduler_tick, _audit_tick,
     )
+    # SNI 기반 차단(예: gelbooru) 우회용 로컬 릴레이. 허용 목적지가 제한돼 있고
+    # 실패해도 나머지 사이트 수집에는 영향이 없다.
+    try:
+        relay_url = await asyncio.to_thread(dpi_relay.start)
+    except Exception as exc:  # pragma: no cover - 환경 의존
+        relay_url = None
+        error_logger.log(
+            "WARN", "network", "SNI 우회 릴레이 기동 실패: " + str(exc), scope="system"
+        )
+    if relay_url:
+        error_logger.log(
+            "INFO",
+            "network",
+            "SNI 우회 릴레이 기동: %s (허용: %s)"
+            % (relay_url, ", ".join(dpi_relay.HOST_SUFFIXES)),
+            scope="system",
+        )
     if browser_manager.is_available():
         try:
             await asyncio.to_thread(browser_manager.cleanup_previous_browsers)
@@ -602,6 +752,7 @@ async def lifespan(_app: FastAPI):
             await browser_watcher.stop()
         except Exception:
             pass
+        dpi_relay.stop()
         await scheduler.stop_scheduler()
 
 
@@ -613,14 +764,36 @@ def _session():
 
 
 @app.get("/api/settings")
-def read_settings() -> dict:
-    return dict(SETTINGS)
+def read_settings(request: Request) -> dict:
+    """앱 설정. 비밀값은 빈 문자열로 가린다(원격 기기에는 특히).
+
+    가린 값과 같은 키를 `POST /api/settings` 가 그대로 받으면 저장 시 덮어써지므로,
+    쓰기 쪽에서도 같은 키를 버린다(왕복해도 비밀이 지워지지 않는다).
+    """
+    _require_scope(request, "view")
+    payload = dict(SETTINGS)
+    for key in SECRET_SETTINGS:
+        payload[key] = ""
+    return payload
 
 
 @app.post("/api/settings")
-def write_settings(payload: dict) -> dict:
-    SETTINGS.update(payload)
+def write_settings(payload: dict, request: Request) -> dict:
+    _require_scope(request, "manage")
+    values = {key: value for key, value in payload.items() if key not in SECRET_SETTINGS}
+    if getattr(request.state, "remote_device", None) is not None:
+        blocked = sorted(set(values) & _LOCAL_ONLY_SETTINGS)
+        if blocked:
+            raise HTTPException(
+                status_code=403,
+                detail="원격에서는 바꿀 수 없는 설정입니다: " + ", ".join(blocked),
+            )
+    SETTINGS.update(values)
     SETTINGS["itemConfig"] = _normalize_item_config(SETTINGS.get("itemConfig"))
+    SETTINGS["siteConcurrency"] = _normalize_site_concurrency(SETTINGS.get("siteConcurrency"))
+    SETTINGS["egressHeadroomRatio"] = _normalize_egress_headroom(
+        SETTINGS.get("egressHeadroomRatio")
+    )
     models.update_app_settings({key: SETTINGS[key] for key in DEFAULT_SETTINGS})
     if SETTINGS.get("twitterCanonicalKeys", True):
         try:
@@ -832,18 +1005,15 @@ def _bundled_icon_path(url: str) -> str | None:
     return None
 
 
-def _favicon_pick(url: str, *, fetch: bool, refresh: bool = False) -> tuple[str, bool] | None:
-    """URL 의 파비콘 파일과 번들 여부 — 호스트 캐시와 번들 중 **해상도가 높은** 쪽.
+def _favicon_pick(url: str) -> tuple[str, bool] | None:
+    """URL 의 파비콘 파일과 번들 여부 — **이미 디스크에 있는 것** 중 해상도가 높은 쪽.
 
     차단된 사이트는 호스트 캐시가 16px 아이콘일 수 있고, 반대로 번들이 16px 일 수도 있다.
     칩 타일은 20px x DPR3 = 60px 이므로 둘 중 큰 쪽을 써야 원격에서 흐려지지 않는다.
-    `fetch=False` 는 원격 `<img>` 경로다(기기마다 네트워크 요청을 만들지 않는다).
+    여기서는 네트워크를 타지 않는다 — 받아오기는 `_warm_favicon` 이 백그라운드에서 한다.
     """
     host = favicons.host_of(url)
-    if fetch:
-        cached = favicons.ensure(url, refresh=refresh)
-    else:
-        cached = favicons.find_cached(host) if host else None
+    cached = favicons.find_cached(host) if host else None
     bundled = _bundled_icon_path(url)
     if cached and bundled:
         if favicons.pixel_size(bundled) > favicons.pixel_size(cached):
@@ -854,6 +1024,43 @@ def _favicon_pick(url: str, *, fetch: bool, refresh: bool = False) -> tuple[str,
     if bundled:
         return bundled, True
     return None
+
+
+# 파비콘 "받아오기"는 요청 경로에서 기다리지 않는다.
+# 차단·DPI 환경에서는 후보 URL 마다 TIMEOUT(6초)을 기다리므로, 아이콘 한 개가 1~2초(최악 수십 초)
+# 걸리고 그동안 칩은 빈 타일이었다(사이트 정보가 늦게 뜨는 체감의 원인). 이제 이미 있는 파일을
+# 즉시 내려주고, 갱신은 호스트당 5분에 한 번 백그라운드 스레드가 맡는다.
+_FAVICON_WARM_INTERVAL = float(os.environ.get("LAF_FAVICON_WARM_INTERVAL") or 300)
+_favicon_warm_lock = threading.Lock()
+_favicon_warm_at: dict[str, float] = {}
+
+
+def _warm_favicon(url: str, *, refresh: bool = False) -> None:
+    """캐시 갱신을 백그라운드에 맡긴다(호스트당 `_FAVICON_WARM_INTERVAL` 초에 한 번)."""
+    host = favicons.host_of(url)
+    if not host:
+        return
+    now = time.monotonic()
+    with _favicon_warm_lock:
+        last = _favicon_warm_at.get(host, 0.0)
+        if not refresh and now - last < _FAVICON_WARM_INTERVAL:
+            return
+        _favicon_warm_at[host] = now
+
+    def run() -> None:
+        try:
+            favicons.ensure(url, refresh=refresh)
+        except Exception:  # noqa: BLE001 - 갱신 실패는 기존 아이콘 유지로 흡수한다
+            pass
+
+    threading.Thread(target=run, name="favicon-warm", daemon=True).start()
+
+
+def _favicon_file_response(path: str, bundled: bool) -> FileResponse:
+    media_type = mimetypes.guess_type(path)[0] or "image/x-icon"
+    return FileResponse(
+        path, media_type=media_type, headers={"Cache-Control": _favicon_cache_control(bundled)}
+    )
 
 
 def _favicon_cache_control(bundled: bool) -> str:
@@ -872,14 +1079,10 @@ def _favicon_fallback_response(request: Request) -> FileResponse | None:
     """
     if request.method != "GET" or request.url.path != "/api/favicon":
         return None
-    picked = _favicon_pick(request.query_params.get("url") or "", fetch=False)
+    picked = _favicon_pick(request.query_params.get("url") or "")
     if not picked:
         return None
-    path, bundled = picked
-    media_type = mimetypes.guess_type(path)[0] or "image/x-icon"
-    return FileResponse(
-        path, media_type=media_type, headers={"Cache-Control": _favicon_cache_control(bundled)}
-    )
+    return _favicon_file_response(*picked)
 
 
 @app.middleware("http")
@@ -1188,9 +1391,21 @@ async def _remote_autostart() -> None:
         )
 
 
-async def _notify(event: str, *, source_name: str, source_id: int | None, message: str) -> None:
+_NOTIFY_TITLE_PREFIX = {
+    "success": "[LAFhvst] 수집 완료 · ",
+    "error": "[LAFhvst] 수집 실패 · ",
+    "source_stop": "[LAFhvst] 소스 중지 · ",
+    "source_resume": "[LAFhvst] 소스 재개 · ",
+}
+
+
+async def _notify(
+    event: str, *, source_name: str, source_id: int | None, message: str, title: str | None = None
+) -> None:
     """알림 웹훅 전송. 실패해도 수집 흐름을 막지 않는다."""
-    title = ("[LAFhvst] 수집 완료 · " if event == "success" else "[LAFhvst] 수집 실패 · ") + source_name
+    title = title or (
+        _NOTIFY_TITLE_PREFIX.get(event, "[LAFhvst] 수집 실패 · ") + source_name
+    )
     try:
         await asyncio.to_thread(
             notifier.notify,
@@ -1380,9 +1595,22 @@ def _e2e_response_headers(headers: dict) -> dict:
 
 
 def _e2e_next_counter(device_id: int) -> int:
-    """기기별 응답 카운터(폰이 단조 증가를 검증한다)."""
+    """기기별 응답 카운터(폰이 단조 증가를 검증한다).
+
+    카운터를 메모리에만 두면 앱 재시작 직후 같은 (키, nonce) 로 다시 암호화된다 —
+    nonce 는 카운터에서만 나오므로 릴레이가 두 봉투를 XOR 해 평문을 복구할 수 있다.
+    DB 에 영속화해 재시작 후에도 이어 올린다.
+    """
+    try:
+        value = remote_access.next_out_counter(device_id)
+    except Exception:  # 저장 실패 — 재사용만 피하면 되므로 크게 건너뛴다
+        value = -1
+    if value >= 0:
+        with _e2e_counter_lock:
+            _e2e_counters[device_id] = value
+        return value
     with _e2e_counter_lock:
-        value = _e2e_counters.get(device_id, -1) + 1
+        value = _e2e_counters.get(device_id, -1) + 1_000_000
         _e2e_counters[device_id] = value
         return value
 
@@ -1414,6 +1642,19 @@ async def notify_test(request: Request) -> dict:
     """설정된 웹훅으로 테스트 알림을 1회 보낸다(스로틀 무시)."""
     _require_scope(request, "control")
     return await asyncio.to_thread(notifier.send_test, settings=SETTINGS)
+
+
+@app.get("/api/notify/recent")
+def notify_recent(limit: int = Query(default=20, ge=0, le=50)) -> dict:
+    """최근 알림 기록(최신순). 웹훅이 꺼져 있어도 남는다."""
+    return {"events": notifier.recent(limit)}
+
+
+@app.delete("/api/notify/recent")
+async def notify_recent_clear(request: Request) -> dict:
+    """최근 알림 기록을 비운다."""
+    _require_scope(request, "control")
+    return {"cleared": await asyncio.to_thread(notifier.clear_recent)}
 
 
 class PairClaimPayload(BaseModel):
@@ -1929,16 +2170,66 @@ def scheduler_status() -> dict:
                 "due_in": int(round(remaining)),
                 "interval": int(round(interval)),
                 "label": prediction["label"] if prediction else None,
-                "running": source.id in _running,
+                "running": source.id in _active,
+                "queued": source.id in _running and source.id not in _active,
             })
         upcoming.sort(key=lambda item: item["due_in"])
         return {
             "enabled": bool(SETTINGS.get("schedulerEnabled", True)),
             "maxConcurrency": int(SETTINGS.get("maxConcurrency") or 3),
+            "siteConcurrency": _normalize_site_concurrency(SETTINGS.get("siteConcurrency")),
             "running": len(_active),
             "running_ids": sorted(_active),
+            "queued_ids": sorted(_running - _active),
+            "deferred": _deferred_rows(),
+            "siteRunning": dict(sorted(_site_active.items())),
+            "audit": _audit_status(),
             "upcoming": upcoming[:20],
         }
+    finally:
+        session.close()
+
+
+@app.get("/api/agent/audit")
+def agent_audit(
+    source_id: int | None = None,
+    state: str | None = None,
+    limit: int = 200,
+) -> dict:
+    """감사 현황(에이전트·UI 공용).
+
+    - ``counts``: 상태별 건수(ignored 제외)
+    - ``sources``: 소스별 suspect/gone 요약
+    - ``items``: 최근 판정 항목(``source_id``/``state`` 필터)
+    - ``budgets``: 프로파일에 지금 남은 감사 예산(요청 수)
+    """
+    payload = post_audit.snapshot(source_id=source_id, state=state, limit=limit)
+    payload["runner"] = _audit_status()
+    payload["running"] = sorted(_AUDIT_RUNNING)
+    return payload
+
+
+@app.post("/api/sources/{source_id}/audit")
+async def run_source_audit(source_id: int) -> dict:
+    """소스 1개를 지금 감사한다(수동). 예산·프로파일 가용성은 그대로 적용된다."""
+    if source_id in _AUDIT_RUNNING:
+        return {"ok": True, "started": False, "reason": "already_running"}
+    result = await post_audit.run_source(source_id, trigger="manual")
+    return {"ok": True, "result": result}
+
+
+@app.post("/api/audit/missing/{missing_id}/ignore")
+def ignore_missing(missing_id: int) -> dict:
+    """원격 소실 항목을 무시 상태로 둔다(알림·집계에서 제외)."""
+    session = _session()
+    try:
+        row = session.get(models.PostMissing, int(missing_id))
+        if row is None:
+            raise HTTPException(status_code=404, detail="항목을 찾을 수 없습니다")
+        row.state = post_audit.STATE_IGNORED
+        row.last_checked_at = datetime.now()
+        session.commit()
+        return {"ok": True, "id": row.id, "state": row.state}
     finally:
         session.close()
 
@@ -2006,6 +2297,17 @@ def _build_dashboard() -> dict:
         },
         "watcher": browser_watcher.status(),
         "queue": queue,
+        "deferred": [
+            {
+                "id": row["id"],
+                "name": name_by_id.get(row["id"]) or ("소스 #%d" % row["id"]),
+                "state": "deferred",
+                "wait_seconds": row["wait_seconds"],
+                "resume_at": row["resume_at"],
+                "stopping": False,
+            }
+            for row in _deferred_rows()
+        ],
         "next": upcoming[:10],
         "active_sources": agg.get("active_sources", 0),
         "manual_sources": agg.get("manual_sources", 0),
@@ -2060,6 +2362,13 @@ def update_source(source_id: int, payload: SourcePayload) -> dict:
 
 @app.post("/api/sources/{source_id}/refresh-twitter")
 def refresh_twitter_source(source_id: int) -> dict:
+    """하이퍼링크에서 핸들을 갱신할 때 호출된다(디스크 메타데이터만, 요청 0건).
+
+    브라우저가 이 응답을 기다렸다가 탭을 열기 때문에 여기서 X 를 조회하지 않는다.
+    24h 주기 확인은 수집 직후(`_refresh_twitter_identity`)에만 일어난다.
+    연속 실패로 자동 중지된 소스는 이 클릭으로 중지가 풀린다(사용자가 직접
+    확인하겠다는 뜻이므로). 조회는 여전히 하지 않는다 — 다음 수집 주기부터 다시 센다.
+    """
     session = _session()
     try:
         source = session.get(models.Source, source_id)
@@ -2067,7 +2376,15 @@ def refresh_twitter_source(source_id: int) -> dict:
             raise HTTPException(status_code=404, detail="source not found")
         if (source.site or "").lower() not in ("twitter", "x"):
             raise HTTPException(status_code=400, detail="twitter source only")
-        models.refresh_twitter_source_identity(source_id, None, force=True)
+        plan = models.refresh_twitter_source_identity(source_id, None, force=True)
+        if plan.get("resumed"):
+            error_logger.log(
+                "INFO",
+                "run",
+                "핸들 자동 확인을 다시 켰습니다(연속 실패 이력 초기화).",
+                source_id=source_id,
+                scope="source",
+            )
         session.expire_all()
         source = session.get(models.Source, source_id)
         data = models.source_to_dict(session, source)
@@ -2515,9 +2832,47 @@ async def download_source(payload: DownloadRequest) -> dict:
     return _start_collection(ids, overrides)
 
 
+def _is_within(path: str, root: str) -> bool:
+    """`path` 가 `root` 안(또는 같음)인지. 드라이브가 다르면 False."""
+    try:
+        left = os.path.normcase(os.path.abspath(path))
+        right = os.path.normcase(os.path.abspath(root))
+        return os.path.commonpath([left, right]) == right
+    except ValueError:  # 다른 드라이브/잘못된 경로
+        return False
+
+
+def _download_roots() -> list[str]:
+    """quick-download 가 써도 되는 루트(라이브러리 루트 + 등록된 폴더 저장 경로)."""
+    roots = [utils.compute_base_path("")]
+    session = _session()
+    try:
+        for folder in session.execute(select(models.Folder)).scalars().all():
+            try:
+                save_path = models.folder_context(session, folder.id).get("save_path")
+            except Exception:  # 순환/누락 폴더는 건너뛴다
+                continue
+            if save_path:
+                roots.append(str(save_path))
+    finally:
+        session.close()
+    return roots
+
+
 def _quick_download_directory(payload: QuickDownloadPayload) -> str:
     if payload.directory:
-        return utils.compute_base_path(payload.directory) if not os.path.isabs(payload.directory) else os.path.normpath(payload.directory)
+        candidate = (
+            utils.compute_base_path(payload.directory)
+            if not os.path.isabs(payload.directory)
+            else os.path.normpath(payload.directory)
+        )
+        # 임의 절대경로 쓰기를 막는다(라이브러리 밖 = 사용자가 만든 폴더가 아닌 위치).
+        if not any(_is_within(candidate, root) for root in _download_roots()):
+            raise HTTPException(
+                status_code=400,
+                detail="라이브러리 밖 경로에는 저장할 수 없습니다: " + candidate,
+            )
+        return candidate
     if payload.folder_id is not None:
         session = _session()
         try:
@@ -2542,15 +2897,18 @@ def _quick_download_options(payload: QuickDownloadPayload) -> list[str]:
         return options
     session = get_session()
     try:
-        profile = models.default_profile_for_site(session, norm)
+        candidates = [
+            (profile.context_dir, profile.id)
+            for profile in models.site_default_profiles(session, norm)
+            if profile.context_dir and profile.id is not None
+        ]
     finally:
         session.close()
-    if profile and profile.get("context_dir") and profile.get("id") is not None:
-        cookie_path = browser_manager.cookie_file_path(
-            profile.get("context_dir"), profile.get("id")
-        )
+    for context_dir, profile_id in candidates:
+        cookie_path = browser_manager.cookie_file_path(context_dir, profile_id)
         if os.path.isfile(cookie_path):
             options.extend(["--cookies", cookie_path])
+            break
     return options
 
 
@@ -2670,6 +3028,47 @@ def reveal_folder(folder_id: int, request: Request) -> dict:
     except Exception as exc:  # pragma: no cover - 환경 의존
         raise HTTPException(status_code=500, detail="탐색기를 열지 못했습니다: " + str(exc))
     return {"ok": True, "path": target}
+
+
+def _open_config_in_editor(path: str) -> None:
+    """config 파일을 편집기로 연다 (VS Code → 메모장 → 기본 연결 프로그램).
+
+    Windows 는 `.conf` 확장자에 연결 프로그램이 없는 경우가 대부분이라, 열기 대화상자를
+    띄우는 대신 설치된 편집기를 직접 실행한다.
+    """
+    target = os.path.normpath(path)
+    if platform.system() == "Windows":
+        for candidate in ("code", "notepad"):
+            exe = shutil.which(candidate)
+            if not exe:
+                continue
+            try:
+                subprocess.Popen([exe, target])
+                return
+            except OSError:
+                continue
+        try:
+            os.startfile(target)  # type: ignore[attr-defined]
+        except OSError:
+            subprocess.Popen(["explorer", "/select,", target])
+    elif platform.system() == "Darwin":
+        subprocess.Popen(["open", target])
+    else:
+        subprocess.Popen(["xdg-open", target])
+
+
+@app.post("/api/settings/reveal-gallery-config")
+def reveal_gallery_config(request: Request) -> dict:
+    """앱 config(`data/gallery-dl.conf`)를 편집기로 연다(직접 편집용)."""
+    _require_local_only(request)
+    path = gdl_executor.app_config_path()
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="config 파일이 없습니다: " + path)
+    try:
+        _open_config_in_editor(path)
+    except Exception as exc:  # pragma: no cover - 환경 의존
+        raise HTTPException(status_code=500, detail="config 파일을 열지 못했습니다: " + str(exc))
+    return {"ok": True, "path": path}
 
 
 def _source_directory(source_id: int) -> str | None:
@@ -2809,7 +3208,7 @@ def _apply_collected_title(source_id: int) -> dict | None:
     new_name = title[:80]
     new_dir = utils.build_download_directory(
         save_path,
-        {"site": info.get("site"), "key": info.get("key"), "directory_key": info.get("directory_key") or info.get("key"), "name": new_name, "url": info.get("url")},
+        {"site": info.get("site"), "key": info.get("key"), "directory_key": info.get("directory_key") or info.get("key"), "folder_name": info.get("folder_name"), "name": new_name, "url": info.get("url")},
     )
     move = {"ok": True, "moved": False}
     target_existed = bool(new_dir) and os.path.exists(new_dir)
@@ -3043,6 +3442,19 @@ async def issue_pixiv_token(profile_id: int, request: Request) -> dict:
     _require_local_only(request)
     if profile_id in _pixiv_token_tasks:
         return {"ok": True, "started": False, "already_running": True, "profile_id": profile_id}
+    session = _session()
+    try:
+        profile = models.get_profile(session, profile_id)
+    finally:
+        session.close()
+    if profile is not None and browser_manager.context_lock(
+        profile.get("context_dir"), profile_id
+    ).locked():
+        # 같은 세션의 로그인 창이 열려 있으면 대기하지 않고 바로 알린다(요청이 수 분간 멈추는 것 방지).
+        return {
+            "ok": False,
+            "error": "같은 세션(context_dir)을 쓰는 브라우저 창이 이미 열려 있습니다. 그 창을 닫은 뒤 다시 시도하세요.",
+        }
     _pixiv_token_tasks.add(profile_id)
     try:
         result = await pixiv_auth.issue_refresh_token(profile_id)
@@ -3099,16 +3511,30 @@ def set_site_credentials(site: str, payload: SiteCredentialPayload) -> dict:
             continue
         raw = str(incoming).strip()
         label = gdl_executor.CREDENTIAL_LABELS.get(key, key)
-        if raw and len(raw) < gdl_executor.CREDENTIAL_MIN_LENGTH:
+        min_length = gdl_executor.credential_min_length(key)
+        if raw and len(raw) < min_length:
             raise HTTPException(
                 status_code=400,
-                detail="%s 값이 너무 짧습니다(최소 %d자)." % (label, gdl_executor.CREDENTIAL_MIN_LENGTH),
+                detail="%s 값이 너무 짧습니다(최소 %d자)." % (label, min_length),
             )
         if raw and gdl_executor.looks_like_placeholder(raw):
             raise HTTPException(status_code=400, detail="%s 값이 더미(예: '...')처럼 보입니다." % label)
         values[key] = raw
     if not values:
         raise HTTPException(status_code=400, detail="저장할 값이 없습니다.")
+    pair = gdl_executor.CREDENTIAL_PAIRS.get(name) or ()
+    if pair:
+        merged = {
+            key: str(value or "").strip()
+            for key, value in gdl_executor.app_config_section(name).items()
+        }
+        merged.update(values)
+        if any(merged.get(key) for key in pair) and not all(merged.get(key) for key in pair):
+            raise HTTPException(
+                status_code=400,
+                detail="%s 는 %s 를 함께 넣어야 합니다."
+                % (name, " + ".join(gdl_executor.CREDENTIAL_LABELS.get(k, k) for k in pair)),
+            )
     if not gdl_executor.save_app_config_credentials(name, values):
         raise HTTPException(status_code=500, detail="config 저장에 실패했습니다.")
     saved = [gdl_executor.CREDENTIAL_LABELS.get(k, k) for k, v in values.items() if v]
@@ -3146,6 +3572,8 @@ def create_profile(payload: ProfilePayload) -> dict:
     session = _session()
     try:
         return models.create_profile(session, payload.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     finally:
         session.close()
 
@@ -3160,6 +3588,8 @@ def update_profile(profile_id: int, payload: ProfilePayload) -> dict:
         if profile is None:
             raise HTTPException(status_code=404, detail="profile not found")
         return profile
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     finally:
         session.close()
 
@@ -3212,6 +3642,111 @@ def profile_learning(profile_id: int, limit: int = 50) -> list[dict]:
         session.close()
 
 
+@app.get("/api/profiles/{profile_id}/pacing")
+def profile_pacing(profile_id: int, history: int = 20) -> dict:
+    """학습된 요청 간격·랜덤 지연·쿨다운 패턴 + 최근 관측/일지."""
+    session = _session()
+    try:
+        state = models.profile_pacing(session, profile_id, history)
+        if state is None:
+            raise HTTPException(status_code=404, detail="profile not found")
+        return state
+    finally:
+        session.close()
+
+
+@app.post("/api/profiles/{profile_id}/pacing")
+def set_profile_pacing(
+    profile_id: int, payload: ProfilePacingPayload, request: Request
+) -> dict:
+    """페이싱 개입(에이전트/사용자). 언제 누가 왜 바꿨는지 기록을 남긴다."""
+    _require_scope(request, "manage")
+    session = _session()
+    try:
+        state = models.set_pace_override(
+            session,
+            profile_id,
+            payload.model_dump(exclude_unset=True),
+            actor=payload.actor or "agent",
+            reason=payload.reason,
+        )
+        if state is None:
+            raise HTTPException(status_code=404, detail="profile not found")
+        return state
+    finally:
+        session.close()
+
+
+@app.delete("/api/profiles/{profile_id}/pacing")
+def clear_profile_pacing(
+    profile_id: int, request: Request, actor: str = "user", reason: str = ""
+) -> dict:
+    """페이싱 개입을 해제하고 학습값으로 되돌린다."""
+    _require_scope(request, "manage")
+    session = _session()
+    try:
+        state = models.clear_pace_override(session, profile_id, actor=actor, reason=reason)
+        if state is None:
+            raise HTTPException(status_code=404, detail="profile not found")
+        return state
+    finally:
+        session.close()
+
+
+@app.get("/api/agent/pacing")
+def agent_pacing(
+    profile_id: int | None = None,
+    since_event_id: int = 0,
+    since_journal_id: int = 0,
+    limit: int = 100,
+) -> dict:
+    """에이전트 조율용 단일 스냅샷(실효 페이싱 + 증분 학습 이벤트/일지)."""
+    session = _session()
+    try:
+        return models.agent_pacing_snapshot(
+            session,
+            profile_ids=[profile_id] if profile_id else None,
+            since_event_id=since_event_id,
+            since_journal_id=since_journal_id,
+            limit=limit,
+        )
+    finally:
+        session.close()
+
+
+@app.get("/api/agent/journal")
+def get_agent_journal(
+    profile_id: int | None = None, since_id: int = 0, limit: int = 100
+) -> list[dict]:
+    session = _session()
+    try:
+        return models.journal_list(
+            session, profile_id=profile_id, since_id=since_id, limit=limit
+        )
+    finally:
+        session.close()
+
+
+@app.post("/api/agent/journal", status_code=201)
+def add_agent_journal(payload: AgentJournalPayload, request: Request) -> dict:
+    """에이전트가 판단·조치 근거를 남긴다(append-only)."""
+    _require_scope(request, "manage")
+    session = _session()
+    try:
+        entry = models.journal_add(
+            session,
+            profile_id=payload.profile_id,
+            kind=payload.kind,
+            actor=payload.actor,
+            message=payload.message,
+            payload=payload.payload,
+        )
+        session.commit()
+        return entry
+    finally:
+        session.close()
+
+
 @app.post("/api/profiles/{profile_id}/launch")
 async def launch_profile(
     profile_id: int, request: Request, payload: ProfileLaunchPayload | None = None
@@ -3225,12 +3760,24 @@ async def launch_profile(
     session = _session()
     try:
         profile = models.get_profile(session, profile_id)
+        siblings = models.list_session_siblings(session, profile_id)
     finally:
         session.close()
     if profile is None:
         raise HTTPException(status_code=404, detail="profile not found")
     if profile_id in _launching:
         return {"ok": True, "started": False, "already_running": True, "profile_id": profile_id}
+    busy_sibling = next((item for item in siblings if item["id"] in _launching), None)
+    if busy_sibling is not None:
+        # 같은 세션(context_dir)은 브라우저 창을 하나만 띄울 수 있다(프로필 잠금 충돌).
+        return {
+            "ok": True,
+            "started": False,
+            "already_running": True,
+            "profile_id": profile_id,
+            "blocked_by": busy_sibling["id"],
+            "blocked_by_name": busy_sibling.get("name"),
+        }
 
     url = payload.url if payload else None
 
@@ -3242,6 +3789,15 @@ async def launch_profile(
                     "INFO",
                     "auth",
                     "재로그인으로 프로필 잠금을 해제했습니다(연속 오류 초기화). 다음 수집에서 쿠키로 재시도합니다.",
+                    profile_id=profile_id,
+                    scope="profile",
+                )
+            shared = result.get("session_shared_unlocked") or []
+            if shared:
+                error_logger.log(
+                    "INFO",
+                    "auth",
+                    "같은 세션을 공유하는 프로필 %d개의 잠금도 함께 해제했습니다." % len(shared),
                     profile_id=profile_id,
                     scope="profile",
                 )
@@ -3323,6 +3879,43 @@ def reset_profile_group(group_id: int, request: Request) -> dict:
         if group is None:
             raise HTTPException(status_code=404, detail="profile group not found")
         return group
+    finally:
+        session.close()
+
+
+@app.post("/api/profile-groups/{group_id}/default")
+def set_profile_group_default(group_id: int, payload: ProfileDefaultPayload) -> dict:
+    """합동 프로파일을 사이트 디폴트로 지정/해제(같은 사이트의 단일 디폴트는 풀린다)."""
+    session = _session()
+    try:
+        group = models.set_group_site_default(session, group_id, payload.value)
+        if group is None:
+            raise HTTPException(status_code=404, detail="profile group not found")
+        return group
+    finally:
+        session.close()
+
+
+@app.get("/api/egress-quotas")
+def list_egress_quotas() -> list[dict]:
+    """이그레스(사이트 + 프록시) 단위 사이트 공유 한도 학습 상태."""
+    session = _session()
+    try:
+        return models.list_egress_quotas(session)
+    finally:
+        session.close()
+
+
+@app.post("/api/egress-quotas/{quota_id}/reset")
+def reset_egress_quota(quota_id: int, request: Request) -> dict:
+    """이그레스 공유 한도 학습값(상한·쿨다운·간격)을 초기화한다."""
+    _require_scope(request, "manage")
+    session = _session()
+    try:
+        quota = models.reset_egress_quota(session, quota_id)
+        if quota is None:
+            raise HTTPException(status_code=404, detail="egress quota not found")
+        return quota
     finally:
         session.close()
 
@@ -3606,6 +4199,164 @@ def _db_mark_failure(source_id, errors):
         session.close()
 
 
+def _db_note_backoff(source_id, reason=None):
+    """실패를 누적해 스케줄러의 다음 재시도를 미룬다."""
+    session = get_session()
+    try:
+        return models.note_source_failure_backoff(session, source_id, reason)
+    finally:
+        session.close()
+
+
+def _db_mark_skipped(source_id, resume_at=None):
+    """건너뛴 시도를 기록하고 다음 시도를 미룬다(잠긴 프로필의 30초 재시도 방지)."""
+    session = get_session()
+    try:
+        return models.mark_run_skipped(session, source_id, resume_at)
+    finally:
+        session.close()
+
+
+def _db_mark_cancelled(source_id):
+    """취소된 런의 run_status 를 종료 상태로 되돌린다."""
+    session = get_session()
+    try:
+        return models.mark_run_cancelled(session, source_id)
+    finally:
+        session.close()
+
+
+async def _register_identity_failure(source_id, plan) -> None:
+    """핸들 확인 실패를 누적하고, 한도에 닿으면 상태를 DELETED 로 바꾸고 1회 알린다.
+
+    실패의 뜻은 대부분 "계정이 없다"이므로 계속 시도해도 결과가 바뀌지 않는다.
+    소스 행은 지우지 않는다 — 자동 판정은 상태 enum(DELETED)으로만 남기고, 수집
+    폴더·파일·게시물 색인은 그대로 둔다.
+    """
+    struck = await asyncio.to_thread(models.note_twitter_identity_failure, source_id)
+    plan["failures"] = struck
+    if not struck.get("stopped"):
+        return
+    name = struck.get("name") or ("소스 #%d" % source_id)
+    message = (
+        "핸들 확인이 %d회 연속 실패해 소스를 '계정 소실(DELETED)'로 표시하고 자동 확인을 "
+        "중지했습니다. 계정이 삭제·정지됐거나 핸들이 바뀌었을 수 있습니다. 소스를 확인한 뒤 "
+        "하이퍼링크를 눌러 다시 갱신하세요(그때 ACTIVE 로 돌아갑니다)."
+        % int(struck.get("failures") or 0)
+    )
+    await asyncio.to_thread(
+        error_logger.log, "WARN", "run", message, source_id=source_id, scope="source"
+    )
+    await _notify(
+        "source_stop",
+        source_name=name,
+        source_id=source_id,
+        message=message,
+        title="[LAFhvst] 핸들 확인 중지 · " + name,
+    )
+
+
+async def _refresh_twitter_identity(
+    source_id, directory, profile_id=None, group_id=None, ignore_fresh=False
+) -> dict:
+    """핸들 갱신: 디스크 메타데이터 → (필요할 때만) X `/info` 1회.
+
+    24h 주기가 아니거나 최근 수집분이 현재 핸들을 담고 있으면 X 요청은 나가지
+    않는다. 조회를 못 해도(쿠키 없음 · 프로필 쿨다운/잠금 · 오류) 디스크에서 얻은
+    값이 그대로 남고 수집은 막지 않는다.
+    """
+    plan = await asyncio.to_thread(
+        models.refresh_twitter_source_identity,
+        source_id,
+        directory,
+        ignore_fresh=ignore_fresh,
+    )
+    if not plan.get("needs_network"):
+        return plan
+    try:
+        fetched = await gdl_executor.fetch_twitter_identity(
+            plan.get("handle"),
+            plan.get("user_id"),
+            profile_id=profile_id,
+            group_id=group_id,
+            source_id=source_id,
+        )
+    except Exception as exc:  # 조회 실패가 수집을 막지 않도록
+        plan["error"] = str(exc)
+        return plan
+    if fetched.get("attempted"):
+        # 성공/실패와 무관하게 시도 시각을 남긴다(실패 시 매 수집마다 재요청 방지).
+        await asyncio.to_thread(models.mark_twitter_identity_checked, source_id)
+    if fetched.get("ok"):
+        await asyncio.to_thread(
+            models.record_twitter_identity,
+            source_id,
+            fetched.get("handle"),
+            fetched.get("user_id"),
+        )
+    elif fetched.get("attempted") and not fetched.get("rate_limited"):
+        # 88 은 "계정이 없다"는 근거가 아니므로 연속 실패로 세지 않는다.
+        await _register_identity_failure(source_id, plan)
+    plan["network"] = {
+        key: fetched.get(key)
+        for key in ("ok", "attempted", "skipped", "rate_limited", "handle", "user_id")
+    }
+    return plan
+
+
+async def _refresh_identity_after_failure(
+    source, engine, source_id, directory, profile_id, group_id
+) -> dict | None:
+    """`not_found` 로 실패한 트위터 소스만 핸들을 1회 재확인한다.
+
+    핸들이 바뀌면 수집이 실패하고, 실패하면 "수집 성공" 훅이 영원히 돌지 않아
+    핸들이 영영 낡은 채로 남는다(라이브러리 12개가 이 상태였다). 이 오류 자체가
+    근거이므로 디스크 신선도는 무시하되 24h 쿨다운은 그대로 둔다. 어떤 경우에도
+    예외를 던지지 않는다 — 수집 실패 처리를 막지 않기 위해서다.
+    """
+    try:
+        if (source.get("site") or "").lower() not in ("twitter", "x"):
+            return None
+        if error_logger.classify_category(engine.get("errors")) != "not_found":
+            return None
+        if not SETTINGS.get("twitterCanonicalKeys", True):
+            return None
+        plan = await _refresh_twitter_identity(
+            source_id, directory, profile_id, group_id, ignore_fresh=True
+        )
+        network = plan.get("network") or {}
+        resolved = bool(network.get("ok") or plan.get("changed"))
+        await asyncio.to_thread(
+            error_logger.log,
+            "INFO" if resolved else "WARN",
+            "run",
+            (
+                "핸들 재확인 · %s(으)로 갱신했습니다."
+                % (plan.get("handle") or plan.get("user_id"))
+                if resolved
+                else "핸들 재확인 실패 · 계정이 없거나 조회할 수 없습니다(확인 필요)."
+            ),
+            source_id=source_id,
+            profile_id=profile_id,
+            folder_id=source.get("folder_id"),
+            scope="source",
+            context={"needs_network": plan.get("needs_network"), "network": network},
+        )
+        return plan
+    except Exception as exc:  # 재확인 실패가 수집 실패 처리를 막지 않도록
+        await asyncio.to_thread(
+            error_logger.log,
+            "WARN",
+            "run",
+            "핸들 재확인 실패: " + str(exc),
+            source_id=source_id,
+            profile_id=profile_id,
+            folder_id=source.get("folder_id"),
+            scope="source",
+        )
+        return None
+
+
 def _maybe_initial_backfill(source_id):
     """이력이 비어 있으면 최초 1회 과거 파일 스캔으로 KDE 학습."""
     if not SETTINGS.get("kdeBackfillOnFirstRun", True):
@@ -3779,6 +4530,66 @@ def _queue_progress(source_id: int, is_running: bool) -> dict:
     }
 
 
+def _defer_source(source_id: int, reason: str, wait_seconds: float) -> dict:
+    """이번 주기를 건너뛴 소스를 기록한다(슬롯 미보유 상태)."""
+    wait = max(0, int(round(wait_seconds)))
+    item = {
+        "reason": reason,
+        "wait_seconds": wait,
+        "resume_at": datetime.now() + timedelta(seconds=wait),
+    }
+    _deferred[source_id] = item
+    return {
+        "reason": item["reason"],
+        "wait_seconds": item["wait_seconds"],
+        "resume_at": item["resume_at"].isoformat(timespec="seconds"),
+    }
+
+
+def _deferred_rows() -> list[dict]:
+    """지금도 유효한 지연 항목. 해제 시각을 한참 넘긴 기록은 버린다."""
+    now = datetime.now()
+    for sid, item in list(_deferred.items()):
+        if now - item["resume_at"] > _DEFERRED_STALE:
+            _deferred.pop(sid, None)
+    return [
+        {
+            "id": sid,
+            "reason": item["reason"],
+            "wait_seconds": item["wait_seconds"],
+            "resume_at": item["resume_at"].isoformat(timespec="seconds"),
+        }
+        for sid, item in sorted(_deferred.items())
+    ]
+
+
+def _deferred_result(source_id: int, reason: str, wait_seconds: float) -> dict:
+    """지연 기록을 남기고 수집 결과 대신 돌려줄 요약을 만든다."""
+    deferred = _defer_source(source_id, reason, wait_seconds)
+    return {
+        "id": source_id,
+        "status": "deferred",
+        "reason": deferred["reason"],
+        "wait_seconds": deferred["wait_seconds"],
+        "resume_at": deferred["resume_at"],
+    }
+
+
+def _cooldown_wait_for_source(source: dict) -> float | None:
+    """이번 주기를 미뤄야 하는 쿨다운 대기 초. 없으면 None.
+
+    collect_with_failover 가 계정을 고르는 순서와 같아야 한다(명시 프로파일이 있으면 그
+    프로파일, 없으면 그룹). 판정이 어긋나면 검사를 통과한 소스가 엔진 안에서 잠든다.
+    """
+    profile_id = source.get("effective_profile_id")
+    if profile_id:
+        return gdl_executor.profile_cooldown_wait(int(profile_id))
+    group_id = source.get("effective_profile_group_id")
+    if group_id:
+        return gdl_executor.group_cooldown_wait(group_id)
+    return None
+
+
 async def _collect_source(source_id: int, overrides: dict | None = None) -> dict:
     if source_id in _running:
         return {"id": source_id, "status": "running"}
@@ -3786,11 +4597,14 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
     cancel_token = gdl_executor.CancelToken()
     _cancel_tokens[source_id] = cancel_token
     sem = _collect_semaphore()
+    site_key = ""
+    site_sem: asyncio.Semaphore | None = None
+    site_acquired = False
     acquired = False
+    # 성공을 이미 기록했는지. 후처리(제목 갱신·인덱싱·알림)가 예외를 던져도
+    # 다운로드는 끝났으므로 실패로 뒤집지 않는다.
+    success_marked = {"done": False}
     try:
-        await sem.acquire()
-        acquired = True
-        _active.add(source_id)
         session = get_session()
         try:
             source = models.get_source(session, source_id)
@@ -3798,6 +4612,33 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             session.close()
         if not source:
             return {"id": source_id, "status": "missing"}
+
+        # 프로파일(또는 그룹)이 쿨다운이면 슬롯을 잡지 않고 다음 주기로 미룬다. 쿨다운
+        # 대기는 collect_with_failover 안에서 최대 1시간까지 잠들기 때문에, 슬롯을 먼저
+        # 잡으면 그 소스가 다른 사이트의 동시 실행 자리를 계속 붙잡는다.
+        wait_seconds = await asyncio.to_thread(_cooldown_wait_for_source, source)
+        if wait_seconds and wait_seconds > 0:
+            return _deferred_result(source_id, "profile_cooldown", wait_seconds)
+        _deferred.pop(source_id, None)
+
+        # 사이트 한도를 먼저 잡고 전체 슬롯을 잡는다. 사이트 포화로 기다리는 소스가
+        # 전체 슬롯을 붙잡고 다른 사이트의 실행을 막는 일을 줄인다.
+        site_key = str(source.get("site") or "").strip().lower()
+        site_sem = _site_semaphore(site_key)
+        if site_sem is not None:
+            await site_sem.acquire()
+            site_acquired = True
+            _site_active[site_key] = _site_active.get(site_key, 0) + 1
+        await sem.acquire()
+        acquired = True
+
+        # 슬롯을 잡기 전 판정과 슬롯을 잡은 뒤 사이에 다른 소스가 계정을 가져갈 수 있다.
+        # 그대로 두면 엔진이 슬롯을 쥔 채 최대 1시간을 자고, 사이트 한도가 1인 사이트는
+        # 통째로 멈춘다. 슬롯을 잡은 직후 한 번 더 확인해서 걸리면 놓아주고 미룬다.
+        late_wait = await asyncio.to_thread(_cooldown_wait_for_source, source)
+        if late_wait and late_wait > 0:
+            return _deferred_result(source_id, "profile_cooldown", late_wait)
+        _active.add(source_id)
 
         offset = float(SETTINGS.get("offset_buffer") or 0)
         config = dict(source.get("effective_config") or {})
@@ -3821,6 +4662,7 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
         sleep_request_val = config.get("sleep_request", gdl_defaults.get("sleep_request"))
         retries_val = config.get("retries", gdl_defaults.get("retries"))
         timeout_val = config.get("timeout", gdl_defaults.get("timeout"))
+        run_timeout_val = config.get("run_timeout", gdl_defaults.get("run_timeout"))
         limit_rate_val = config.get("limit_rate", gdl_defaults.get("limit_rate"))
         directory = utils.build_download_directory(source.get("save_path"), source)
 
@@ -3865,6 +4707,18 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
 
         async def _log_errors(sid, errors):
             await asyncio.to_thread(error_logger.log_errors, sid, errors)
+
+        async def _log_info(sid, message):
+            await asyncio.to_thread(
+                error_logger.log,
+                "INFO",
+                "run",
+                message,
+                source_id=sid,
+                profile_id=profile_id,
+                folder_id=source.get("folder_id"),
+                scope="source",
+            )
 
         progress = {
             "downloaded": 0,
@@ -3915,6 +4769,12 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
                 metadata_yaml=bool(config.get("metadata_yaml", gdl_defaults.get("metadata_yaml"))),
                 cancel_token=cancel_token,
                 on_line=_on_line,
+                log_info=_log_info,
+                run_timeout=(
+                    float(run_timeout_val) * 60.0
+                    if run_timeout_val and float(run_timeout_val) > 0
+                    else None
+                ),
             )
             if engine.get("ok") or engine.get("cancelled"):
                 break
@@ -3927,11 +4787,14 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
                 error_logger.log,
                 "WARN",
                 "run",
-                "동일 오류 재시도 %d/%d (%ss 후)" % (retries, max_retries, retry_delay),
+                "동일 오류 재시도 (%ss 후)" % retry_delay,
                 source_id=source_id,
                 profile_id=profile_id,
                 folder_id=source.get("folder_id"),
                 scope="source",
+                context={"attempt": retries, "max_retries": max_retries},
+                merge_open=True,
+                transient=True,
             )
             await asyncio.sleep(max(0.0, retry_delay))
         engine["retries"] = retries
@@ -3939,6 +4802,9 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
         if engine.get("skipped"):
             # 쿠키 없이 돌리지 않고 건너뛴 경우: 실패로 기록하지 않는다(로그 폭증 방지).
             locked = engine.get("locked") or {}
+            # 시도 시각/다음 재시도를 남기지 않으면 스케줄러가 30초 틱마다 같은 소스를
+            # 다시 집어 든다(잠금 프로필 = 하루 2,880회 헛시도).
+            await asyncio.to_thread(_db_mark_skipped, source_id, locked.get("resume_at"))
             await asyncio.to_thread(
                 error_logger.log,
                 "WARN",
@@ -3953,6 +4819,7 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
                     "resume_at": locked.get("resume_at"),
                     "members": locked.get("members"),
                 },
+                merge_open=True,
             )
             return {
                 "id": source_id,
@@ -3973,6 +4840,8 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
                 profile_id=profile_id,
                 scope="source",
             )
+            # 취소도 종료 상태다. 남겨 두면 UI 가 재시작 전까지 "수집 중"으로 표시한다.
+            await asyncio.to_thread(_db_mark_cancelled, source_id)
             return {
                 "id": source_id,
                 "name": source.get("name"),
@@ -3983,14 +4852,34 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
         if engine.get("ok"):
             mtime = await asyncio.to_thread(utils.newest_file_mtime, directory)
             found = bool(engine.get("usage_delta"))
-            await asyncio.to_thread(_db_mark_success, source_id, mtime)
+            was_stopped = not models.source_status_allows_collection(source.get("status"))
+            marked = await asyncio.to_thread(_db_mark_success, source_id, mtime)
+            success_marked["done"] = True
+            # 자동 판정으로 멈춘 소스를 직접 수집해 성공했다 → 중지가 풀렸다는 것도 알린다.
+            # 사람이 지정한 ENDED/DELETED 는 mark_source_success 가 건드리지 않으므로
+            # 새 상태가 ACTIVE 일 때만 해제 알림을 보낸다.
+            if was_stopped and (marked or {}).get("status") == models.SOURCE_STATUS_ACTIVE:
+                await _notify(
+                    "source_resume",
+                    source_name=source.get("name") or ("소스 #%d" % source_id),
+                    source_id=source_id,
+                    message="수집이 성공해 자동 중지를 풀고 정상(수집)으로 되돌렸습니다.",
+                )
             if SETTINGS.get("twitterCanonicalKeys", True):
                 try:
-                    await asyncio.to_thread(
-                        models.refresh_twitter_source_identity, source_id, directory
+                    await _refresh_twitter_identity(
+                        source_id, directory, profile_id, group_id
                     )
-                except Exception:
-                    pass
+                except Exception as exc:  # 핸들 갱신 실패가 수집을 막지 않도록
+                    await asyncio.to_thread(
+                        error_logger.log,
+                        "WARN",
+                        "run",
+                        "핸들 갱신 실패: " + str(exc),
+                        source_id=source_id,
+                        profile_id=profile_id,
+                        scope="source",
+                    )
             learned =             await asyncio.to_thread(_record_learning, source_id, found, mtime)
             await asyncio.to_thread(_maybe_initial_backfill, source_id)
             try:
@@ -4065,10 +4954,14 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             }
 
         await asyncio.to_thread(_db_mark_failure, source_id, engine.get("errors"))
+        failure_category = error_logger.classify_category(engine.get("errors"))
+        await asyncio.to_thread(_db_note_backoff, source_id, failure_category)
+        # 원인별 ERROR 행은 mark_source_failure 가 이미 남겼다. 같은 실패를 ERROR 로
+        # 한 번 더 쌓으면 오류 패널 숫자가 2배가 되므로, 실행 요약은 INFO(경과)로 남긴다.
         await asyncio.to_thread(
             error_logger.log,
-            "ERROR",
-            error_logger.classify_category(engine.get("errors")),
+            "INFO",
+            "run",
             "수집 실패 · " + error_logger.summarize_errors(engine.get("errors")),
             source_id=source_id,
             profile_id=profile_id,
@@ -4086,6 +4979,9 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             source_id=source_id,
             message=error_logger.summarize_errors(engine.get("errors")),
         )
+        await _refresh_identity_after_failure(
+            source, engine, source_id, directory, profile_id, group_id
+        )
         return {
             "id": source_id,
             "name": source.get("name"),
@@ -4097,10 +4993,24 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             "failovers": engine.get("failovers"),
         }
     except Exception as exc:
+        if success_marked["done"]:
+            # 수집 자체는 성공했고 후처리만 실패했다. 실패로 덮으면 성공한 런에
+            # error 상태·백오프·오류 알림이 붙는다.
+            await asyncio.to_thread(
+                error_logger.log,
+                "WARN",
+                "run",
+                "수집 후처리 실패(다운로드는 완료): " + str(exc),
+                source_id=source_id,
+                scope="source",
+            )
+            return {"id": source_id, "status": "done", "message": str(exc)}
         await asyncio.to_thread(_db_mark_failure, source_id, [{"code": None, "message": str(exc)}])
+        await asyncio.to_thread(_db_note_backoff, source_id, "exception")
+        # 원인은 mark_source_failure 가 ERROR 행으로 남겼다(위 실패 경로와 같은 규칙).
         await asyncio.to_thread(
             error_logger.log,
-            "ERROR",
+            "INFO",
             "run",
             "수집 예외 · " + str(exc),
             source_id=source_id,
@@ -4116,6 +5026,13 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
     finally:
         if acquired:
             sem.release()
+        if site_acquired and site_sem is not None:
+            site_sem.release()
+            remaining = _site_active.get(site_key, 0) - 1
+            if remaining > 0:
+                _site_active[site_key] = remaining
+            else:
+                _site_active.pop(site_key, None)
         _active.discard(source_id)
         _cancel_tokens.pop(source_id, None)
         _running.discard(source_id)
@@ -4163,6 +5080,29 @@ class LogClearPayload(BaseModel):
     source_id: int | None = None
 
 
+class LogBulkResolvePayload(BaseModel):
+    level: str | None = None
+    category: str | None = None
+    scope: str | None = None
+    source_id: int | None = None
+    folder_id: int | None = None
+    profile_id: int | None = None
+    q: str | None = None
+    resolution: str | None = None
+    dry_run: bool = False
+
+    def filters(self) -> dict:
+        return {
+            "level": self.level,
+            "category": self.category,
+            "scope": self.scope,
+            "source_id": self.source_id,
+            "folder_id": self.folder_id,
+            "profile_id": self.profile_id,
+            "query": self.q,
+        }
+
+
 @app.get("/api/logs")
 def list_logs(
     level: str | None = None,
@@ -4200,6 +5140,27 @@ def log_stats() -> dict:
     session = _session()
     try:
         return models.log_stats(session)
+    finally:
+        session.close()
+
+
+@app.post("/api/logs/resolve-bulk")
+def resolve_logs_bulk(payload: LogBulkResolvePayload) -> dict:
+    """조건에 맞는 미해결 로그를 일괄 해결 처리한다(휴지통 백업 포함)."""
+    session = _session()
+    try:
+        filters = payload.filters()
+        ids = models.open_log_ids(session, **filters)
+        if payload.dry_run:
+            return {"ok": True, "matched": len(ids), "resolved": 0, "dry_run": True}
+        backup = None
+        if ids:
+            backup = _backup_delete("logs", [trash.snapshot_log_ids(session, ids)])
+        count = models.resolve_logs(session, payload.resolution, **filters)
+        result = {"ok": True, "matched": len(ids), "resolved": count}
+        if backup:
+            result["trash_id"] = backup["id"]
+        return result
     finally:
         session.close()
 
@@ -4435,17 +5396,19 @@ def recommendations_refresh(payload: RecommendRefreshPayload | None = None) -> d
 def site_favicon(url: str, refresh: int = 0) -> FileResponse:
     """소스 URL 의 사이트 파비콘(브라우저 탭 아이콘)을 캐시해 서빙한다.
 
-    없으면 받아서 `data/favicons/<host>.<ext>` 에 저장하고, 그것도 번들 아이콘도 없으면
-    404(프론트는 글자 배지로 폴백). 번들이 더 고해상도면 번들을 쓴다(`_favicon_pick`).
+    디스크에 이미 있는 파일(호스트 캐시 또는 번들 아이콘)을 **즉시** 내려주고, 더 선명한
+    아이콘은 `_warm_favicon` 이 백그라운드에서 받아 다음 요청부터 쓴다 — 아이콘 때문에
+    요청이 네트워크를 기다리지 않는다. 아무것도 없을 때만 그 자리에서 한 번 받아보고,
+    그래도 없으면 404(프론트는 글자 배지로 폴백). 번들이 더 고해상도면 번들을 쓴다.
     """
-    picked = _favicon_pick(url, fetch=True, refresh=bool(refresh))
-    if not picked:
+    picked = _favicon_pick(url)
+    if picked:
+        _warm_favicon(url, refresh=bool(refresh))
+        return _favicon_file_response(*picked)
+    path = favicons.ensure(url, refresh=bool(refresh))
+    if not path:
         raise HTTPException(status_code=404, detail="favicon not found")
-    path, bundled = picked
-    media_type = mimetypes.guess_type(path)[0] or "image/x-icon"
-    return FileResponse(
-        path, media_type=media_type, headers={"Cache-Control": _favicon_cache_control(bundled)}
-    )
+    return _favicon_file_response(path, path == _bundled_icon_path(url))
 
 
 @app.get("/api/posts/{post_row_id}/thumbnail")
@@ -5359,9 +6322,102 @@ async def _friend_scheduler_tick() -> None:
         await _friend_start_sync(friend_id, {}, auto=True)
 
 
+# --- 과거 재조회 감사(원격 소실 감지) --------------------------------------
+# 감사는 수집의 여유분만 쓴다. 그래서 수집 큐가 비어 있을 때만, 슬롯을 짧게만
+# 기다려 잡고, 잡히지 않으면 이번 틱을 건너뛴다(수집을 절대 밀어내지 않는다).
+_AUDIT_RUNNING: set[int] = set()
+_AUDIT_LAST: dict = {}
+# 후보 목록 회전 위치. 예산이 없어 defer 되는 소스가 앞자리를 계속 차지하면 그 뒤
+# 소스가 영영 실행되지 않는다(틱당 1건만 실행하므로). 틱마다 시작 자리를 민다.
+_AUDIT_POS = 0
+
+
+def _source_site_key(source_id: int) -> str:
+    session = _session()
+    try:
+        source = session.get(models.Source, int(source_id))
+        if source is None:
+            return ""
+        return str(source.site or "").strip().lower()
+    finally:
+        session.close()
+
+
+async def _audit_tick() -> None:
+    """감사 1건을 실행한다(조건이 안 되면 아무것도 하지 않는다)."""
+    global _AUDIT_POS
+    if not SETTINGS.get("auditEnabled", True):
+        return
+    if _active or _running or _AUDIT_RUNNING:
+        return
+    candidates = await asyncio.to_thread(post_audit.due_source_ids, 20, SETTINGS, _AUDIT_POS)
+    if not candidates:
+        return
+    sem = _collect_semaphore()
+    tried = 0
+    for source_id in candidates:
+        tried += 1
+        site = await asyncio.to_thread(_source_site_key, source_id)
+        limit = _site_limit(site)
+        if limit and _site_active.get(site, 0) >= limit:
+            continue
+        site_sem = _site_semaphore(site)
+        site_acquired = False
+        global_acquired = False
+        try:
+            if site_sem is not None:
+                try:
+                    await asyncio.wait_for(site_sem.acquire(), timeout=0.5)
+                    site_acquired = True
+                except asyncio.TimeoutError:
+                    continue
+            try:
+                await asyncio.wait_for(sem.acquire(), timeout=0.5)
+                global_acquired = True
+            except asyncio.TimeoutError:
+                continue
+            if site_acquired:
+                _site_active[site] = _site_active.get(site, 0) + 1
+            _AUDIT_RUNNING.add(source_id)
+            result = await post_audit.run_source(source_id, trigger="scheduler")
+            _AUDIT_LAST.clear()
+            _AUDIT_LAST.update(result or {})
+            _AUDIT_LAST["at"] = datetime.now().isoformat(timespec="seconds")
+        except Exception as exc:  # 감사 실패가 수집/스케줄러를 막지 않는다
+            _AUDIT_LAST.clear()
+            _AUDIT_LAST.update(
+                {
+                    "source_id": source_id,
+                    "status": "error",
+                    "error": str(exc)[:200],
+                    "at": datetime.now().isoformat(timespec="seconds"),
+                }
+            )
+        finally:
+            _AUDIT_RUNNING.discard(source_id)
+            if site_acquired:
+                _site_active[site] = max(0, _site_active.get(site, 0) - 1)
+                site_sem.release()
+            if global_acquired:
+                sem.release()
+        break
+    _AUDIT_POS += max(1, tried)
+
+
+def _audit_status() -> dict:
+    return {
+        "enabled": bool(SETTINGS.get("auditEnabled", True)),
+        "budgetShare": post_audit.audit_settings(SETTINGS)["auditBudgetShare"],
+        "headCount": post_audit.audit_settings(SETTINGS)["auditHeadCount"],
+        "sweepCount": post_audit.audit_settings(SETTINGS)["auditSweepCount"],
+        "running": sorted(_AUDIT_RUNNING),
+        "last": dict(_AUDIT_LAST),
+    }
+
+
+
 def _sync_verify() -> bool:
     return bool(SETTINGS.get("peerVerify", True))
-
 
 def _sync_conflict(value=None) -> str:
     """충돌 처리 정책(``skip``/``pull``/``push``).

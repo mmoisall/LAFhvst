@@ -97,6 +97,20 @@ class AppControl:
         except Exception:
             pass
 
+    def notify_local(self, title: str, message: str) -> bool:
+        """트레이 풍선 알림 1회. 아이콘이 없으면(콘솔 모드) False.
+
+        실패해도 예외를 던지지 않는다 — 알림은 수집 흐름의 부가 기능이다.
+        """
+        icon = self._icon
+        if icon is None:
+            return False
+        try:
+            icon.notify(str(message or ""), str(title or "LAFhvst"))
+        except Exception:
+            return False
+        return True
+
     # --- 트레이 ---------------------------------------------------------
     def start_tray(self) -> bool:
         if not self.tray_available():

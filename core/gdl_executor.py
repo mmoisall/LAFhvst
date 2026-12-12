@@ -2,19 +2,27 @@ import asyncio
 import importlib
 import json
 import os
+import random
 import re
 import shutil
+import subprocess
 import sys
 import time
 from datetime import datetime
 
-from . import browser_manager, error_logger, metadata, models, utils
+from . import browser_manager, dpi_relay, error_logger, metadata, models, utils
 from .database import get_session
 
 _ERROR_CODE_RE = re.compile(r"(?:code|error[_\s-]?code)[\s:=#-]*(\d{2,6})", re.IGNORECASE)
 # HTTP 상태 코드는 숫자 경계로만 매칭한다. 파일명/타임스탬프의 숫자열(예: 042915)이
 # 우연히 "429" 를 포함해 오탐이 되던 문제 방지.
 _STATUS_HINT_RE = re.compile(r"(?<!\d)(?:403|404|429|500|502|503)(?!\d)")
+# gallery-dl stdout 의 info 레벨 안내문(`[twitter][info] ...`)은 오류가 아니다.
+_INFO_LOG_RE = re.compile(r"^\[[^\]]+\]\[info\]", re.IGNORECASE)
+# `-v` 로그의 urllib3 요청 줄. 응답 코드(3자리)까지 붙은 줄만 센다.
+_REQUEST_LINE_RE = re.compile(r'"(?:GET|POST|HEAD|PUT|DELETE|PATCH|OPTIONS) [^"]+" \d{3}')
+# `[logger][level]` 형태에서 오류/경고 레벨만 고른다(debug 줄 배제).
+_LOG_LEVEL_RE = re.compile(r"^\[[^\]]+\]\[(?:error|warning)\]", re.IGNORECASE)
 _ERROR_HINTS = (
     "error",
     "exception",
@@ -41,6 +49,61 @@ def gallery_dl_path() -> str | None:
         if os.path.isfile(candidate):
             return candidate
     return shutil.which("gallery-dl")
+
+
+def _gallery_dl_module_available() -> bool:
+    """이 인터프리터에서 `python -m gallery_dl` 로 띄울 수 있는지(1회만 확인)."""
+    cached = getattr(_gallery_dl_module_available, "_cached", None)
+    if cached is None:
+        try:
+            importlib.import_module("gallery_dl")
+            cached = True
+        except Exception:  # 패키지가 없으면 기존 exe 경로로 폴백
+            cached = False
+        setattr(_gallery_dl_module_available, "_cached", cached)
+    return bool(cached)
+
+
+def gallery_dl_command() -> list[str]:
+    """gallery-dl 실행 접두부.
+
+    `.venv\\Scripts\\gallery-dl.exe` 셰임은 파이썬을 다시 띄우므로 수집 1회에 프로세스가
+    2~3단계로 늘어난다. 그러면 취소/타임아웃에서 첫 단계만 죽고 손자 프로세스가 파이프
+    write-end 를 쥔 채 남아 `wait_process_streaming` 이 EOF 를 받지 못한다(2026-12-12
+    93분 정지 사고). 같은 인터프리터에서 모듈로 띄우면 중간 셰임이 사라진다.
+    """
+    if _gallery_dl_module_available():
+        return [sys.executable, "-m", "gallery_dl"]
+    path = gallery_dl_path()
+    return [path] if path else ["gallery-dl"]
+
+
+def terminate_process_tree(process) -> None:
+    """프로세스와 그 자식들을 함께 종료한다.
+
+    `asyncio` 가 쥔 핸들은 첫 단계뿐이라 `process.kill()` 로는 손자(gallery-dl 이 띄운
+    파이썬)가 살아남는다. Windows 는 `taskkill /T`, 그 외는 프로세스 그룹 종료를 쓴다.
+    """
+    if process is None:
+        return
+    if getattr(process, "returncode", None) is not None:
+        return
+    pid = getattr(process, "pid", None)
+    if os.name == "nt" and pid:
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                capture_output=True,
+                timeout=10,
+            )
+        except Exception:  # taskkill 부재/이미 종료 — 아래 kill 로 마무리
+            pass
+    try:
+        process.kill()
+    except ProcessLookupError:
+        pass
+    except Exception:  # 이미 종료된 프로세스 등
+        pass
 
 
 def app_config_path() -> str:
@@ -132,6 +195,7 @@ def ensure_app_config() -> str:
                 json.dump(seed, handle, ensure_ascii=False, indent=2)
         except Exception:
             return target
+    migrate_legacy_credentials(target)
     repair_placeholder_credentials(target)
     return target
 
@@ -207,6 +271,11 @@ SITE_CREDENTIAL_KEYS = {
     "tumblr": ("api-key", "api-secret"),
     "deviantart": ("client-id", "client-secret"),
     "pixiv": ("refresh-token",),
+    # e621 은 쿠키가 아니라 HTTP Basic Auth(username + api-key)로 인증한다.
+    # gallery-dl 은 두 번째 값을 `password` 키에서 읽는다(`api-key` 키는 없는 버전이 많다).
+    "e621": ("username", "password"),
+    # gelbooru 는 목록·파일 요청 모두 `api-key` + `user-id` 를 요구한다(HTML 폴백이 없다).
+    "gelbooru": ("api-key", "user-id"),
 }
 CREDENTIAL_LABELS = {
     "api-key": "API Key",
@@ -214,9 +283,64 @@ CREDENTIAL_LABELS = {
     "client-id": "Client ID",
     "client-secret": "Client Secret",
     "refresh-token": "Refresh Token",
+    "username": "Username",
+    "user-id": "User ID",
+    # e621 의 API 키는 gallery-dl 이 `password` 자리에 넣어 Basic Auth 로 보낸다.
+    "password": "API Key",
 }
 # 값 길이 하한(더미/오타 방지). tumblr·deviantart 실제 값은 20자 이상이다.
 CREDENTIAL_MIN_LENGTH = 12
+# 계정명처럼 짧은 값이 정상인 키의 예외 하한.
+CREDENTIAL_MIN_LENGTHS = {
+    "username": 2,
+    # gelbooru user-id 는 짧은 숫자다(예: 943793).
+    "user-id": 2,
+}
+# 한쪽만 있으면 gallery-dl 이 나머지 하나를 stdin 에서 받으려 하므로(수집 프로세스에는
+# stdin 이 없다) 반드시 함께 넣어야 하는 키 조합.
+CREDENTIAL_PAIRS = {
+    "e621": ("username", "password"),
+    # 한쪽만 있으면 gallery-dl 이 `missing authentication` 으로 죽는다.
+    "gelbooru": ("api-key", "user-id"),
+}
+# 예전 버전은 e621 자격증명을 `api-key` 로 저장했다. gallery-dl 은 `password` 만 읽으므로
+# 그대로 두면 인증 없이 수집하거나 비밀번호 프롬프트에서 멈춘다.
+LEGACY_CREDENTIAL_KEYS = {
+    "e621": {"api-key": "password"},
+}
+
+
+def credential_min_length(key: str) -> int:
+    return CREDENTIAL_MIN_LENGTHS.get(key, CREDENTIAL_MIN_LENGTH)
+
+
+def migrate_legacy_credentials(path: str | None = None) -> list[dict]:
+    """예전 키 이름으로 저장된 자격증명을 gallery-dl 이 읽는 키로 옮긴다."""
+    target = path or app_config_path()
+    config = _load_config_json(target)
+    if not config:
+        return []
+    extractors = config.get("extractor")
+    if not isinstance(extractors, dict):
+        return []
+    changed: list[dict] = []
+    for site, aliases in LEGACY_CREDENTIAL_KEYS.items():
+        section = extractors.get(site)
+        if not isinstance(section, dict):
+            continue
+        moved = False
+        for old_key, new_key in aliases.items():
+            if old_key not in section:
+                continue
+            value = str(section.pop(old_key) or "").strip()
+            if value and not str(section.get(new_key) or "").strip():
+                section[new_key] = value
+            moved = True
+        if moved:
+            changed.append({"site": site, "keys": list(aliases)})
+    if changed:
+        write_app_config(config, target)
+    return changed
 
 
 def write_app_config(config: dict, path: str | None = None) -> bool:
@@ -390,7 +514,7 @@ def build_command(
     limit_rate: str | None = None,
     use_app_config: bool = True,
 ) -> list[str]:
-    command = [gallery_dl_path() or "gallery-dl"]
+    command = gallery_dl_command()
     if use_app_config:
         cfg = ensure_app_config()
         if os.path.isfile(cfg):
@@ -506,6 +630,106 @@ async def run_gdl(
     }
 
 
+def count_requests(stderr: str) -> int:
+    """`-v` 로그에서 실제로 나간 HTTP 요청 수를 센다.
+
+    gallery-dl 은 `-v` 일 때 urllib3 요청 줄
+    (``[urllib3.connectionpool][debug] https://host:443 "GET /path HTTP/1.1" 200 None``)
+    을 남긴다. 응답 코드까지 붙은 줄만 세므로 재시도·리다이렉트도 각각 1건으로
+    잡힌다(그게 실제 소모량이다). 페이지 수를 추정하지 않고 관측값을 쓰는 이유는
+    사이트마다 페이지 크기가 달라 추정이 곧 어긋나기 때문이다.
+    """
+    return len(_REQUEST_LINE_RE.findall(str(stderr or "")))
+
+
+async def list_source_posts(
+    url: str,
+    *,
+    post_range: str | None = None,
+    options: list[str] | None = None,
+    sleep_request: tuple | list | None = None,
+    retries: int | None = 2,
+    http_timeout: float | None = 30,
+    total_timeout: int | None = 900,
+    use_app_config: bool = True,
+) -> dict:
+    """게시물 **목록만** 조회한다(`gallery-dl -J`). 파일은 저장하지 않는다.
+
+    `-J`(dump-json)는 추출기 이벤트를 JSON 배열로 덤프하고 자식 추출기(트위터
+    `/media`, 픽시브 이미지 목록)까지 따라간다. 파일을 쓰지 않으므로 감사에서
+    "지금 원격에 있는 게시물 ID"를 얻는 용도에 맞는다.
+
+    ``-v`` 를 함께 주는 이유는 요청 수 계측이다(`count_requests`). JSON 본문은
+    stdout, 로그는 stderr 로 분리되므로 서로 섞이지 않는다.
+    """
+    target = (url or "").strip()
+    empty = {
+        "ok": False,
+        "returncode": None,
+        "timeout": False,
+        "rate_limited": False,
+        "requests": 0,
+        "payload": None,
+        "errors": [],
+    }
+    if not target:
+        empty["errors"] = [{"code": None, "message": "empty url"}]
+        return empty
+    command_options = ["-J", "-v"]
+    if post_range:
+        command_options.extend(["--post-range", str(post_range)])
+    command_options.extend(list(options or []))
+    command = build_command(
+        target,
+        write_info_json=False,
+        options=command_options,
+        sleep_request=sleep_request,
+        retries=retries,
+        timeout=http_timeout,
+        use_app_config=use_app_config,
+    )
+    try:
+        process = await start_process(command)
+        result = await wait_process_streaming(
+            process, timeout=total_timeout, rate_limit_probe=is_rate_limit_text
+        )
+    except FileNotFoundError:
+        empty["errors"] = [{"code": None, "message": "gallery-dl 실행 파일을 찾을 수 없습니다."}]
+        return empty
+    except Exception as exc:  # pragma: no cover - 환경 의존
+        empty["errors"] = [{"code": None, "message": str(exc)}]
+        return empty
+
+    stderr = result.get("stderr", "") or ""
+    stdout = result.get("stdout", "") or ""
+    # debug 줄에는 "error" 같은 단어가 섞여 오탐이 난다. 오류/경고 레벨만 넘긴다.
+    filtered = "\n".join(
+        line for line in stderr.splitlines() if not line.startswith("[") or _LOG_LEVEL_RE.match(line)
+    )
+    errors = parse_output("", filtered)["errors"]
+    payload = None
+    if stdout.strip():
+        try:
+            payload = json.loads(stdout)
+        except ValueError:
+            payload = None
+    ok = (
+        result.get("returncode") == 0
+        and not result.get("timeout")
+        and not result.get("rate_limited")
+        and payload is not None
+    )
+    return {
+        "ok": ok,
+        "returncode": result.get("returncode"),
+        "timeout": bool(result.get("timeout")),
+        "rate_limited": bool(result.get("rate_limited")),
+        "requests": count_requests(stderr),
+        "payload": payload,
+        "errors": errors,
+    }
+
+
 def extract_error_code(message: str) -> str | None:
     if not message:
         return None
@@ -552,6 +776,11 @@ def parse_output(stdout: str, stderr: str) -> dict:
         # gallery-dl 의 `# <path>` 는 "건너뜀(이미 존재/필터)" 표시이지 오류가 아니다.
         if line.startswith("#"):
             continue
+        # `[twitter][info] Waiting for 12 minutes until ... (rate limit)` 처럼
+        # info 레벨 안내문은 실패가 아니다(gallery-dl 이 스스로 대기/재개한다).
+        # 문구에 "rate limit" 이 들어 있어 오류로 오탐되던 문제를 막는다.
+        if _INFO_LOG_RE.match(line):
+            continue
         if any(hint in lowered for hint in _ERROR_HINTS) or _STATUS_HINT_RE.search(line):
             add_error(extract_error_code(line), line)
 
@@ -592,15 +821,7 @@ class CancelToken:
 
     @staticmethod
     def _kill(process) -> None:
-        if process is None:
-            return
-        try:
-            if process.returncode is None:
-                process.kill()
-        except ProcessLookupError:
-            pass
-        except Exception:  # 이미 종료된 프로세스 등
-            pass
+        terminate_process_tree(process)
 
 
 async def start_process(command: list[str], cwd: str | None = None, env: dict | None = None):
@@ -620,10 +841,7 @@ async def wait_process(process, timeout: int | None = None) -> dict:
         else:
             stdout, stderr = await process.communicate()
     except asyncio.TimeoutError:
-        try:
-            process.kill()
-        except ProcessLookupError:
-            pass
+        terminate_process_tree(process)
         await process.wait()
         return {
             "returncode": None,
@@ -659,7 +877,10 @@ _RATE_LIMIT_RE = re.compile(
 def is_rate_limit_text(text: str) -> bool:
     if not text:
         return False
-    return bool(_RATE_LIMIT_RE.search(str(text)))
+    value = str(text)
+    if _RECOVERED_RATE_RE.search(value):
+        return False  # gallery-dl 이 스스로 지연 재시도로 넘긴 경고
+    return bool(_RATE_LIMIT_RE.search(value))
 
 
 def is_rate_limit_error(errors) -> bool:
@@ -682,6 +903,10 @@ _AUTH_RE = re.compile(
     re.IGNORECASE,
 )
 _SHORT_RATE_RE = re.compile(r"\b429\b")
+# gallery-dl 이 스스로 회복한 속도 제한 경고(`... 429 Too Many Requests. Using 1s delay.`)는
+# 실패가 아니다. 이 줄을 한도 초과로 보면 성공한 런이 error 로 뒤집히고, 프로필에 최대
+# 8배 쿨다운과 24시간 백오프가 붙는다(2026-12-12 deviantart 429 경고 2건).
+_RECOVERED_RATE_RE = re.compile(r"using\s+\d+(?:\.\d+)?\s*m?s\s+delay", re.IGNORECASE)
 
 
 def classify_error(errors) -> str:
@@ -707,6 +932,82 @@ def classify_error(errors) -> str:
     if "auth" in kinds:
         return "auth"
     return "other"
+
+
+# Cloudflare 챌린지로 막히는 사이트. cf_clearance 가 없거나 만료되면
+# gallery-dl 은 매 주기 403 ChallengeError 만 남기고 수집하지 못한다.
+CLEARANCE_SITES = {"furaffinity", "the-collection"}
+
+_CHALLENGE_RE = re.compile(r"cloudflare|challenge", re.IGNORECASE)
+
+
+def is_challenge_error(errors) -> bool:
+    """오류 목록에 Cloudflare 챌린지 차단이 섞여 있는지."""
+    for entry in errors or []:
+        if isinstance(entry, dict):
+            text = str(entry.get("message") or "")
+        else:
+            text = str(entry)
+        if _CHALLENGE_RE.search(text):
+            return True
+    return False
+
+
+def clearance_required(site) -> bool:
+    return str(site or "").strip().lower() in CLEARANCE_SITES
+
+
+def clearance_user_agent(site, profile) -> str | None:
+    """cf_clearance 를 발급한 브라우저의 UA.
+
+    cf_clearance 는 IP·UA·지문에 묶인다. 쿠키만 넘기고 gallery-dl 기본 UA 로
+    요청하면 같은 IP 에서도 403 이 떨어진다(the-collection 에서 확인).
+    """
+    if not profile or not clearance_required(site):
+        return None
+    return browser_manager.stored_user_agent(
+        profile.get("context_dir"), profile.get("id")
+    )
+
+
+async def _ensure_clearance(site, profile, url, force: bool = False) -> dict | None:
+    """차단 사이트는 실행 전에 cf_clearance 신선도를 보장한다(필요할 때만 창을 띄운다)."""
+    if not profile or not clearance_required(site):
+        return None
+    if not browser_manager.is_available():
+        return {"ok": False, "reason": "playwright_missing"}
+    try:
+        return await browser_manager.refresh_clearance(
+            profile.get("id"), url, force=force
+        )
+    except Exception as exc:  # 갱신 실패가 수집 자체를 막지는 않는다
+        return {"ok": False, "reason": "error", "error": str(exc)[:200]}
+
+
+_CLEARANCE_REASONS = {
+    "challenge": "챌린지 통과 실패",
+    "navigate": "페이지 접속 실패",
+    "busy": "다른 브라우저 사용 중",
+    "playwright_missing": "playwright 미설치",
+    "profile_missing": "프로파일 없음",
+    "error": "갱신 오류",
+}
+
+
+def _clearance_message(prefix: str, result: dict | None) -> str:
+    """cf_clearance 갱신 결과를 로그 한 줄로 만든다."""
+    result = result or {}
+    if result.get("reason") == "fresh":
+        detail = "기존 쿠키 유지"
+    elif result.get("ok"):
+        detail = "%ss 만에 통과" % result.get("seconds")
+    else:
+        detail = _CLEARANCE_REASONS.get(
+            str(result.get("reason") or ""), str(result.get("reason") or "알 수 없음")
+        )
+    state = "재발급" if result.get("cleared") else "미갱신"
+    return "%s · cf_clearance %s (%s)" % (prefix, state, detail)
+
 
 
 async def wait_process_streaming(
@@ -742,10 +1043,7 @@ async def wait_process_streaming(
                     pass
             if rate_limit_probe and not state["rate_limited"] and rate_limit_probe(text):
                 state["rate_limited"] = True
-                try:
-                    process.kill()
-                except (ProcessLookupError, RuntimeError):
-                    pass
+                terminate_process_tree(process)
 
     readers = [asyncio.create_task(_read(process.stdout, stdout_lines, progress=True))]
     if process.stderr is not None:
@@ -758,10 +1056,7 @@ async def wait_process_streaming(
             await asyncio.gather(*readers)
     except asyncio.TimeoutError:
         timed_out = True
-        try:
-            process.kill()
-        except (ProcessLookupError, RuntimeError):
-            pass
+        terminate_process_tree(process)
     await process.wait()
     return {
         "returncode": process.returncode,
@@ -876,6 +1171,32 @@ def _db_group_rate_limit(group_id, profile_id):
         session.close()
 
 
+def _db_egress_success(profile_id, usage_delta, run_seconds=None):
+    session = get_session()
+    try:
+        profile = session.get(models.Profile, profile_id)
+        if profile is None:
+            return None
+        return models.egress_record_success(
+            session, profile, usage_delta=usage_delta, run_seconds=run_seconds
+        )
+    finally:
+        session.close()
+
+
+def _db_egress_pressure(profile_id, kind, usage_delta=0):
+    session = get_session()
+    try:
+        profile = session.get(models.Profile, profile_id)
+        if profile is None:
+            return None
+        return models.egress_record_pressure(
+            session, profile, kind=kind, usage_delta=usage_delta
+        )
+    finally:
+        session.close()
+
+
 def _db_lock_profile(profile_id, source_id):
     session = get_session()
     try:
@@ -894,26 +1215,56 @@ def _db_profile_lock_state(profile_id, group_id):
         session.close()
 
 
-def _pacing_seconds(profile, group) -> float:
-    candidates = []
-    if profile and profile.get("learned_rate_per_hour"):
-        rate = float(profile["learned_rate_per_hour"] or 0.0)
-        if rate > 0:
-            candidates.append(3600.0 / rate)
+def _clamp_pacing(value) -> float:
+    return max(0.0, min(PACING_MAX_SECONDS, max(PACING_MIN_SECONDS, float(value or 0.0))))
+
+
+def _pacing_band(profile, group) -> tuple[float, float] | None:
+    """학습된 요청 간격 + 랜덤 지연 폭을 gallery-dl sleep-request 범위로 만든다.
+
+    - 프로파일이 학습한 pace/jitter 밴드(``pace_band``)가 1순위다.
+    - 아직 간격을 학습하지 않았으면 실측 처리량(rate)으로 단일 간격을 추정한다.
+    - 그룹 pace 와 이그레스(사이트 + 프록시) 공유 pace 는 하한(floor)으로만 작용한다
+      (그룹/이그레스가 더 느리면 그 값을 따른다).
+    """
+    low = high = 0.0
+    if profile:
+        band = profile.get("pace_band") or []
+        pace = float(profile.get("pace_seconds") or 0.0)
+        jitter = float(profile.get("pace_jitter") or 0.0)
+        if len(band) >= 2 and float(band[1]) > 0:
+            low, high = float(band[0]), float(band[1])
+        elif pace > 0:
+            low = _clamp_pacing(pace * (1.0 - jitter))
+            high = _clamp_pacing(pace * (1.0 + jitter))
+        if high <= 0:
+            rate = float(profile.get("learned_rate_per_hour") or 0.0)
+            if rate > 0:
+                low = high = _clamp_pacing(3600.0 / rate)
+    floors = []
     if group and group.get("pace_seconds"):
-        candidates.append(float(group["pace_seconds"] or 0.0))
-    if not candidates:
-        return 0.0
-    return max(0.0, min(PACING_MAX_SECONDS, max(PACING_MIN_SECONDS, max(candidates))))
+        floors.append(group.get("pace_seconds"))
+    egress = (profile or {}).get("egress") or {}
+    if egress.get("pace_seconds"):
+        floors.append(egress.get("pace_seconds"))
+    for floor in floors:
+        floor_pace = _clamp_pacing(floor)
+        low = max(low, floor_pace)
+        high = max(high, floor_pace)
+    if high <= 0:
+        return None
+    low = _clamp_pacing(low)
+    high = max(low, _clamp_pacing(high))
+    return (round(low, 3), round(high, 3))
 
 
-def _sleep_request_value(pacing, sleep_request) -> tuple | None:
-    """학습 pacing(초)과 전역/아이템 sleep-request min-max 를 합쳐 최종 범위를 만든다.
+def _sleep_request_value(band, sleep_request) -> tuple | None:
+    """학습 밴드와 전역/아이템 sleep-request min-max 를 합쳐 최종 범위를 만든다.
 
-    우선순위: CLI(학습) > 아이템 > 전역 (여기서는 전달된 sleep_request 기준).
-    - sleep_request 없고 pacing 없으면 None(옵션 미주입)
-    - pacing만 있으면 (pacing, pacing)
-    - sleep_request [min,max] 있고 pacing 있으면 (max(min,pacing), max(max,pacing))
+    우선순위: 학습/개입 밴드 > 아이템 > 전역 (여기서는 전달된 sleep_request 기준).
+    - 밴드 없고 sleep_request 없으면 None(옵션 미주입)
+    - 밴드만 있으면 (min,max) 그대로 — gallery-dl 이 범위 안에서 무작위로 고른다.
+    - 둘 다 있으면 각각 더 느린 쪽으로 합친다.
     """
     sr = None
     if isinstance(sleep_request, (list, tuple)) and sleep_request:
@@ -925,11 +1276,30 @@ def _sleep_request_value(pacing, sleep_request) -> tuple | None:
                 sr = (value, value)
         except (TypeError, ValueError):
             sr = None
-    if pacing and pacing > 0:
+    if band and float(band[1] or 0.0) > 0:
         if sr is None:
-            return (pacing, pacing)
-        return (max(sr[0], pacing), max(sr[1], pacing))
+            return (float(band[0]), float(band[1]))
+        low = max(sr[0], float(band[0]))
+        high = max(sr[1], float(band[1]))
+        return (low, max(low, high))
     return sr
+
+
+def profile_proxy_option(profile) -> list[str]:
+    """프로파일 `proxy_url` → gallery-dl extractor 옵션.
+
+    `extractor.<site>.proxy` 는 config 파일의 같은 키를 덮어쓰므로, 프로파일 프록시가
+    사이트 기본 프록시(`data/gallery-dl.conf`)보다 우선한다. 수집 요청과 파일 다운로드가
+    같은 세션을 쓰므로 양쪽에 함께 걸린다. `site` 값이 gallery-dl 카테고리명과 다르면
+    이 옵션은 무시되고 config 값이 그대로 쓰인다(부작용 없음).
+    """
+    if not profile:
+        return []
+    proxy_url = str(profile.get("proxy_url") or "").strip()
+    site = str(profile.get("site") or "").strip().lower()
+    if not proxy_url or not site:
+        return []
+    return ["-o", "extractor.%s.proxy=%s" % (site, proxy_url)]
 
 
 async def _wait_for_profile(group_id, wait_cap_seconds: int) -> dict | None:
@@ -962,6 +1332,26 @@ async def _wait_for_single_profile(profile_id, wait_cap_seconds: int) -> dict | 
         await asyncio.sleep(sleep_for)
 
 
+def profile_cooldown_wait(profile_id) -> float | None:
+    """프로파일 쿨다운 해제까지 남은 초. 대기 없이 조회만 한다(슬롯 회피 판단용)."""
+    if not profile_id:
+        return None
+    return _db_single_wait(profile_id)
+
+
+def group_cooldown_wait(group_id) -> float | None:
+    """그룹에 지금 쓸 수 있는 계정이 없을 때 해제까지 남은 초. 대기 없이 조회만 한다.
+
+    `_wait_for_profile` 과 같은 판정(가용 계정 우선)을 쓴다. 그룹에 쓸 수 있는 계정이
+    하나라도 있으면 대기할 이유가 없으므로 None 이다.
+    """
+    if not group_id:
+        return None
+    if _db_acquire_profile(group_id):
+        return None
+    return _db_seconds_until(group_id)
+
+
 async def collect_with_failover(
     source: dict,
     directory: str,
@@ -982,6 +1372,8 @@ async def collect_with_failover(
     metadata_yaml: bool = False,
     cancel_token: "CancelToken | None" = None,
     on_line=None,
+    log_info=None,
+    run_timeout: float | None = None,
 ) -> dict:
     """단일 소스 수집을 프로파일 로테이션과 유기적 한도 학습 루프로 감싼다.
 
@@ -997,6 +1389,9 @@ async def collect_with_failover(
     last_errors: list[dict] = []
     last_result: dict = {}
     group = await asyncio.to_thread(_db_group, group_id) if group_id else None
+    clearance_checked = False
+    challenge_refreshed = False
+    clearance_renewed = False
 
     while attempts <= max_failovers:
         if cancel_token is not None and cancel_token.cancelled:
@@ -1034,17 +1429,43 @@ async def collect_with_failover(
                     }
 
             command_options = list(options)
+            # SNI 기반 차단 대상 사이트는 로컬 릴레이를 경유한다. 프로파일 프록시가
+            # 있으면 뒤에서 덮어쓰므로(사용자 지정 우선) 여기서 먼저 붙인다.
+            command_options.extend(dpi_relay.extractor_option(source.get("site")))
             if profile:
                 cookie_path = browser_manager.cookie_file_path(
                     profile.get("context_dir"), profile.get("id")
                 )
                 if os.path.isfile(cookie_path):
                     command_options.extend(["--cookies", cookie_path])
-            pacing = _pacing_seconds(profile, group)
+                command_options.extend(profile_proxy_option(profile))
+                if not clearance_checked:
+                    clearance_checked = True
+                    refreshed = await _ensure_clearance(
+                        source.get("site"), profile, source.get("url")
+                    )
+                    clearance_renewed = bool((refreshed or {}).get("cleared"))
+                    if (
+                        refreshed is not None
+                        and not refreshed.get("skipped")
+                        and log_info is not None
+                    ):
+                        await log_info(
+                            source.get("id"),
+                            _clearance_message("차단 대비", refreshed),
+                        )
+                clearance_ua = clearance_user_agent(source.get("site"), profile)
+                if clearance_ua:
+                    command_options.extend(["-o", "user-agent=%s" % clearance_ua])
+            pacing_band = _pacing_band(profile, group)
             has_sleep_request = any(
                 str(opt).startswith("--sleep-request") for opt in command_options
             )
-            sr_value = None if has_sleep_request else _sleep_request_value(pacing, sleep_request)
+            sr_value = (
+                None
+                if has_sleep_request
+                else _sleep_request_value(pacing_band, sleep_request)
+            )
 
             command = build_command(
                 source.get("url"),
@@ -1067,7 +1488,10 @@ async def collect_with_failover(
                 await on_started(source.get("id"), command)
             try:
                 result = await wait_process_streaming(
-                    process, rate_limit_probe=is_rate_limit_text, on_line=on_line
+                    process,
+                    timeout=run_timeout,
+                    rate_limit_probe=is_rate_limit_text,
+                    on_line=on_line,
                 )
             finally:
                 if cancel_token is not None:
@@ -1078,6 +1502,11 @@ async def collect_with_failover(
             parsed = parse_output(result.get("stdout", ""), result.get("stderr", ""))
             errors = parsed["errors"]
             kind = classify_error(errors)
+            if result.get("rate_limited") and kind == "other":
+                # The streaming probe saw a rate-limit phrase and killed the process,
+                # so the remaining error log carries no classification. Trust the flag:
+                # downstream learning (profile and egress) keys on rate-limit kinds.
+                kind = "rate_limit"
             rate_limited = bool(result.get("rate_limited")) or kind in ("rate_limit", "short_rate")
 
             after_count = await asyncio.to_thread(utils.count_directory_files, directory, False)
@@ -1111,6 +1540,9 @@ async def collect_with_failover(
                         started_at,
                         ended_at,
                     )
+                    await asyncio.to_thread(
+                        _db_egress_success, profile["id"], usage_delta, run_seconds
+                    )
                 yaml_count = 0
                 await asyncio.to_thread(metadata.relocate_metadata, directory)
                 if metadata_yaml and metadata.is_available():
@@ -1138,8 +1570,34 @@ async def collect_with_failover(
                     _db_apply_rate_limit, profile["id"], kind, source.get("id")
                 )
                 await asyncio.to_thread(_db_group_rate_limit, group_id, profile["id"])
+                await asyncio.to_thread(
+                    _db_egress_pressure, profile["id"], kind, usage_delta
+                )
                 if log_errors is not None:
                     await log_errors(source.get("id"), rate_errors)
+                failovers.append(profile)
+                continue
+
+            if (
+                kind == "auth"
+                and profile
+                and attempts <= max_failovers
+                and not challenge_refreshed
+                and not clearance_renewed
+                and is_challenge_error(errors)
+                and clearance_required(source.get("site"))
+            ):
+                # Cloudflare 챌린지는 인증 실패가 아니다. 프로파일을 잠그면 재로그인
+                # 전까지 그 사이트가 통째로 멈추므로, 먼저 브라우저 세션으로
+                # cf_clearance 를 다시 받아 1회 재시도한다.
+                challenge_refreshed = True
+                renewed = await _ensure_clearance(
+                    source.get("site"), profile, source.get("url"), force=True
+                )
+                if log_info is not None:
+                    await log_info(
+                        source.get("id"), _clearance_message("차단 재시도", renewed)
+                    )
                 failovers.append(profile)
                 continue
 
@@ -1159,9 +1617,18 @@ async def collect_with_failover(
                 held.release()
 
     if not last_errors:
-        last_errors = [
-            {"code": None, "message": "gallery-dl exited with a non-zero status"}
-        ]
+        if last_result.get("timeout"):
+            last_errors = [
+                {
+                    "code": None,
+                    "message": "벽시계 제한 시간 초과로 수집을 중단했습니다(%.0f분)."
+                    % max(1.0, float(run_timeout or 0) / 60.0),
+                }
+            ]
+        else:
+            last_errors = [
+                {"code": None, "message": "gallery-dl exited with a non-zero status"}
+            ]
     cancelled = bool(cancel_token is not None and cancel_token.cancelled)
     return {
         "ok": False,
@@ -1174,3 +1641,188 @@ async def collect_with_failover(
         "failovers": failovers,
         "usage_delta": 0,
     }
+
+
+# ---------------------------------------------------------------------------
+# Twitter profile identity (/info 1회 조회)
+# ---------------------------------------------------------------------------
+
+TWITTER_INFO_TIMEOUT = 60
+
+_SCREEN_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
+
+_identity_locks: dict[int, asyncio.Lock] = {}
+
+
+def twitter_info_url(handle, user_id) -> str | None:
+    """프로필만 조회하는 `/info` URL.
+
+    `x.com/<handle>`(일반 URL)로 돌리면 tweets/with_replies 자식 추출기가 붙어
+    요청이 늘어난다. `/info` 는 GraphQL 1회로 끝난다(`TwitterInfoExtractor` →
+    `api.user_by_screen_name` 또는 `api.user_by_rest_id`).
+
+    숫자 id 가 있으면 id 를 먼저 쓴다. 숫자 id 는 바뀌지 않지만 핸들은 바뀌고,
+    바뀐 뒤의 옛 핸들은 **다른 사람이 선점할 수 있다**. 그 핸들로 조회하면 남의
+    계정 identity 를 받아 key 를 덮어쓰게 된다(핸들 변경을 찾으려고 만든 조회가
+    정확히 그 경우에 실패한다).
+    """
+    user_id = str(user_id or "").strip()
+    if user_id.isdigit():
+        # gallery-dl 은 숫자 id 를 `id:<rest_id>` 형태로 내부 처리한다.
+        return "https://x.com/id:%s/info" % user_id
+    handle = str(handle or "").strip().lstrip("@")
+    if _SCREEN_NAME_RE.match(handle):
+        return "https://x.com/%s/info" % handle
+    return None
+
+
+def _iter_json_docs(text):
+    """stdout 을 JSON 문서 단위로 훑는다(`output.jsonl` 여부를 모두 지원)."""
+    raw = (text or "").strip()
+    if not raw:
+        return
+    try:
+        yield json.loads(raw)
+        return
+    except ValueError:
+        pass
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line[0] not in "[{":
+            continue
+        try:
+            yield json.loads(line)
+        except ValueError:
+            continue
+
+
+def _iter_dump_records(obj):
+    """`--dump-json` 은 `[종류, 데이터]` 쌍의 목록을 낸다. 데이터 dict 만 넘긴다."""
+    if isinstance(obj, dict):
+        yield obj
+        return
+    if not isinstance(obj, (list, tuple)):
+        return
+    for item in obj:
+        if isinstance(item, dict):
+            yield item
+        elif (
+            isinstance(item, (list, tuple))
+            and len(item) == 2
+            and isinstance(item[-1], dict)
+        ):
+            yield item[-1]
+
+
+def parse_identity_dump(text) -> tuple[str | None, str | None]:
+    """`--dump-json` 출력에서 (screen_name, numeric_id) 을 뽑는다.
+
+    `/info` 는 프로필 dict 하나만 내므로 트윗 레코드(`tweet_id` 보유)는 걸러낸다.
+    """
+    for doc in _iter_json_docs(text):
+        for data in _iter_dump_records(doc):
+            if "tweet_id" in data:
+                continue
+            handle = str(data.get("name") or "").strip().lstrip("@")
+            uid = str(data.get("id") or "").strip()
+            if _SCREEN_NAME_RE.match(handle) and uid.isdigit():
+                return handle, uid
+    return None, None
+
+
+def _identity_lock(profile_id) -> asyncio.Lock:
+    lock = _identity_locks.get(profile_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _identity_locks[profile_id] = lock
+    return lock
+
+
+async def fetch_twitter_identity(
+    handle,
+    user_id=None,
+    profile_id: int | None = None,
+    group_id: int | None = None,
+    source_id: int | None = None,
+    timeout: float = TWITTER_INFO_TIMEOUT,
+) -> dict:
+    """X 에 1회 조회해 현재 핸들을 확정한다.
+
+    - 쿠키가 없거나 프로필이 쿨다운/잠금이면 **요청을 보내지 않고** 건너뛴다.
+    - 요청은 프로필 단위 잠금 안에서만 나간다(같은 계정에 2건이 겹치지 않게).
+    - 88/429 는 프로파일 학습기(`profile_apply_rate_limit`)에 기록해 이후 간격에
+      반영한다. 사용량 카운터는 건드리지 않는다 — 그 값은 "수집 폴더에 새로 생긴
+      파일 수" 기준이라 요청 1건을 더하면 페이싱 모델이 왜곡된다.
+    - 실패해도 예외를 던지지 않는다. 호출자는 디스크 메타데이터 결과를 그대로 쓴다.
+
+    Returns:
+        ``ok`` / ``attempted`` / ``skipped`` / ``handle`` / ``user_id`` /
+        ``rate_limited`` / ``errors``.
+    """
+    result = {
+        "ok": False,
+        "attempted": False,
+        "skipped": None,
+        "handle": None,
+        "user_id": None,
+        "rate_limited": False,
+        "errors": [],
+    }
+    url = twitter_info_url(handle, user_id)
+    if not url:
+        result["skipped"] = "no_identity"
+        return result
+    profile = None
+    if profile_id:
+        profile = await asyncio.to_thread(_db_acquire_single_profile, profile_id)
+    elif group_id:
+        profile = await asyncio.to_thread(_db_acquire_profile, group_id)
+    if not profile:
+        result["skipped"] = "profile_unavailable"
+        return result
+    cookie_path = browser_manager.cookie_file_path(
+        profile.get("context_dir"), profile.get("id")
+    )
+    if not os.path.isfile(cookie_path):
+        result["skipped"] = "no_cookie"
+        return result
+    command = build_command(
+        url,
+        options=["--dump-json", "--cookies", cookie_path],
+        write_info_json=False,
+    )
+
+    async with _identity_lock(profile.get("id")):
+        # 같은 계정에 요청이 몰리지 않게 최소 간격을 둔다(수집 페이싱과는 별개).
+        await asyncio.sleep(random.uniform(0.3, 1.5))
+        result["attempted"] = True
+        try:
+            process = await start_process(command)
+            raw = await wait_process_streaming(
+                process, timeout=timeout, rate_limit_probe=is_rate_limit_text
+            )
+        except FileNotFoundError:
+            result["attempted"] = False
+            result["skipped"] = "no_gallery_dl"
+            return result
+        except Exception as exc:  # pragma: no cover - 환경 의존
+            result["errors"] = [{"code": None, "message": str(exc)}]
+            return result
+
+    errors = parse_output(raw.get("stdout", ""), raw.get("stderr", ""))["errors"]
+    if raw.get("rate_limited"):
+        errors = errors or [{"code": "88", "message": "rate limit detected (code 88)"}]
+    kind = classify_error(errors)
+    result["errors"] = errors
+    if kind in ("rate_limit", "short_rate"):
+        result["rate_limited"] = True
+        await asyncio.to_thread(_db_apply_rate_limit, profile["id"], kind, source_id)
+        if group_id:
+            await asyncio.to_thread(_db_group_rate_limit, group_id, profile["id"])
+        return result
+    if raw.get("returncode") != 0 or raw.get("timeout"):
+        return result
+    found_handle, found_id = parse_identity_dump(raw.get("stdout", ""))
+    if found_handle and found_id:
+        result.update({"ok": True, "handle": found_handle, "user_id": found_id})
+    return result

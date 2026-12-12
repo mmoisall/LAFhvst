@@ -118,7 +118,20 @@
     }
   }
 
-  function e2eRequest(path, options) {
+  function headerValue(headers, name) {
+    var wanted = String(name || "").toLowerCase();
+    var keys = Object.keys(headers || {});
+    for (var i = 0; i < keys.length; i += 1) {
+      if (keys[i].toLowerCase() === wanted) {
+        return headers[keys[i]];
+      }
+    }
+    return "";
+  }
+
+  // E2E 봉투로 보내고 **원형 응답**(status/headers/body)을 돌려준다.
+  // 텍스트 파싱은 e2eRequest, 바이너리 처리는 requestBlob 이 맡는다.
+  function e2eRaw(path, options) {
     var opts = options || {};
     var index = path.indexOf("?");
     var pathname = index >= 0 ? path.slice(0, index) : path;
@@ -142,15 +155,15 @@
         redirectToPairing("expired");
         throw new Error("기기 인증이 필요합니다. 페어링을 다시 진행하세요.");
       }
-      var headerValue = "";
-      var keys = Object.keys(result.headers || {});
-      for (var i = 0; i < keys.length; i += 1) {
-        if (keys[i].toLowerCase() === "content-type") {
-          headerValue = result.headers[keys[i]];
-        }
-      }
+      return result;
+    });
+  }
+
+  function e2eRequest(path, options) {
+    return e2eRaw(path, options).then(function (result) {
+      var contentType = headerValue(result.headers, "content-type");
       var text = new window.TextDecoder().decode(result.body || new Uint8Array());
-      var data = headerValue.indexOf("application/json") >= 0 ? JSON.parse(text) : text;
+      var data = contentType.indexOf("application/json") >= 0 ? JSON.parse(text) : text;
       if (result.status < 200 || result.status >= 300) {
         var message = data && data.detail ? data.detail : (data && data.error) || ("request failed: " + result.status);
         throw new Error(message);
@@ -196,6 +209,135 @@
         return data;
       });
     });
+  }
+
+  function requestBlob(path) {
+    // 이미지·원본 미디어용. `<img src>` 는 헤더를 붙일 수 없어 원격에서 401 이 되므로,
+    // 호출부가 Blob 을 받아 objectURL 로 물려준다.
+    if (configureE2E()) {
+      return e2eRaw(path).then(function (result) {
+        if (result.status < 200 || result.status >= 300) {
+          throw new Error("request failed: " + result.status);
+        }
+        var contentType = headerValue(result.headers, "content-type") || "application/octet-stream";
+        return new window.Blob([result.body], { type: contentType });
+      });
+    }
+    var headers = {};
+    var token = deviceToken();
+    if (token) {
+      headers["Authorization"] = "Bearer " + token;
+    }
+    return fetch(BASE_URL + path, { headers: headers }).then(function (response) {
+      if (response.status === 401) {
+        setDeviceToken("");
+        clearE2ESession();
+        redirectToPairing("expired");
+        throw new Error("기기 인증이 필요합니다. 페어링을 다시 진행하세요.");
+      }
+      if (!response.ok) {
+        throw new Error("request failed: " + response.status);
+      }
+      return response.blob();
+    });
+  }
+
+  // --- 인증된 이미지 -------------------------------------------------------
+  // `<img src>` 는 Authorization 헤더를 붙일 수 없다. 원격(기기 토큰)이나 E2E 접속에서는
+  // 썸네일·원본 요청이 그대로 401 이 되어 그림이 뜨지 않는다("로딩 안 되는 이미지").
+  // 그래서 이미지 표면은 전부 이 헬퍼를 거친다: 필요하면 바이트를 받아 objectURL 로 물린다.
+  // 데스크톱(loopback)은 토큰이 없어 예전처럼 src 를 그대로 쓴다(추가 왕복 없음).
+  var MEDIA_CACHE_LIMIT = 240;
+  var mediaUrls = {};
+  var mediaOrder = [];
+  var mediaPending = {};
+
+  function mediaNeedsAuth() {
+    return Boolean(deviceToken()) || configureE2E();
+  }
+
+  function mediaUrl(path) {
+    if (!path) {
+      return Promise.reject(new Error("empty media path"));
+    }
+    if (mediaUrls[path]) {
+      return Promise.resolve(mediaUrls[path]);
+    }
+    if (mediaPending[path]) {
+      return mediaPending[path];
+    }
+    var pending = requestBlob(path).then(
+      function (blob) {
+        delete mediaPending[path];
+        var url = window.URL.createObjectURL(blob);
+        mediaUrls[path] = url;
+        mediaOrder.push(path);
+        // objectURL 은 해제 전까지 메모리에 남는다 — 화면을 오래 오가도 늘지 않게 상한을 둔다.
+        while (mediaOrder.length > MEDIA_CACHE_LIMIT) {
+          var old = mediaOrder.shift();
+          if (!old || old === path || !mediaUrls[old]) {
+            continue;
+          }
+          try {
+            window.URL.revokeObjectURL(mediaUrls[old]);
+          } catch (error) {
+            /* 해제 실패는 무시 */
+          }
+          delete mediaUrls[old];
+        }
+        return url;
+      },
+      function (error) {
+        delete mediaPending[path];
+        throw error;
+      }
+    );
+    mediaPending[path] = pending;
+    return pending;
+  }
+
+  function attachImage(img, path) {
+    if (!img) {
+      return;
+    }
+    var target = path || img.getAttribute("data-media-path") || "";
+    if (!target) {
+      return;
+    }
+    if (!mediaNeedsAuth()) {
+      img.src = target;
+      return;
+    }
+    mediaUrl(target).then(
+      function (url) {
+        img.src = url;
+      },
+      function () {
+        // 실패는 각 화면의 onerror 처리(빈 타일)가 맡는다.
+        img.src = target;
+      }
+    );
+  }
+
+  function attachImages(root) {
+    var container = root || document;
+    var imgs = container.querySelectorAll("img[data-media-path]");
+    Array.prototype.forEach.call(imgs, function (img) {
+      attachImage(img);
+    });
+  }
+
+  function releaseImages() {
+    Object.keys(mediaUrls).forEach(function (path) {
+      try {
+        window.URL.revokeObjectURL(mediaUrls[path]);
+      } catch (error) {
+        /* 해제 실패는 무시 */
+      }
+    });
+    mediaUrls = {};
+    mediaOrder = [];
+    mediaPending = {};
   }
 
   function encodeId(value) {
@@ -345,6 +487,11 @@
   window.API = {
     baseUrl: BASE_URL,
     request: request,
+    requestBlob: requestBlob,
+    mediaNeedsAuth: mediaNeedsAuth,
+    attachImage: attachImage,
+    attachImages: attachImages,
+    releaseImages: releaseImages,
     openEventStream: openEventStream,
     getDeviceToken: deviceToken,
     setDeviceToken: setDeviceToken,
@@ -385,6 +532,12 @@
     },
     notifyTest: function () {
       return request("/api/notify/test", { method: "POST", body: {} });
+    },
+    notifyRecent: function (limit) {
+      return request("/api/notify/recent?limit=" + encodeId(limit || 20));
+    },
+    notifyRecentClear: function () {
+      return request("/api/notify/recent", { method: "DELETE" });
     },
 
     getSettings: function () {
@@ -442,6 +595,9 @@
     saveSettings: function (payload) {
       return request("/api/settings", { method: "POST", body: payload });
     },
+    openGalleryConfig: function () {
+      return request("/api/settings/reveal-gallery-config", { method: "POST", body: {} });
+    },
 
     getItems: function (folderId) {
       return request("/api/explorer/items?folder_id=" + encodeId(folderId));
@@ -471,6 +627,24 @@
 
     getSource: function (id) {
       return request("/api/sources/" + encodeId(id));
+    },
+    // 과거 재조회 감사(원격 소실). limit=1 은 배지용 건수만 받는다.
+    getAudit: function (options) {
+      var opts = options || {};
+      var query = [];
+      if (opts.sourceId) query.push("source_id=" + encodeId(opts.sourceId));
+      if (opts.state) query.push("state=" + encodeURIComponent(opts.state));
+      if (opts.limit) query.push("limit=" + encodeId(opts.limit));
+      return request("/api/agent/audit" + (query.length ? "?" + query.join("&") : ""));
+    },
+    runAudit: function (sourceId) {
+      return request("/api/sources/" + encodeId(sourceId) + "/audit", { method: "POST", body: {} });
+    },
+    ignoreMissing: function (missingId) {
+      return request("/api/audit/missing/" + encodeId(missingId) + "/ignore", {
+        method: "POST",
+        body: {}
+      });
     },
     createSource: function (payload) {
       return request("/api/sources", { method: "POST", body: payload });
@@ -554,6 +728,43 @@
     },
     getProfileLearning: function (id, limit) {
       return request("/api/profiles/" + encodeId(id) + "/learning?limit=" + encodeId(limit || 30));
+    },
+    getProfilePacing: function (id, history) {
+      return request("/api/profiles/" + encodeId(id) + "/pacing?history=" + encodeId(history || 20));
+    },
+    setProfilePacing: function (id, payload) {
+      return request("/api/profiles/" + encodeId(id) + "/pacing", {
+        method: "POST",
+        body: payload || {}
+      });
+    },
+    clearProfilePacing: function (id, reason) {
+      return request(
+        "/api/profiles/" + encodeId(id) + "/pacing?reason=" + encodeURIComponent(reason || ""),
+        { method: "DELETE" }
+      );
+    },
+    getAgentPacing: function (options) {
+      var opts = options || {};
+      var query = [];
+      if (opts.profileId) {
+        query.push("profile_id=" + encodeId(opts.profileId));
+      }
+      query.push("since_event_id=" + encodeId(opts.sinceEventId || 0));
+      query.push("since_journal_id=" + encodeId(opts.sinceJournalId || 0));
+      query.push("limit=" + encodeId(opts.limit || 100));
+      return request("/api/agent/pacing?" + query.join("&"));
+    },
+    getAgentJournal: function (options) {
+      var opts = options || {};
+      var query = ["since_id=" + encodeId(opts.sinceId || 0), "limit=" + encodeId(opts.limit || 100)];
+      if (opts.profileId) {
+        query.push("profile_id=" + encodeId(opts.profileId));
+      }
+      return request("/api/agent/journal?" + query.join("&"));
+    },
+    addAgentJournal: function (payload) {
+      return request("/api/agent/journal", { method: "POST", body: payload || {} });
     },
     altStatus: function (kind, id) {
       var base = kind === "folder" ? "/api/folders/" : "/api/sources/";
@@ -646,6 +857,12 @@
       return request("/api/profile-groups/" + encodeId(id) + "/reset", {
         method: "POST",
         body: {}
+      });
+    },
+    setProfileGroupDefault: function (id, value) {
+      return request("/api/profile-groups/" + encodeId(id) + "/default", {
+        method: "POST",
+        body: { value: value !== false }
       });
     },
 

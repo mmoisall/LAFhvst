@@ -250,6 +250,20 @@ def snapshot_logs(session, *, level=None, status=None, source_id=None) -> dict:
     return {"type": "logs", "logs": [_row(row) for row in rows]}
 
 
+def snapshot_log_ids(session, ids) -> dict:
+    id_list = [int(value) for value in (ids or [])]
+    if not id_list:
+        return {"type": "logs", "logs": []}
+    rows = (
+        session.execute(
+            select(models.GdlErrorLog).where(models.GdlErrorLog.id.in_(id_list))
+        )
+        .scalars()
+        .all()
+    )
+    return {"type": "logs", "logs": [_row(row) for row in rows]}
+
+
 def _existing_id(session, cls, value):
     if not value:
         return None
@@ -280,7 +294,8 @@ def restore(trash_id: str) -> dict:
                     "folder_id": _existing_id(session, models.Folder, (item.get("source") or {}).get("folder_id")),
                     "profile_id": _existing_id(session, models.Profile, (item.get("source") or {}).get("profile_id")),
                     "profile_group_id": _existing_id(session, models.ProfileGroup, (item.get("source") or {}).get("profile_group_id")),
-                    "status": "idle",
+                    "status": models.SOURCE_STATUS_ACTIVE,
+                    "run_status": "idle",
                 })
                 session.add(source)
                 session.flush()
@@ -310,7 +325,8 @@ def restore(trash_id: str) -> dict:
                         "folder_id": id_map.get(old.get("folder_id")),
                         "profile_id": _existing_id(session, models.Profile, old.get("profile_id")),
                         "profile_group_id": _existing_id(session, models.ProfileGroup, old.get("profile_group_id")),
-                        "status": "idle",
+                        "status": models.SOURCE_STATUS_ACTIVE,
+                        "run_status": "idle",
                     })
                     session.add(row)
                     session.flush()

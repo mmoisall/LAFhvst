@@ -55,16 +55,36 @@ def _write_sheet(tmp_path, rows=None, header=None):
 
 # 1) 지역 = 태그, "미분류"는 값이 아니다 -------------------------------------
 def test_region_vocabulary_and_unclassified_is_absent():
-    assert artists.REGION_VALUES == ("한국", "일본", "중국", "기타아시아", "서양", "기타")
-    assert artists.normalize_region("한국") == "한국"
-    assert artists.normalize_region(" japan ") == "일본"
-    assert artists.normalize_region("기타아시아") == "기타아시아"
+    # 어휘 = 전 세계 국가(코드) + 대륙 + 옛 묶음. 표시 이름은 REGION_LABELS 로 뽑는다.
+    assert len(artists.REGION_VALUES) == len(set(artists.REGION_VALUES))
+    for code in ("kr", "jp", "cn", "tw", "th", "vn", "id", "ph", "us", "gb", "br", "eg"):
+        assert code in artists.REGION_COUNTRIES
+    for continent in ("asia", "europe", "africa", "north-america", "south-america", "oceania"):
+        assert continent in artists.REGION_CONTINENTS
+    assert artists.REGION_COUNTRIES["kr"][1] == "asia"
+    assert artists.REGION_LABELS["kr"] == "한국"
+    assert artists.REGION_LABELS["north-america"] == "북아메리카"
+
+    # 별칭: 한국어 이름·영어 이름·코드가 모두 같은 값으로 모인다
+    assert artists.normalize_region("한국") == "kr"
+    assert artists.normalize_region(" japan ") == "jp"
+    assert artists.normalize_region("South Korea") == "kr"
+    assert artists.normalize_region("th") == "th"
+    assert artists.normalize_region("베트남") == "vn"
+    assert artists.normalize_region("아시아") == "asia"
+    assert artists.normalize_region("기타아시아") == "asia-etc"
+
+    # 대륙만 아는 값과 "아시아인데 국가 미상"은 서로 다른 값이다
+    assert artists.region_level("asia") == "continent"
+    assert artists.region_level("asia-etc") == "country"
+    assert artists.region_continent("asia-etc") == "asia"
+
     # 미분류는 태그를 남기지 않는다 — 값 자체가 없다
     assert artists.normalize_region("미분류") is None
     assert artists.normalize_region("") is None
     assert artists.normalize_region(None) is None
     with pytest.raises(ValueError):
-        artists.normalize_region("아프리카")
+        artists.normalize_region("화성")
 
 
 def test_unclassified_means_tag_absence(session):
@@ -76,7 +96,7 @@ def test_unclassified_means_tag_absence(session):
     names = {row.name for row in artists.unclassified_artists(session)}
     assert names == {"미상작가"}
     assert artists.region_values(session, unknown) == []
-    assert artists.region_counts(session) == {"한국": 1}
+    assert artists.region_counts(session) == {"kr": 1}
 
 
 # 2) 태그 source human/auto ------------------------------------------------
@@ -90,13 +110,13 @@ def test_auto_region_tag_is_pending_and_never_overwrites_human(session):
     assert [row.name for row in artists.unclassified_artists(session)] == ["자동분류대상"]
 
     artists.approve_tag(session, proposal, commit=True)
-    assert artists.region_values(session, artist) == ["중국"]
+    assert artists.region_values(session, artist) == ["cn"]
     assert artists.pending_tags(session) == []
     assert artists.unclassified_artists(session) == []
 
     # 사람 확정이 있으면 auto 는 아무 것도 하지 않는다
     assert artists.set_region(session, artist, "일본", source="auto") is None
-    assert artists.region_values(session, artist) == ["중국"]
+    assert artists.region_values(session, artist) == ["cn"]
     assert len(artists.region_values(session, artist, source="auto")) == 0
 
 
@@ -154,7 +174,7 @@ def test_legacy_sheet_mapping(session, tmp_path):
 
     assert report["imported"] == 7
     assert report["created"] == 7
-    assert report["regions"] == {"한국": 2, "일본": 2, "서양": 1}
+    assert report["regions"] == {"kr": 2, "jp": 2, "west": 1}
     assert report["statuses"] == {"ACTIVE": 5, "ENDED": 1, "RISK": 1}
     assert [row["name"] for row in report["ambiguous"]] == ["김사쿠라"]
 
@@ -173,13 +193,13 @@ def test_legacy_sheet_mapping(session, tmp_path):
     def region_of(name):
         return artists.region_values(session, artists.get_artist(session, name))
 
-    assert region_of("김가") == ["한국"]              # a.a
-    assert region_of("さくら") == ["일본"]            # pixiv 숫자 ID → 일본계
+    assert region_of("김가") == ["kr"]              # a.a
+    assert region_of("さくら") == ["jp"]            # pixiv 숫자 ID → 일본계
     assert region_of("김사쿠라") == []                # 상충 신호 → 태그 없음
-    assert region_of("Alice") == ["서양"]             # a.c
+    assert region_of("Alice") == ["west"]             # a.c
     assert region_of("ECT작가") == []                 # aa(ECT) → 지역 없음
-    assert region_of("旧작가") == ["한국"]            # f.* → 기존 지역 유지
-    assert region_of("위험작가") == ["일본"]          # RISK 도 지역은 유지
+    assert region_of("旧작가") == ["kr"]            # f.* → 기존 지역 유지
+    assert region_of("위험작가") == ["jp"]          # RISK 도 지역은 유지
 
 
 def test_legacy_sheet_accounts_and_conflicts(session, tmp_path):
@@ -223,7 +243,7 @@ def test_legacy_sheet_column_detection_fallback(session, tmp_path):
     )
     report = artists.import_legacy_sheet(session, path)
     assert report["imported"] == 1
-    assert artists.region_values(session, artists.get_artist(session, "Bob")) == ["서양"]
+    assert artists.region_values(session, artists.get_artist(session, "Bob")) == ["west"]
 
 
 def test_legacy_category_and_account_parsing():
@@ -249,8 +269,8 @@ def test_legacy_category_and_account_parsing():
 
 
 def test_detect_asia_region_signals():
-    assert artists.detect_asia_region("さくら") == "일본"
-    assert artists.detect_asia_region("Kim", [("pixiv", "1", None)]) == "일본"
-    assert artists.detect_asia_region("김작가") == "기타아시아"
-    assert artists.detect_asia_region("Tanaka") == "기타아시아"  # 근거 없음 → 기본 기타아시아
+    assert artists.detect_asia_region("さくら") == "jp"
+    assert artists.detect_asia_region("Kim", [("pixiv", "1", None)]) == "jp"
+    assert artists.detect_asia_region("김작가") == "asia-etc"
+    assert artists.detect_asia_region("Tanaka") == "asia-etc"  # 근거 없음 → 기본 asia-etc
     assert artists.detect_asia_region("김さくら") is None          # 상충 → 애매

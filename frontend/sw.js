@@ -21,7 +21,38 @@
 // v33: db.js ?v=95 — 아이콘이 있으면 글자 배지 노드를 만들지 않는다(아이콘 뒤 글자 레이어 제거).
 // v34: db.js ?v=96 — 원격 칩 아이콘도 `/api/favicon`(서버가 호스트 캐시를 내려준다)을 쓴다.
 // v35: db.js ?v=97 — 파비콘 URL 에 `&v=2`, 기기에 남은 저해상도 응답(max-age)을 갈아낸다.
-var SHELL_CACHE = "lafhvst-shell-v37";
+// v38: db.js ?v=99 — 메뉴를 띄운 탭의 잔여 click 이 항목을 즉시 실행하던 문제 수정.
+// v39: db.js ?v=100 — 메뉴가 올라온 직후 잠깐 입력을 막고, 터치에서 항목 hover 눌림이 남지 않게 한다.
+// v40: db.js ?v=101, style.css ?v=98 — 메뉴 뒤 전면 레이어로 바깥 클릭이 페이지(행·버튼)로 새지 않게 막는다.
+// v41: db.js ?v=102 — 메뉴가 열린 동안 입력을 창 단계에서 선점해, 탭이 뒤쪽 행·썸네일로 새지 않게 한다.
+// v42: app.js ?v=86, nav.js ?v=86 — 탭 모듈을 그 탭을 처음 열 때 초기화한다(부팅 때 모든 탭의
+//      데이터를 받아오면 보이는 탭의 첫 요청이 서버 큐 뒤로 밀린다).
+// v43: api.js ?v=89, home.js ?v=86, recommend.js ?v=51 — 이미지 로딩을 공용
+//      헬퍼(API.attachImage)로 통일. 원격에서 401 로 비어 있던 DB 썸네일·라이트박스·인기 카드도 뜬다.
+// v44: db.js ?v=104 — 더블탭으로 메뉴를 띄운 뒤 다음 터치가 그 행을 끌고 가던 문제(살아남은
+//      Sortable 지연 드래그 타이머)를 메뉴를 열 때 취소한다.
+// v45: db.js ?v=106 — 상태 열이 생애주기 enum(정상/종료/계정 소실)을 보여주고 실행 상태는 run_status 로 분리.
+// v46: modals.js ?v=85, home.js ?v=87 — 소스 편집 모달에서 수집 상태를 직접 바꾸고, 중지 알림을
+//      홈 알림 이력에 남기며 새 알림은 토스트로 띄운다.
+// v47: api.js ?v=90 — 최근 알림 기록 조회/비우기 API.
+// v48: app.js ?v=87, nav.js ?v=87 — 설정 모달에서 자동 중지 소스를 정상으로 되돌리고,
+//      웹훅이 없어도 남는 최근 알림 기록과 트레이 로컬 알림 설정을 보여준다.
+// v49: app.js ?v=88 — 설정 모달의 소스 상태 목록에서 정상/종료/계정 소실을 직접 고른다.
+// v50: db.js ?v=107, style.css ?v=99 — 터치는 마지막으로 탭한 행에만 설정/수집 버튼을 띄우고,
+//      그 버튼을 누른 탭은 더블탭 판정에서 뺀다(아이패드 사파리에서 버튼 click 이 취소되던 문제).
+// v51: modals.js ?v=86, profiles.js ?v=88 — config 자격증명 사이트(e621)는 프로파일 카드에
+//      '브라우저 열기' 대신 API 키 입력 버튼을 띄운다.
+// v53: api.js ?v=92, modals.js ?v=87, profiles.js ?v=89 — 합동 프로파일도 사이트 디폴트로
+//      지정/해제하고, 디폴트가 합동이면 그 멤버 계정들로 수집한다.
+// v56: app.js ?v=91 — 설정에 이그레스 예산 게이트(켜기/끄기, 기준 비율)를 추가한다.
+// v57: home.js ?v=89 — 작업 큐에 쿨다운으로 지연된 항목을 "지연"으로 표시한다.
+// v58: db.js ?v=108, profiles.js ?v=92 — inkbunny 사이트 칩 배지·홈 링크 추가.
+// v60: recommend.js ?v=52, recommend.css ?v=51 — 썸네일 로드 실패 시 그라데이션 목업
+//      플레이트(SVG 데이터 URI)를 그리지 않고 타일 배경만 남긴다.
+// v61: 셸 프리캐시 키에서 `?v=` 쿼리를 뗀다 — index.html 은 `css/style.css?v=101` 처럼 요청하는데
+//      프리캐시는 쿼리 없이 저장해 키가 어긋났다(오프라인 셸 미스 + 캐시가 배포마다 증가).
+// v62: db.js ?v=110 — 소스 링크에서 트위터 핸들 즉시 갱신(bindTwitterLinkRefresh 를 init 에서 호출).
+var SHELL_CACHE = "lafhvst-shell-v62";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;
@@ -33,6 +64,18 @@ var SCOPE_URL = self.registration.scope;
 
 function scopeUrl(relative) {
   return new URL(relative, SCOPE_URL).href;
+}
+
+/** 셸 자산의 캐시 키: `?v=<n>` 쿼리를 떼고 저장·조회한다.
+ *
+ * index.html 은 `css/style.css?v=101` 처럼 `?v=` 로 캐시를 갈아내고, 프리캐시는 쿼리 없는 URL 로
+ * 저장한다. 쿼리가 키에 남으면 같은 파일이 요청/프리캐시에서 다른 키가 되어 오프라인 셸이 빗나가고
+ * SHELL_CACHE 가 배포마다 자란다. 셸 내용이 바뀌면 아래 SHELL_CACHE 버전을 올려 갈아낸다.
+ */
+function shellCacheKey(url) {
+  var key = new URL(url);
+  key.search = "";
+  return key.href;
 }
 
 /** 스코프를 뺀 앱 내부 경로: "/h/<host_id>/api/x" → "/api/x" (루트 스코프면 그대로). */
@@ -68,7 +111,7 @@ self.addEventListener("install", function (event) {
     caches.open(SHELL_CACHE).then(function (cache) {
       return Promise.all(
         SHELL_ASSETS.map(function (url) {
-          var target = scopeUrl(url);
+          var target = shellCacheKey(scopeUrl(url));
           return cache.add(new Request(target, { cache: "reload" })).catch(function () {
             return null; // 개별 실패는 무시한다(오프라인 셸은 최선 노력)
           });
@@ -184,15 +227,17 @@ self.addEventListener("fetch", function (event) {
     return; // API JSON 은 캐시하지 않는다(기본 네트워크 경로)
   }
   if (/^\/(css|js|icons|assets)\//.test(path)) {
+    // 요청에 붙은 `?v=` 는 캐시 키에서 뺀다(프리캐시 항목과 같은 키로 맞춘다).
+    var shellKey = shellCacheKey(request.url);
     event.respondWith(
-      caches.match(request).then(function (cached) {
+      caches.match(shellKey).then(function (cached) {
         if (cached) {
           return cached;
         }
         return fetch(request).then(function (response) {
           if (response.ok) {
             caches.open(SHELL_CACHE).then(function (cache) {
-              cache.put(request, response.clone());
+              cache.put(shellKey, response.clone());
             });
           }
           return response;

@@ -192,9 +192,19 @@
     }
     var status = byId("masterStatus");
     if (status) {
+      var siteLimits = sched.siteConcurrency || {};
+      var siteRunning = sched.siteRunning || {};
+      var siteNames = Object.keys(siteLimits).sort();
+      var siteText = siteNames.slice(0, 3).map(function (name) {
+        return name + " " + (siteRunning[name] || 0) + "/" + siteLimits[name];
+      }).join(", ");
+      if (siteNames.length > 3) {
+        siteText += " 외 " + (siteNames.length - 3);
+      }
       status.textContent =
         "스케줄러 " + (sched.enabled ? "ON" : "OFF") +
         " · 동시 " + (sched.running || 0) + "/" + (sched.maxConcurrency || 0) +
+        (siteText ? " (" + siteText + ")" : "") +
         " · 감시자 " + (watcher.running ? "ON" : "OFF") +
         (watcher.available === false ? " (미설치)" : "");
     }
@@ -246,13 +256,24 @@
       '</span>';
   }
 
+  // 쿨다운 때문에 이번 주기를 건너뛴 항목의 해제 안내. 지연 항목이 아니면 빈 문자열.
+  function deferredHint(item) {
+    if (!item || item.state !== "deferred") {
+      return "";
+    }
+    var at = String(item.resume_at || "").replace("T", " ");
+    var clock = at.length >= 16 ? at.slice(11, 16) : at;
+    return clock ? clock + " 해제 예정" : "해제 대기";
+  }
+
   function renderQueue(live) {
     var box = byId("liveQueueList");
     if (!box) {
       return;
     }
     var queue = (live && live.queue) || [];
-    var items = queue.slice();
+    var deferred = (live && live.deferred) || [];
+    var items = queue.concat(deferred);
     if (!items.length) {
       box.innerHTML = '<p class="muted">진행 중인 작업이 없습니다.</p>';
       return;
@@ -260,10 +281,15 @@
     box.innerHTML = items.map(function (item) {
       var stopping = item.stopping === true;
       var isRunning = item.state === "running";
+      var deferredUntil = deferredHint(item);
       var badge = stopping
         ? '<span class="badge">정지 중</span>'
-        : (isRunning ? '<span class="badge">진행</span>' : '<span class="badge">대기</span>');
-      var stopBtn = stopping
+        : (isRunning
+          ? '<span class="badge">진행</span>'
+          : (deferredUntil
+            ? '<span class="badge" title="' + esc(deferredUntil) + '">지연</span>'
+            : '<span class="badge">대기</span>'));
+      var stopBtn = (stopping || deferredUntil)
         ? ""
         : '<button class="btn btn-sm danger" type="button" data-stop-id="' + esc(item.id) +
           '" title="수집 정지">■</button>';
@@ -394,13 +420,23 @@
       return;
     }
     track.innerHTML = picks.map(function (p) {
-      var img = p.thumbnail;
+      // 원격(기기 토큰)에서는 `<img src>` 가 401 이라 공용 클라이언트가 blob 으로 물려준다.
       return '<a class="hot-card" href="#" data-source-id="' + p.source_id + '">' +
-        '<img class="hot-thumb" loading="lazy" src="' + esc(img) +
+        '<img class="hot-thumb" loading="lazy" data-media-path="' + esc(p.thumbnail) +
         '" alt="' + esc(p.name || "") + '" onerror="this.style.opacity=0.2">' +
         '<div class="hot-meta"><span class="hot-name">' + esc(p.name || "") + "</span>" +
         '<span class="muted">' + (p.image_count || 0) + "개</span></div></a>";
     }).join("");
+    if (window.API && window.API.attachImages) {
+      window.API.attachImages(track);
+    }
+  }
+
+  // 처음 렌더는 기준선만 잡는다 — 과거 알림을 새 것처럼 띄우지 않는다.
+  var seenAlertKeys = null;
+
+  function alertKey(alert) {
+    return String(alert.id) + "|" + String(alert.last_at || "");
   }
 
   function renderAlerts(live) {
@@ -409,6 +445,18 @@
       return;
     }
     var alerts = (live && live.recent_alerts) || [];
+    var keys = alerts.map(alertKey);
+    if (seenAlertKeys) {
+      alerts.forEach(function (alert, index) {
+        if (seenAlertKeys.indexOf(keys[index]) === -1 && window.Toast) {
+          window.Toast.show(
+            alert.message || "새 알림",
+            alert.level === "ERROR" ? "error" : "info"
+          );
+        }
+      });
+    }
+    seenAlertKeys = keys;
     if (!alerts.length) {
       box.innerHTML = '<p class="muted">알림 없음</p>';
       return;

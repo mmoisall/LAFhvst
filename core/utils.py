@@ -7,6 +7,8 @@ import threading
 import time
 from datetime import datetime, timezone
 
+from . import site_url
+
 IH_SUFFIX = ".ih"
 IIH_SUFFIX = ".iih"
 
@@ -312,13 +314,33 @@ def join_save_path(root_name: str, descendant_names) -> str:
     return os.path.normpath(base)
 
 
+#: 등급 태그 접두사 — 등급은 소스 태그 한 토큰(``rating:explicit``)으로만 저장한다.
+RATING_TAG_PREFIX = "rating:"
+
+#: 지역 태그 접두사 — 지역도 소스 태그 한 토큰(``region:kr``)으로 노출한다.
+REGION_TAG_PREFIX = "region:"
+
+#: 분류 태그 접두사 — 태그 칸에서 표기 정규화·중복 규칙을 따로 적용하는 값들.
+CLASSIFICATION_PREFIXES = (RATING_TAG_PREFIX, REGION_TAG_PREFIX)
+
+#: 단일값 분류 태그 접두사 — 태그 목록 전체에서 접두사마다 하나만 유지한다(등급).
+#: 여기 없는 분류 태그(지역)는 다중값이다 — 국가 여럿 + 파생 대륙을 그대로 둔다.
+SINGLE_VALUE_PREFIXES = (RATING_TAG_PREFIX,)
+
+#: 태그 구분자. 반각 쉼표 외에 전각 쉼표(한글 IME)와 줄바꿈도 구분자로 본다.
+TAG_SEPARATORS = re.compile(r"[,\uFF0C\n\r]+")
+
+
 def split_tags(raw) -> list[str]:
     if raw is None:
         return []
     if isinstance(raw, (list, tuple)):
-        tokens = [str(item) for item in raw]
+        chunks = [str(item) for item in raw]
     else:
-        tokens = str(raw).split(",")
+        chunks = [str(raw)]
+    tokens: list[str] = []
+    for chunk in chunks:
+        tokens.extend(TAG_SEPARATORS.split(chunk))
     return [token.strip() for token in tokens if token.strip()]
 
 
@@ -335,36 +357,114 @@ def parse_tag(token: str) -> dict:
 
 
 def parse_tags(raw) -> list[dict]:
-    return [parse_tag(token) for token in split_tags(raw)]
+    return [parse_tag(token) for token in normalize_tag_tokens(raw)]
 
 
 def tag_names(raw) -> list[str]:
     return [tag["name"] for tag in parse_tags(raw) if tag["name"]]
 
 
+def tag_prefix(token) -> str | None:
+    """분류 태그(등급·지역)의 접두사 — 해당 없으면 None. 상속 접미사는 무시한다."""
+    name = parse_tag(token)["name"].lower()
+    for prefix in CLASSIFICATION_PREFIXES:
+        if name.startswith(prefix):
+            return prefix
+    return None
+
+
+def is_rating_tag(token) -> bool:
+    """태그 토큰이 등급 태그인가 — 상속 접미사가 붙어도 접두사로 판별한다."""
+    return tag_prefix(token) == RATING_TAG_PREFIX
+
+
+def is_region_tag(token) -> bool:
+    """태그 토큰이 지역 태그인가 — 상속 접미사가 붙어도 접두사로 판별한다."""
+    return tag_prefix(token) == REGION_TAG_PREFIX
+
+
+def tag_key(token) -> str:
+    """중복 판정용 키 — 대소문자와 상속 접미사를 무시한다."""
+    return parse_tag(token)["name"].lower()
+
+
+def normalize_tag_tokens(raw) -> list[str]:
+    """저장·표시용 태그 토큰으로 정규화한다.
+
+    - 쉼표(반각/전각)·줄바꿈을 구분자로 보고 앞뒤 공백을 지운다
+    - 이름이 같으면(대소문자 무시) 먼저 나온 표기 하나만 남긴다
+    - 단일값 분류 태그(``rating:*``)는 **하나만** 남긴다 — 먼저 나온 것이 이긴다
+    - 다중값 분류 태그(``region:*``)는 여러 값을 남긴다 — 지역은 국가 여럿 + 대륙 파생
+    """
+    tokens: list[str] = []
+    seen: set[str] = set()
+    seen_prefixes: set[str] = set()
+    for token in split_tags(raw):
+        prefix = tag_prefix(token)
+        if prefix in SINGLE_VALUE_PREFIXES and prefix in seen_prefixes:
+            continue
+        key = tag_key(token)
+        if not key or key in seen:
+            continue
+        tokens.append(token)
+        seen.add(key)
+        if prefix in SINGLE_VALUE_PREFIXES:
+            seen_prefixes.add(prefix)
+    return tokens
+
+
+def join_tag_tokens(raw) -> str:
+    """태그 값을 ``tag_list`` 저장 형식(쉼표 구분 문자열)으로 만든다."""
+    return ",".join(normalize_tag_tokens(raw))
+
+
 def resolve_effective_tags(own_raw, ancestor_raws) -> list[dict]:
+    """소스 자신의 태그 + 상속 태그를 유효 태그 목록으로 만든다.
+
+    분류 태그(등급·지역)도 상속되지만, 소스가 그 접두사의 토큰을 하나라도 가지면
+    폴더 값은 상속하지 않는다 — 소스 자신의 값이 이긴다. 등급은 단일값이므로 하나만
+    남고, 지역은 여러 값을 그대로 유지한다(대륙 파생은 작가 쪽 규칙이 담당한다).
+    """
     result: list[dict] = []
     seen: set[str] = set()
+    seen_single: set[str] = set()
+    own_prefixes: set[str] = set()
 
     for tag in parse_tags(own_raw):
-        if not tag["name"] or tag["name"] in seen:
+        name = tag["name"]
+        prefix = tag_prefix(name)
+        if not name or name in seen:
             continue
-        result.append({"name": tag["name"], "inherited": False, "scope": tag["scope"]})
-        seen.add(tag["name"])
+        if prefix in SINGLE_VALUE_PREFIXES and prefix in seen_single:
+            continue
+        result.append({"name": name, "inherited": False, "scope": tag["scope"]})
+        seen.add(name)
+        if prefix:
+            own_prefixes.add(prefix)
+            if prefix in SINGLE_VALUE_PREFIXES:
+                seen_single.add(prefix)
 
     ancestors = list(ancestor_raws or [])
     total = len(ancestors)
     for index, raw in enumerate(ancestors):
         distance = total - index
         for tag in parse_tags(raw):
-            if not tag["name"] or tag["scope"] == "self":
+            name = tag["name"]
+            prefix = tag_prefix(name)
+            if not name or tag["scope"] == "self":
                 continue
             if tag["scope"] == "ih" and distance != 1:
                 continue
-            if tag["name"] in seen:
+            if name in seen:
                 continue
-            result.append({"name": tag["name"], "inherited": True, "scope": tag["scope"]})
-            seen.add(tag["name"])
+            if prefix and prefix in own_prefixes:
+                continue
+            if prefix in SINGLE_VALUE_PREFIXES and prefix in seen_single:
+                continue
+            result.append({"name": name, "inherited": True, "scope": tag["scope"]})
+            seen.add(name)
+            if prefix and prefix in SINGLE_VALUE_PREFIXES:
+                seen_single.add(prefix)
 
     return result
 
@@ -377,12 +477,44 @@ def sanitize_component(value, max_length: int | None = None) -> str:
     return text or "_"
 
 
+_URL_LIKE_RE = re.compile(r"(?i)^[a-z][a-z0-9+.-]*://")
+
+
+def twitter_directory_name(source: dict) -> str | None:
+    """``twitter - <숫자 ID> - <이름>(<핸들>)`` 을 만든다.
+
+    숫자 ID 를 폴더 이름의 기준으로 삼아 핸들·표시명이 바뀌어도 같은 폴더를 계속
+    가리킨다. ID 를 알 수 없으면 None 을 돌려주고 호출자가 옛 규칙을 쓴다.
+    """
+    handle, user_id = site_url.split_twitter_key(source.get("key"))
+    if not user_id:
+        handle, user_id = site_url.split_twitter_key(source.get("directory_key"))
+    if not user_id:
+        return None
+    raw_name = str(source.get("name") or "").strip()
+    if _URL_LIKE_RE.match(raw_name):
+        # 이름 자리에 URL 을 넣어 둔 옛 소스가 있다. 폴더 이름으로는 쓸 수 없으니 핸들로 대체한다.
+        raw_name = ""
+    display = sanitize_component(handle if not raw_name else raw_name, 50)
+    if handle:
+        handle = sanitize_component(handle, 20)
+        if display.lower() != handle.lower() and not display.lower().endswith("(" + handle.lower() + ")"):
+            display = display + "(" + handle + ")"
+    return "twitter - " + user_id + " - " + display
+
+
 def download_directory_name(source: dict) -> str:
+    site = sanitize_component(source.get("site") or "unknown", 40)
+    if site.lower() in ("twitter", "x"):
+        twitter_name = twitter_directory_name(source)
+        if twitter_name:
+            # 트위터는 이름이 ID 로 고정되므로 폴더 이름 pin 이 필요 없다. 옛 pin 이 남아
+            # 있어도 무시해야 예전 이름과 새 이름이 갈라지지 않는다.
+            return twitter_name
     # 폴더 이름 고정(pin)이 있으면 그것을 쓴다. 이름·키가 바뀌어도 실제 폴더를 계속 찾는다.
     pinned = source.get("folder_name")
     if pinned:
         return sanitize_component(pinned)
-    site = sanitize_component(source.get("site") or "unknown", 40)
     key = sanitize_component(source.get("directory_key") or source.get("key") or "-", 40)
     name = sanitize_component(source.get("name") or source.get("url") or "item", 50)
     return site + " - " + key + " - " + name

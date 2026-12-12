@@ -15,11 +15,31 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
+from datetime import datetime, timezone
 
 PRESETS: tuple[str, ...] = ("json", "text", "ntfy", "discord", "slack", "telegram")
 
+#: 이벤트별 스위치 ``(설정 키, 기본값)``. 표에 없는 이벤트(테스트 알림 등)는 항상 보낸다.
+#: 소스 자동 중지·해제는 수집 실패와 다른 사건이다 — 실패 알림을 꺼 둔 사용자도
+#: 소스가 멈췄다는 사실은 알아야 하므로 스위치를 따로 둔다.
+EVENT_TOGGLES: dict[str, tuple[str, bool]] = {
+    "success": ("notifyOnSuccess", False),
+    "error": ("notifyOnError", True),
+    "source_stop": ("notifyOnSourceStop", True),
+    "source_resume": ("notifyOnSourceStop", True),
+    # 감사(post_audit)에서 원격 소실을 확정했을 때. 수집 실패와 다른 사건이라
+    # 따로 끌 수 있게 한다.
+    "post_missing": ("notifyOnPostMissing", True),
+}
+
 #: 웹훅 요청 타임아웃(초)
 TIMEOUT_SEC = 10
+
+#: 최근 알림 기록 보관 개수
+RECENT_LIMIT = 50
+#: 한 기록에 보관할 본문 최대 길이(메모리 보호)
+RECENT_TEXT_LIMIT = 2000
 
 # ---------------------------------------------------------------------------
 # 스로틀 상태 (프로세스 메모리)
@@ -41,6 +61,115 @@ def _throttled(key: tuple[str, int | None], interval: int) -> bool:
 def _mark_sent(key: tuple[str, int | None]) -> None:
     with _throttle_lock:
         _last_sent[key] = time.monotonic()
+
+
+# ---------------------------------------------------------------------------
+# 최근 알림 기록 (프로세스 메모리, 링 버퍼)
+# ---------------------------------------------------------------------------
+
+_recent_lock = threading.Lock()
+_recent: deque[dict] = deque(maxlen=RECENT_LIMIT)
+
+
+def _utc_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _clip(value, limit: int = RECENT_TEXT_LIMIT) -> str:
+    text = str(value or "")
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _record(
+    *,
+    event: str,
+    title: str,
+    message: str,
+    source_id: int | None,
+    profile_id: int | None,
+    result: dict,
+    local: bool,
+) -> dict:
+    entry = {
+        "at": _utc_iso(),
+        "event": str(event),
+        "title": _clip(title),
+        "message": _clip(message),
+        "source_id": source_id,
+        "profile_id": profile_id,
+        "webhook": {
+            "ok": bool(result.get("ok")),
+            "skipped": result.get("skipped"),
+            "status": result.get("status"),
+            "error": result.get("error"),
+        },
+        "local": bool(local),
+    }
+    with _recent_lock:
+        _recent.append(entry)
+    return result
+
+
+def recent(limit: int = 20) -> list[dict]:
+    """최근 알림 기록(최신순). 웹훅이 꺼져 있어도 남는다."""
+    try:
+        count = int(limit)
+    except (TypeError, ValueError):
+        count = 20
+    count = max(0, min(count, RECENT_LIMIT))
+    if count == 0:
+        return []
+    with _recent_lock:
+        items = list(_recent)
+    return list(reversed(items[-count:]))
+
+
+def clear_recent() -> int:
+    """기록을 비우고 지운 개수를 반환한다."""
+    with _recent_lock:
+        count = len(_recent)
+        _recent.clear()
+    return count
+
+
+# ---------------------------------------------------------------------------
+# 로컬(트레이) 알림 훅
+# ---------------------------------------------------------------------------
+
+_local_sender = None
+_local_lock = threading.Lock()
+
+
+def set_local_sender(sender) -> None:
+    """로컬 알림 전달자를 등록한다. `sender(title, message) -> bool`.
+
+    기본값은 트레이 아이콘(`core.app_control`)이다. GUI 가 없는 콘솔 모드에서도
+    조용히 실패하도록 지연 import 한다.
+    """
+    global _local_sender
+    with _local_lock:
+        _local_sender = sender
+
+
+def _default_local_sender(title: str, message: str) -> bool:
+    try:
+        from . import app_control
+
+        return bool(app_control.app_control.notify_local(title, message))
+    except Exception:
+        return False
+
+
+def _send_local(cfg: dict, title: str, message: str) -> bool:
+    """로컬 알림 1회. 설정이 꺼져 있거나 전달자가 없으면 False."""
+    if not _as_bool(cfg.get("notifyLocal"), False):
+        return False
+    with _local_lock:
+        sender = _local_sender or _default_local_sender
+    try:
+        return bool(sender(title, message))
+    except Exception:  # 로컬 알림 실패는 알림 흐름을 막지 않는다
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -223,32 +352,53 @@ def notify(
     fields: dict | None = None,
     settings: dict | None = None,
 ) -> dict:
-    """웹훅 1건 전송. 동기 함수(호출자가 asyncio.to_thread 로 실행).
+    """알림 1건 처리. 동기 함수(호출자가 asyncio.to_thread 로 실행).
+
+    웹훅 URL 이 없어도 로컬(트레이) 알림과 최근 기록은 남는다 — 웹훅을 쓰지 않는
+    사용자도 수집 실패·자동 중지를 알아야 하기 때문이다.
 
     반환: ``{"ok", "skipped", "status", "error"}``. 예외를 던지지 않는다.
     """
     cfg = _resolve_settings(settings)
-    url = str(cfg.get("notifyWebhookUrl") or "").strip()
-    if not url:
-        return {"ok": False, "skipped": "disabled", "status": None, "error": None}
 
-    if event == "success" and not _as_bool(cfg.get("notifyOnSuccess"), False):
-        return {"ok": False, "skipped": "event-disabled", "status": None, "error": None}
-    if event == "error" and not _as_bool(cfg.get("notifyOnError"), True):
+    gate = EVENT_TOGGLES.get(str(event))
+    if gate is not None and not _as_bool(cfg.get(gate[0]), gate[1]):
         return {"ok": False, "skipped": "event-disabled", "status": None, "error": None}
 
     interval = _as_int(cfg.get("notifyMinIntervalSec"), 60)
     key = (str(event), source_id)
     if interval > 0 and _throttled(key, interval):
-        return {"ok": False, "skipped": "throttled", "status": None, "error": None}
+        return _record(
+            event=event, title=title, message=message,
+            source_id=source_id, profile_id=profile_id,
+            result={"ok": False, "skipped": "throttled", "status": None, "error": None},
+            local=False,
+        )
 
-    preset = str(cfg.get("notifyPreset") or "json")
-    payload_fields = dict(fields or {})
-    payload_fields.setdefault("source_id", source_id)
-    payload_fields.setdefault("profile_id", profile_id)
-    return _dispatch(
-        url, preset, event=event, title=title, message=message,
-        fields=payload_fields, key=key, interval=interval,
+    # 로컬 알림은 웹훅과 독립이다. 웹훅 URL 이 비어 있어도 여기서는 나간다.
+    local_sent = _send_local(cfg, title, message)
+
+    url = str(cfg.get("notifyWebhookUrl") or "").strip()
+    if not url:
+        result = {"ok": False, "skipped": "disabled", "status": None, "error": None}
+    else:
+        preset = str(cfg.get("notifyPreset") or "json")
+        payload_fields = dict(fields or {})
+        payload_fields.setdefault("source_id", source_id)
+        payload_fields.setdefault("profile_id", profile_id)
+        result = _dispatch(
+            url, preset, event=event, title=title, message=message,
+            fields=payload_fields, key=key, interval=interval,
+        )
+
+    # 웹훅이 없거나 실패해도 로컬 알림이 나갔다면 같은 억제 창을 적용한다.
+    if local_sent and interval > 0 and not result.get("ok"):
+        _mark_sent(key)
+
+    return _record(
+        event=event, title=title, message=message,
+        source_id=source_id, profile_id=profile_id,
+        result=result, local=local_sent,
     )
 
 
@@ -287,25 +437,50 @@ def notify_error(
 
 
 def send_test(*, settings: dict | None = None) -> dict:
-    """URL/프리셋을 검증하고 실제 1회 전송한다(스로틀 무시)."""
+    """URL/프리셋을 검증하고 실제 1회 전송한다(스로틀 무시).
+
+    로컬 알림도 함께 보낸다 — 웹훅을 쓰지 않는 사용자가 트레이 표시를 확인할 수
+    있도록. 웹훅이 없으면 `error="no-url"` 은 그대로 유지한다(기존 계약).
+    """
     cfg = _resolve_settings(settings)
+    title = "LAFhvst 테스트 알림"
+    message = "웹훅 설정이 정상입니다."
+    local_sent = _send_local(cfg, title, message)
     url = str(cfg.get("notifyWebhookUrl") or "").strip()
     if not url:
-        return {"ok": False, "skipped": None, "status": None, "error": "no-url"}
+        return _record(
+            event="test", title=title, message=message,
+            source_id=None, profile_id=None,
+            result={"ok": False, "skipped": None, "status": None, "error": "no-url"},
+            local=local_sent,
+        )
     if not _valid_url(url):
-        return {"ok": False, "skipped": None, "status": None, "error": "invalid-url"}
+        return _record(
+            event="test", title=title, message=message,
+            source_id=None, profile_id=None,
+            result={"ok": False, "skipped": None, "status": None, "error": "invalid-url"},
+            local=local_sent,
+        )
 
     preset = str(cfg.get("notifyPreset") or "json")
     result = _dispatch(
         url, preset,
         event="test",
-        title="LAFhvst 테스트 알림",
-        message="웹훅 설정이 정상입니다.",
+        title=title,
+        message=message,
         fields={"source_id": None, "profile_id": None},
         key=("test", None),
         interval=0,  # 스로틀 무시
     )
-    return result
+    return _record(
+        event="test",
+        title=title,
+        message=message,
+        source_id=None,
+        profile_id=None,
+        result=result,
+        local=False,
+    )
 
 
 def status() -> dict:

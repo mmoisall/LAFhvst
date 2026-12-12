@@ -171,6 +171,11 @@
         (category === "auth" || /invalid|client-id|client_secret|401/.test(text))) {
       return "deviantart";
     }
+    if (text.indexOf("gelbooru") >= 0 &&
+        (category === "auth" ||
+         /api-key|user-id|missing authentication|unauthorized|401/.test(text))) {
+      return "gelbooru";
+    }
     return null;
   }
 
@@ -182,9 +187,9 @@
       if (log.source_id) {
         actions += '<button class="btn btn-sm" type="button" data-action="retry" title="재시도">⚡ 재시도</button>';
       }
-    } else {
-      actions += '<button class="btn btn-sm" type="button" data-action="reopen" title="다시 열기">↺ 열기</button>';
     }
+    // 해결/무시된 로그를 다시 open 으로 되돌리는 API 는 없다(서버는 resolve/ignore/retry 만 지원).
+    // 예전에는 모든 비-open 행에 '열기' 버튼을 띄워 눌러도 실패 토스트만 났다 → 버튼을 두지 않는다.
     if (log.source_id) {
       actions += '<button class="btn btn-sm" type="button" data-action="locate-source" title="DB에서 이 소스 위치로 이동">📍 소스 위치</button>';
     }
@@ -342,14 +347,6 @@
       }).catch(function (error) {
         showToast(error.message || "무시 실패", "error");
       });
-    } else if (action === "reopen") {
-      window.API.request("/api/logs/" + id + "/resolve", {
-        method: "POST",
-        body: { resolution: null }
-      }).catch(function () {});
-      window.API.getLogs(filters()).then(load);
-      // reopen: set open via clear? no dedicated endpoint -> re-fetch will show resolved
-      showToast("다시 열기는 지원되지 않습니다. 재시도를 사용하세요.", "info");
     } else if (action === "retry") {
       window.API.retryLog(id).then(function (result) {
         showToast("재시도를 시작했습니다.", "info");

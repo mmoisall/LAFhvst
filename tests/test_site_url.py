@@ -48,3 +48,20 @@ def test_twitter_three_key_forms():
 def test_twitter_handle_id_hyperlink_uses_handle():
     assert site_url.make_url("twitter", "gamou131(3858529873)") == "https://x.com/gamou131"
     assert site_url.normalize_twitter_key("gamou131 (3858529873)") == "gamou131(3858529873)"
+
+
+def test_inkbunny_user_url_roundtrip():
+    assert site_url.make_url("inkbunny", "BChalk") == "https://inkbunny.net/BChalk"
+    assert site_url.url_to_site_key("https://inkbunny.net/BChalk") == ("inkbunny", "BChalk")
+    assert site_url.build("inkbunny", "BChalk") == {"url": "https://inkbunny.net/BChalk"}
+
+
+def test_inkbunny_subpaths_resolve_to_user_not_subpath():
+    assert site_url.url_to_site_key("https://inkbunny.net/gallery/BChalk") == (
+        "inkbunny",
+        "BChalk",
+    )
+    assert site_url.url_to_site_key("https://inkbunny.net/scraps/BChalk") == (
+        "inkbunny",
+        "BChalk",
+    )

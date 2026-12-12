@@ -18,7 +18,9 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    func,
     select,
+    update,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -48,6 +50,22 @@ def log_fingerprint(scope, category, error_code, message) -> str:
         ]
     )
     return hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()
+
+
+# 재시도해도 결과가 달라지지 않는 오류. 기록은 남기되 '미해결'로 쌓지 않는다.
+# (DMCA 삭제·보호 계정처럼 사이트 상태가 바뀌지 않는 한 수집이 불가능한 경우)
+PERMANENT_ERROR_PATTERNS = (
+    "media unavailable",
+    "'dmcaed'",
+    "tweets are protected",
+)
+PERMANENT_ERROR_RESOLUTION = "영구 오류 · 재시도 대상 아님"
+
+
+def is_permanent_error(message) -> bool:
+    """다시 시도해도 해결되지 않는 오류인지 판정한다."""
+    text = normalize_log_message(message).lower()
+    return any(pattern in text for pattern in PERMANENT_ERROR_PATTERNS)
 
 
 def parse_dt(value):
@@ -133,6 +151,26 @@ def with_explicit(config: dict, field: str, enabled: bool) -> dict:
 
 DEFAULT_PROFILE_STATUS = "정상"
 PROFILE_STATUS_LOCKED = "잠금"
+
+# --- 소스 생애주기 상태(단일 enum) -----------------------------------------
+# 태그/여러 컬럼이 아니라 ``sources.status`` 한 값으로만 표현한다(작가 상태와 같은 규칙).
+# 수집 실행 상태(idle/running/done/error)는 ``sources.run_status`` 로 분리했다.
+SOURCE_STATUS_ACTIVE = "ACTIVE"
+SOURCE_STATUS_ENDED = "ENDED"
+SOURCE_STATUS_DELETED = "DELETED"
+SOURCE_STATUSES = (SOURCE_STATUS_ACTIVE, SOURCE_STATUS_ENDED, SOURCE_STATUS_DELETED)
+#: 수집을 멈추는 상태. ACTIVE 만 수집 대상이다.
+SOURCE_STOPPED_STATUSES = (SOURCE_STATUS_ENDED, SOURCE_STATUS_DELETED)
+SOURCE_STATUS_REASONS = {
+    SOURCE_STATUS_ACTIVE: "정상 수집",
+    SOURCE_STATUS_ENDED: "종료·휴면 — 수집 중단",
+    SOURCE_STATUS_DELETED: "계정 소실 — 수집 중단",
+}
+#: 자동 판정(핸들 확인 실패)이 남긴 상태인지 표시하는 접두어.
+#: 수집/조회가 성공하면 이 접두어가 붙은 소실 판정만 ACTIVE 로 되돌린다 —
+#: 사람이 직접 지정한 ENDED/DELETED 는 건드리지 않는다.
+SOURCE_AUTO_STATUS_PREFIX = "auto: "
+
 DEFAULT_LEARNED_CAPACITY = 500
 DEFAULT_LEARNED_COOLDOWN_MINUTES = 15
 
@@ -162,6 +200,40 @@ GROUP_PRESSURE_THRESHOLD = 2       # 그룹 내 N개 계정이 동시에 터지�
 GROUP_BASE_COOLDOWN_MINUTES = 5
 GROUP_COOLDOWN_MAX_MINUTES = 60
 GROUP_PACE_MAX_SECONDS = 10.0
+
+# --- 이그레스(송신 IP) 공유 한도 --------------------------------------------
+# 프록시가 없으면 여러 계정이 같은 IP 로 나가므로 사이트의 카운팅 한도는 계정 수만큼
+# 늘지 않는다. 계정별 학습은 세션/인증 특성용으로 남기고, '한 이그레스가 윈도우 안에
+# 실제로 얼마까지 소화되는가'는 (사이트, 프록시) 단위로 따로 학습한다.
+EGRESS_PRESSURE_THRESHOLD = 2      # 이 시간 안에 서로 다른 N개 계정이 터지면 공유 한도
+EGRESS_PRESSURE_WINDOW_MINUTES = 10
+EGRESS_BASE_COOLDOWN_MINUTES = 5
+EGRESS_COOLDOWN_MAX_MINUTES = 60
+EGRESS_PACE_MAX_SECONDS = 10.0
+#: 학습 상한의 이 비율을 넘으면 윈도우가 돌 때까지 새 수집을 시작하지 않는다.
+#: 한도를 실제로 맞은 뒤에만 세우면 이미 초과 요청을 보낸 뒤이므로 사전에 멈춘다.
+#: 실제 값은 설정(`egressHeadroomRatio`)이 우선하고, 없을 때만 이 기본값을 쓴다.
+EGRESS_HEADROOM_RATIO = 0.9
+#: 설정 하한. 이보다 낮추면 학습 상한의 대부분을 못 쓰므로 수집이 사실상 멈춘다.
+EGRESS_HEADROOM_RATIO_MIN = 0.5
+
+# --- 페이싱 학습(요청 간격 · 랜덤 지연 · 쿨다운 패턴) ------------------------
+# 한도(learned_capacity)만 학습하던 것을 세 축으로 넓힌다.
+#   pace   : 다음 요청까지 쉬는 기본 간격(초)
+#   jitter : 그 간격을 ±비율로 흔드는 랜덤 지연 폭
+#   pattern: 터졌을 때(kind) 실제 적용한 쿨다운과 실측 회복 시간의 EMA
+PACING_MIN_SECONDS = 0.5
+PACING_MAX_SECONDS = 30.0
+DEFAULT_PACE_JITTER = 0.25         # ±25% 랜덤 지연
+PACE_JITTER_MIN = 0.05
+PACE_JITTER_MAX = 0.75
+PACE_WIDEN_RATE_LIMIT = 1.6        # 한도 초과(88) 시 간격 확대 배율
+PACE_WIDEN_SHORT = 1.25            # 단기 제한(429)은 완만하게
+PACE_WIDEN_MAX = 8.0               # 누적 확대 상한(쿨다운 백오프와 동일 취지)
+PACE_SHRINK_ON_STABLE = 0.9        # 연속 안정 시 간격 축소 배율
+PACE_JITTER_WIDEN = 1.15           # 터지면 지연 폭을 넓힌다(규칙성 회피)
+PACE_JITTER_NARROW = 0.97          # 안정적이면 폭을 조금 좁힌다
+DEFAULT_COOLDOWN_JITTER = 0.15     # 쿨다운 ±15% 기본 지터(학습으로 조정)
 
 
 class Base(DeclarativeBase):
@@ -236,7 +308,12 @@ class Source(Base):
     log_level: Mapped[str] = mapped_column(String(20), default="INFO")
     tag_list: Mapped[str] = mapped_column(Text, default="")
     memo: Mapped[str | None] = mapped_column(Text, nullable=True)
-    status: Mapped[str] = mapped_column(String(20), default="idle")
+    # 생애주기 상태 enum(ACTIVE/ENDED/DELETED). 수집 여부를 결정한다.
+    status: Mapped[str] = mapped_column(String(16), default=SOURCE_STATUS_ACTIVE)
+    status_changed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    status_reason: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    # 마지막 수집 실행 상태(idle/running/done/error). 생애주기와 무관한 일시값.
+    run_status: Mapped[str] = mapped_column(String(20), default="idle")
     recent_file_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     recent_file_mtime: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     recent_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -258,6 +335,30 @@ class Source(Base):
     last_new_file_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     upload_time_history: Mapped[str] = mapped_column(Text, default="[]")
     twitter_handle_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 핸들 확인(/info) 연속 실패 횟수. 성공하거나 수집이 성공하면 0 으로 돌아간다.
+    # 한도에 닿으면 status 를 DELETED 로 바꿔 자동 중지한다(별도 중지 컬럼 없음).
+    twitter_identity_failures: Mapped[int] = mapped_column(Integer, default=0)
+
+    # --- 과거 재조회 감사 (core/post_audit.py) ---------------------------
+    # 수집 컬럼(run_status/last_attempt_at)은 감사가 **건드리지 않는다**. 감사가
+    # 마지막 실행 시각을 갱신하면 스케줄러의 수집 간격 판정이 밀려 실제 수집이
+    # 영영 돌지 않는다. 그래서 감사 진행 상태는 전부 별도 컬럼에 둔다.
+    audit_cursor: Mapped[int] = mapped_column(Integer, default=0)
+    audit_sweeps: Mapped[int] = mapped_column(Integer, default=0)
+    audit_head_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    audit_sweep_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    audit_last_requests: Mapped[int] = mapped_column(Integer, default=0)
+    # 게시물 1건을 목록에서 확인할 때 드는 사이트 요청 수의 실측값. 사이트마다
+    # 크게 다르다(트위터·e621 은 한 요청에 수십 건, furaffinity 는 게시물당 1건).
+    audit_post_cost: Mapped[float] = mapped_column(Float, default=0.0)
+    # idle / running / unsupported. unsupported 는 목록 API 가 게시물을 돌려주지
+    # 않는 소스다(감사 불가) — 예산을 계속 태우지 않도록 7일 쉰다.
+    audit_state: Mapped[str] = mapped_column(String(20), default="idle")
+    audit_unsupported_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 로컬 인덱스(post_index)를 감사가 마지막으로 채운 시각. 색인 행이 하나도 없는
+    # 소스는 감사할 대상이 없으므로 첫 감사 때 한 번 색인하고, 다시 스캔하지 않도록
+    # 여기에 시각을 남긴다.
+    audit_indexed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
@@ -340,6 +441,17 @@ class Profile(Base):
     success_streak: Mapped[int] = mapped_column(Integer, default=0)
     observed_recovery_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_error_kind: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+    # --- 페이싱 학습 (요청 간격 · 랜덤 지연 · 쿨다운 패턴) -------------------
+    # learned_pace_seconds 0 은 '아직 관측 없음'(첫 성공에서 채운다).
+    learned_pace_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    learned_pace_jitter: Mapped[float] = mapped_column(Float, default=DEFAULT_PACE_JITTER)
+    # {"by_kind": {"rate_limit": {"samples": n, "mean_minutes": m}}, "recovery": {...},
+    #  "jitter": 0.15, "backoff_cap": 3}
+    learned_cooldown_pattern: Mapped[str] = mapped_column(Text, default="{}")
+    # 에이전트/사용자 수동 개입(JSON). 있으면 학습값보다 우선하고 만료 시 자동 무시된다.
+    pace_override: Mapped[str] = mapped_column(Text, default="")
+    pace_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     order_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
@@ -359,6 +471,8 @@ class ProfileGroup(Base):
     site: Mapped[str | None] = mapped_column(String(200), nullable=True)
     account_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
     account_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    # 사이트 디폴트는 '단일 프로파일 또는 합동 프로파일 중 하나'만 될 수 있다.
+    is_site_default: Mapped[bool] = mapped_column(Boolean, default=False)
 
     # --- 그룹(사이트) 공유 한도 조정 ---------------------------------------
     cooldown_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -376,8 +490,44 @@ class ProfileGroup(Base):
     sources: Mapped[list["Source"]] = relationship(back_populates="profile_group")
 
 
+class EgressQuota(Base):
+    """(사이트, 프록시) 단위 사이트 공유 한도 학습 상태.
+
+    프록시가 없으면 여러 계정이 같은 IP 로 나가므로 사이트 한도는 계정별로 따로
+    늘지 않는다. 계정 프로파일에는 세션/인증 특성만 남기고, '이 이그레스가 윈도우
+    안에 실제로 얼마까지 소화되는가'는 여기 한 곳에서만 학습한다.
+    """
+
+    __tablename__ = "egress_quotas"
+    __table_args__ = (
+        UniqueConstraint("site", "proxy_key", name="uq_egress_site_proxy"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    site: Mapped[str] = mapped_column(String(200), default="")
+    #: 계정 프록시(없으면 사이트 기본 프록시)의 정규화 키. 빈 값은 직접 연결(공유).
+    proxy_key: Mapped[str] = mapped_column(String(1024), default="")
+    capacity: Mapped[int] = mapped_column(Integer, default=DEFAULT_LEARNED_CAPACITY)
+    usage_count: Mapped[int] = mapped_column(Integer, default=0)
+    window_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    cooldown_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    pace_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    observations: Mapped[int] = mapped_column(Integer, default=0)
+    #: 공유 한도(같은 IP) 증거가 관측된 횟수. 0 이면 계정 한도와 구분되지 않는다.
+    pressure_streak: Mapped[int] = mapped_column(Integer, default=0)
+    last_error_kind: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    last_pressure_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
 class ProfileLearningEvent(Base):
-    """프로파일 한도/쿨다운 학습 관측 기록 (UI 학습 곡선 + 감사)."""
+    """프로파일 한도/쿨다운/페이싱 학습 관측 기록 (UI 학습 곡선 + 감사 + 에이전트 입력).
+
+    한 번의 관측에서 '무엇이 얼마나 바뀌었는지'를 before/after 로 남긴다.
+    ``actor`` 는 이 변경을 만든 주체(system=학습 루프, agent=에이전트 개입, user=수동)이고
+    ``reason`` 은 개입 사유다. 에이전트는 이 표를 커서(since_id)로 읽어 조율한다.
+    """
 
     __tablename__ = "profile_learning_events"
 
@@ -389,13 +539,38 @@ class ProfileLearningEvent(Base):
         ForeignKey("sources.id", ondelete="SET NULL"), nullable=True
     )
     kind: Mapped[str] = mapped_column(String(40), default="")
+    actor: Mapped[str] = mapped_column(String(20), default="system")
+    reason: Mapped[str] = mapped_column(Text, default="")
     usage_delta: Mapped[int] = mapped_column(Integer, default=0)
     capacity_before: Mapped[int] = mapped_column(Integer, default=0)
     capacity_after: Mapped[int] = mapped_column(Integer, default=0)
     cooldown_minutes: Mapped[int] = mapped_column(Integer, default=0)
     rate_per_hour: Mapped[float] = mapped_column(Float, default=0.0)
+    pace_before: Mapped[float] = mapped_column(Float, default=0.0)
+    pace_after: Mapped[float] = mapped_column(Float, default=0.0)
+    jitter_before: Mapped[float] = mapped_column(Float, default=0.0)
+    jitter_after: Mapped[float] = mapped_column(Float, default=0.0)
+    detail: Mapped[str] = mapped_column(Text, default="")
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class AgentJournalEntry(Base):
+    """에이전트가 읽고 남기는 조율 일지(append-only).
+
+    학습 이벤트가 '수치 변화'라면 이 표는 '판단과 근거'를 남긴다. 프로파일별 개입
+    기록과 전역 메모(profile_id 없음)를 같은 커서로 읽을 수 있게 한 곳에 모은다.
+    """
+
+    __tablename__ = "agent_journal"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    profile_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    kind: Mapped[str] = mapped_column(String(40), default="note")
+    actor: Mapped[str] = mapped_column(String(40), default="agent")
+    message: Mapped[str] = mapped_column(Text, default="")
+    payload: Mapped[str] = mapped_column(Text, default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 
@@ -446,23 +621,43 @@ class RemoteDevice(Base):
     # E2E v2(종단간 암호화): 폰 공개키(SPKI b64url)와 마지막 요청 카운터(재전송 방지)
     public_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     e2e_counter: Mapped[int] = mapped_column(Integer, default=-1)
+    # 앱이 보내는 응답 봉투의 nonce 카운터. nonce 는 이 값에서만 나오므로 재시작해도
+    # 이어져야 한다(재사용되면 릴레이가 두 봉투를 XOR 해 평문을 복구할 수 있다).
+    e2e_out_counter: Mapped[int] = mapped_column(Integer, default=-1)
+
+
+# 앱 설정은 소스/폴더 하나를 dict 로 만드는 동안에도 수십 번 조회된다
+# (`item_defaults` → `get_app_settings`). 매번 세션을 열고 전 테이블을 스캔하면
+# 소스 200개 목록이 1초 이상 걸리므로 프로세스 캐시를 둔다. 쓰기는
+# `update_app_settings` 한 곳뿐이고, 그 경로에서 캐시를 버린다.
+_settings_cache: dict | None = None
+_settings_cache_url = ""
+
+
+def invalidate_app_settings() -> None:
+    global _settings_cache
+    _settings_cache = None
 
 
 def get_app_settings() -> dict:
-    from .database import get_session
+    global _settings_cache, _settings_cache_url
+    from .database import DB_URL, get_session
 
+    if _settings_cache is not None and _settings_cache_url == DB_URL:
+        return dict(_settings_cache)
     session = get_session()
     try:
-        rows = session.execute(select(AppSetting)).scalars().all()
         result = {}
-        for row in rows:
+        for row in session.execute(select(AppSetting)).scalars().all():
             try:
                 result[row.key] = json.loads(row.value)
             except (TypeError, ValueError):
                 result[row.key] = row.value
-        return result
     finally:
         session.close()
+    _settings_cache = result
+    _settings_cache_url = DB_URL
+    return dict(result)
 
 
 def update_app_settings(values: dict) -> dict:
@@ -478,9 +673,10 @@ def update_app_settings(values: dict) -> dict:
             else:
                 row.value = encoded
         session.commit()
-        return get_app_settings()
     finally:
         session.close()
+    invalidate_app_settings()
+    return get_app_settings()
 
 
 def folder_chain(session, folder_id):
@@ -526,6 +722,15 @@ def resolve_profile_ref(own, ancestor_nodes):
     return None
 
 
+def _row_site_norm(value) -> str:
+    """행의 site 값을 비교용 사이트 이름으로 정규화한다(URL 이면 사이트명으로 푼다)."""
+    norm = site_url.normalize_site(value)
+    if norm:
+        return norm
+    site_name, _key = site_url.url_to_site_key(value or "")
+    return site_url.normalize_site(site_name)
+
+
 def default_profile_for_site(session, site) -> "Profile | None":
     """해당 사이트의 디폴트 단일 프로파일(사이트당 1개)을 찾는다."""
     norm = site_url.normalize_site(site)
@@ -539,13 +744,100 @@ def default_profile_for_site(session, site) -> "Profile | None":
         .all()
     )
     for profile in rows:
-        candidate = site_url.normalize_site(profile.site)
-        if not candidate:
-            site_name, _key = site_url.url_to_site_key(profile.site or "")
-            candidate = site_url.normalize_site(site_name)
-        if candidate and candidate == norm:
+        if _row_site_norm(profile.site) == norm:
             return profile
     return None
+
+
+def default_profile_group_for_site(session, site) -> "ProfileGroup | None":
+    """해당 사이트의 디폴트 합동 프로파일(사이트당 1개)을 찾는다."""
+    norm = site_url.normalize_site(site)
+    if not norm:
+        return None
+    rows = (
+        session.execute(
+            select(ProfileGroup)
+            .where(ProfileGroup.is_site_default.is_(True))
+            .order_by(ProfileGroup.id)
+        )
+        .scalars()
+        .all()
+    )
+    for group in rows:
+        if _row_site_norm(group.site) == norm:
+            return group
+    return None
+
+
+def site_default_profiles(session, site) -> list["Profile"]:
+    """사이트 디폴트가 가리키는 계정 후보들(단일 1개 또는 합동 프로파일 멤버 전체).
+
+    계정 하나의 쿠키가 필요한 경로(빠른 다운로드)에서 쓴다.
+    """
+    profile = default_profile_for_site(session, site)
+    if profile is not None:
+        return [profile]
+    group = default_profile_group_for_site(session, site)
+    if group is None:
+        return []
+    return sorted(
+        group.profiles,
+        key=lambda item: (item.order_index is None, item.order_index or 0, item.id),
+    )
+
+
+def session_key(context_dir, profile_id=None) -> str:
+    """context_dir(브라우저 세션) 비교용 키.
+
+    상대경로는 프로젝트 루트 기준으로 해석하고, 비어 있으면 프로파일 기본 경로를 쓴다.
+    대소문자만 다른 같은 폴더를 다른 세션으로 보지 않도록 normcase 로 맞춘다.
+    """
+    resolved = utils.resolve_context_dir(context_dir or "")
+    if not resolved and profile_id is not None:
+        resolved = utils.default_profile_dir(profile_id)
+    if not resolved:
+        return ""
+    return os.path.normcase(os.path.normpath(resolved))
+
+
+def list_session_siblings(session, profile_id) -> list[dict]:
+    """같은 세션(context_dir)을 공유하는 다른 프로파일 목록(자기 제외)."""
+    profile = session.get(Profile, profile_id)
+    if profile is None:
+        return []
+    key = session_key(profile.context_dir, profile.id)
+    if not key:
+        return []
+    siblings = []
+    for row in session.execute(select(Profile)).scalars().all():
+        if row.id == profile.id:
+            continue
+        if session_key(row.context_dir, row.id) == key:
+            siblings.append({"id": row.id, "name": row.name, "site": row.site})
+    siblings.sort(key=lambda item: item["id"])
+    return siblings
+
+
+def validate_session_share(session, site, context_dir, profile_id=None) -> None:
+    """같은 세션에 같은 사이트 계정을 중복 등록하지 못하게 막는다.
+
+    같은 context_dir 는 쿠키 파일 하나를 공유하므로, 한 세션에 같은 사이트 계정을
+    두 개 두면 그룹 동시 실행이 한 계정에 몰려 한도 학습이 무의미해진다.
+    """
+    key = session_key(context_dir, profile_id)
+    norm = site_url.normalize_site(site)
+    if not key or not norm:
+        return
+    for row in session.execute(select(Profile)).scalars().all():
+        if profile_id is not None and row.id == profile_id:
+            continue
+        if site_url.normalize_site(row.site) != norm:
+            continue
+        if session_key(row.context_dir, row.id) == key:
+            raise ValueError(
+                "'%s' 프로파일과 같은 세션(경로)에서 같은 사이트(%s)를 쓸 수 없습니다."
+                " 사이트를 바꾸거나 다른 세션 경로를 지정하세요." % (row.name or row.id, norm)
+            )
 
 
 def _nearest_ancestor_raw(ancestor_nodes, field):
@@ -629,6 +921,10 @@ def item_gdl_defaults() -> dict:
     result["sleep_request"] = _range("itemSleepRequestMin", "itemSleepRequestMax")
     result["retries"] = _num("itemRetries")
     result["timeout"] = _num("itemTimeout")
+    # 벽시계 상한(분). http-timeout 은 소켓 단위라 응답이 끊기지 않는 연결 하나에
+    # 런 전체가 매달릴 수 있다(2026-12-12 93분 정지). 0/빈값이면 무제한.
+    run_timeout = _num("itemRunTimeoutMinutes")
+    result["run_timeout"] = run_timeout if run_timeout and run_timeout > 0 else 120.0
     result["limit_rate"] = stored.get("itemLimitRate") or None
     if stored.get("itemDateBasis"):
         result["date_basis"] = str(stored.get("itemDateBasis"))
@@ -718,7 +1014,7 @@ def _compute_inherited(own, ancestor_nodes, profile_source=None, own_is_root=Fal
 
 
 def _resolve_effective_profile(session, own, ancestor_nodes, site=None) -> dict:
-    """유효 프로파일 참조: ①근접 단일 ②근접 그룹 ③사이트 디폴트 ④없음."""
+    """유효 프로파일 참조: ①근접 단일 ②근접 그룹 ③사이트 디폴트(단일 → 합동) ④없음."""
     ref = resolve_profile_ref(own, ancestor_nodes)
     if ref is not None:
         if ref[0] == "profile":
@@ -730,6 +1026,13 @@ def _resolve_effective_profile(session, own, ancestor_nodes, site=None) -> dict:
             return {
                 "profile_id": default.id,
                 "profile_group_id": None,
+                "profile_source": "site_default",
+            }
+        default_group = default_profile_group_for_site(session, site)
+        if default_group is not None:
+            return {
+                "profile_id": None,
+                "profile_group_id": default_group.id,
                 "profile_source": "site_default",
             }
     return {"profile_id": None, "profile_group_id": None, "profile_source": None}
@@ -853,6 +1156,60 @@ def source_context(session, source: Source) -> dict:
     }
 
 
+def source_status_value(status) -> str:
+    """임의 입력을 소스 상태 enum 값으로 정규화한다(모르는 값은 ACTIVE)."""
+    value = str(status or "").strip().upper()
+    return value if value in SOURCE_STATUSES else SOURCE_STATUS_ACTIVE
+
+
+def source_status_allows_collection(status) -> bool:
+    """ACTIVE 만 수집 대상이다. ENDED·DELETED 는 수집을 멈춘다."""
+    return source_status_value(status) not in SOURCE_STOPPED_STATUSES
+
+
+def _is_auto_status(source: Source) -> bool:
+    return str(source.status_reason or "").startswith(SOURCE_AUTO_STATUS_PREFIX)
+
+
+def set_source_status(session, source: Source, status, reason=None, commit: bool = False) -> bool:
+    """생애주기 상태를 바꾼다(바뀌면 True). 근거·시각을 함께 남긴다."""
+    value = str(status or "").strip().upper()
+    if value not in SOURCE_STATUSES:
+        raise ValueError("허용되지 않은 소스 상태입니다: %r" % (status,))
+    changed = (source.status or SOURCE_STATUS_ACTIVE) != value
+    if changed:
+        source.status = value
+        source.status_changed_at = _utc_naive(_utcnow())
+        source.status_reason = (reason or SOURCE_STATUS_REASONS[value])[:1024]
+    elif reason and not source.status_reason:
+        source.status_reason = reason[:1024]
+    if commit:
+        session.commit()
+    return changed
+
+
+def set_source_status_auto(session, source: Source, status, reason: str, commit: bool = False) -> bool:
+    """자동 판정으로 상태를 바꾼다. 근거에 자동 표시를 붙여 사람 지정과 구분한다."""
+    return set_source_status(
+        session, source, status, SOURCE_AUTO_STATUS_PREFIX + reason, commit=commit
+    )
+
+
+def _resume_auto_stopped_source(source: Source) -> bool:
+    """자동 판정으로 멈춘 소스를 ACTIVE 로 되돌린다(사람이 지정한 상태는 보존).
+
+    수집이나 X 조회가 성공했다는 것은 계정이 살아 있다는 뜻이다.
+    """
+    if (source.status or SOURCE_STATUS_ACTIVE) == SOURCE_STATUS_ACTIVE:
+        return False
+    if not _is_auto_status(source):
+        return False
+    source.status = SOURCE_STATUS_ACTIVE
+    source.status_changed_at = _utc_naive(_utcnow())
+    source.status_reason = SOURCE_STATUS_REASONS[SOURCE_STATUS_ACTIVE]
+    return True
+
+
 def folder_to_dict(session, folder: Folder, counts: dict | None = None) -> dict:
     context = folder_context(session, folder.id)
     sub_count = item_count = 0
@@ -913,7 +1270,10 @@ def source_to_dict(session, source: Source) -> dict:
         "cyc": source.cyc or 1,
         "log_level": source.log_level or "INFO",
         "memo": source.memo,
-        "status": source.status or "idle",
+        "status": source_status_value(source.status),
+        "status_reason": source.status_reason,
+        "status_changed_at": _iso(source.status_changed_at),
+        "run_status": source.run_status or "idle",
         "tag_list": utils.tag_names(source.tag_list),
         "effective_tags": context["effective_tags"],
         "effective_tag_list": [tag["name"] for tag in context["effective_tags"]],
@@ -939,6 +1299,7 @@ def source_to_dict(session, source: Source) -> dict:
         "last_attempt_at": _iso(source.last_attempt_at),
         "last_success_at": _iso(source.last_success_at),
         "oldest_err_at": _iso(source.oldest_err_at),
+        "next_retry_at": _iso(source_backoff_until(source)),
         "learned_upload_cycle": int(source.learned_upload_cycle or kde.DEFAULT_BASE_CYCLE_MINUTES),
         "last_new_file_at": _iso(source.last_new_file_at),
         "upload_history_count": len(kde.parse_history(source.upload_time_history)),
@@ -989,36 +1350,10 @@ def list_explorer(session, folder_id):
     )
     counts = _child_counts(session)
     source_rows = [source_to_dict(session, source) for source in sources]
-    _merge_artist_tags(session, source_rows)
     return (
         [folder_to_dict(session, folder, counts) for folder in folders],
         source_rows,
     )
-
-
-def _merge_artist_tags(session, items) -> None:
-    """탐색기 소스 항목의 태그 목록에 작가 태그(등급·지역)를 합친다 — 일괄 조회.
-
-    작가 태그도 태그이므로 별도 필드로 따로 내보내지 않고 ``effective_tags`` 에 넣는다.
-    화면·검색·정렬이 기존 태그 경로를 그대로 쓴다.
-    """
-    from . import artists
-
-    tags = artists.artist_tag_map(session)
-    for item in items:
-        site = site_url.normalize_site(item.get("site"))
-        values = tags.get((site, str(item.get("key") or "")))
-        if not values:
-            continue
-        effective = item["effective_tags"]
-        seen = {tag["name"] for tag in effective}
-        for tag in values:
-            name = str(tag.get("value") or "")
-            if not name or name in seen:
-                continue
-            seen.add(name)
-            effective.append({"name": name, "inherited": False, "scope": "artist"})
-        item["effective_tag_list"] = [tag["name"] for tag in effective]
 
 
 def _order_clause(model):
@@ -1048,6 +1383,8 @@ def get_folder(session, folder_id) -> dict | None:
 
 
 def create_folder(session, payload: dict) -> dict:
+    from . import artists
+
     defaults = item_defaults()
     folder = Folder(
         name=(payload.get("name") or "New Folder").strip(),
@@ -1056,7 +1393,7 @@ def create_folder(session, payload: dict) -> dict:
         cyc_option=int(payload.get("cyc_option") if payload.get("cyc_option") is not None else defaults.get("cyc_option") or 0),
         cyc=int(payload.get("cyc") or defaults.get("cyc") or 1),
         log_level=payload.get("log_level") or defaults.get("log_level") or "INFO",
-        tag_list=",".join(payload.get("tag_list") or []),
+        tag_list=artists.normalize_tag_list(payload.get("tag_list") or []),
         memo=payload.get("memo"),
         profile_group_id=payload.get("profile_group_id"),
         profile_id=payload.get("profile_id"),
@@ -1167,6 +1504,8 @@ def merge_directory(src, dst):
 
 
 def update_folder(session, folder_id, payload: dict) -> dict | None:
+    from . import artists
+
     folder = session.get(Folder, folder_id)
     if folder is None:
         return None
@@ -1199,7 +1538,7 @@ def update_folder(session, folder_id, payload: dict) -> dict | None:
     if payload.get("log_level") is not None:
         folder.log_level = payload["log_level"]
     if payload.get("tag_list") is not None:
-        folder.tag_list = ",".join(payload["tag_list"])
+        folder.tag_list = artists.normalize_tag_list(payload["tag_list"])
     if "memo" in payload:
         folder.memo = payload["memo"]
     if "profile_group_id" in payload:
@@ -1208,15 +1547,21 @@ def update_folder(session, folder_id, payload: dict) -> dict | None:
     if "profile_id" in payload:
         target = payload["profile_id"]
         folder.profile_id = int(target) if target is not None else None
+    # 소스와 같은 이유로 폴더 이동도 커밋 전에 한다(실패 시 롤백).
+    moved = None
+    if move_files and old_dir is not None:
+        session.flush()
+        new_dir = folder_context(session, folder.id)["save_path"]
+        move_result = _move_real_directory(old_dir, new_dir)
+        if not move_result.get("ok"):
+            session.rollback()
+            raise ValueError("폴더 이동 실패: " + str(move_result.get("error")))
+        moved = move_result
     session.commit()
     session.refresh(folder)
     result = folder_to_dict(session, folder, _child_counts(session))
-    if move_files and old_dir is not None:
-        new_dir = folder_context(session, folder_id)["save_path"]
-        move_result = _move_real_directory(old_dir, new_dir)
-        result["move"] = move_result
-        if not move_result.get("ok"):
-            raise ValueError("폴더 이동 실패: " + str(move_result.get("error")))
+    if moved is not None:
+        result["move"] = moved
     return result
 
 
@@ -1248,7 +1593,7 @@ def reset_running_status() -> int:
     session = get_session()
     try:
         result = session.execute(
-            update(Source).where(Source.status == "running").values(status="idle")
+            update(Source).where(Source.run_status == "running").values(run_status="idle")
         )
         session.commit()
         return result.rowcount or 0
@@ -1257,6 +1602,8 @@ def reset_running_status() -> int:
 
 
 def create_source(session, payload: dict) -> dict:
+    from . import artists
+
     defaults = item_defaults()
     source = Source(
         name=(payload.get("name") or "").strip(),
@@ -1269,9 +1616,10 @@ def create_source(session, payload: dict) -> dict:
         cyc_option=int(payload.get("cyc_option") if payload.get("cyc_option") is not None else defaults.get("cyc_option") or 0),
         cyc=int(payload.get("cyc") or defaults.get("cyc") or 1),
         log_level=payload.get("log_level") or defaults.get("log_level") or "INFO",
-        tag_list=",".join(payload.get("tag_list") or []),
+        tag_list=artists.normalize_tag_list(payload.get("tag_list") or []),
         memo=payload.get("memo"),
-        status=payload.get("status") or "idle",
+        status=SOURCE_STATUS_ACTIVE,
+        run_status="idle",
         recent_file_date=parse_dt(payload.get("recent_file_date")),
         recent_run_at=parse_dt(payload.get("recent_run_at")),
         oldest_err_at=parse_dt(payload.get("oldest_err_at")),
@@ -1286,12 +1634,16 @@ def create_source(session, payload: dict) -> dict:
     if not source.name:
         source.name = source.url
     session.add(source)
+    session.flush()
+    artists.sync_source_tags(session, source)
     session.commit()
     session.refresh(source)
     return source_to_dict(session, source)
 
 
 def update_source(session, source_id, payload: dict) -> dict | None:
+    from . import artists
+
     source = session.get(Source, source_id)
     if source is None:
         return None
@@ -1325,11 +1677,15 @@ def update_source(session, source_id, payload: dict) -> dict | None:
     if payload.get("log_level") is not None:
         source.log_level = payload["log_level"]
     if payload.get("tag_list") is not None:
-        source.tag_list = ",".join(payload["tag_list"])
+        source.tag_list = artists.normalize_tag_list(payload["tag_list"])
     if "memo" in payload:
         source.memo = payload["memo"]
     if payload.get("status") is not None:
-        source.status = payload["status"]
+        set_source_status(session, source, payload["status"])
+        # 사람이 정상을 골랐으면 연속 실패 이력을 지운다. 남겨 두면 다음 실패 1회에
+        # 곧바로 다시 자동 중지된다(한도를 새로 준다).
+        if source_status_value(source.status) == SOURCE_STATUS_ACTIVE:
+            source.twitter_identity_failures = 0
     if payload.get("recent_file_date") is not None:
         source.recent_file_date = parse_dt(payload["recent_file_date"])
     if payload.get("recent_run_at") is not None:
@@ -1346,15 +1702,27 @@ def update_source(session, source_id, payload: dict) -> dict | None:
         source.learned_upload_cycle = max(1, int(payload["learned_upload_cycle"]))
     if not source.name:
         source.name = source.url
+    if any(field in payload for field in ("name", "site", "key", "tag_list")):
+        artists.sync_source_tags(session, source)
+    # 폴더 이동은 커밋 **전에** 한다. 커밋 뒤에 옮기면 이동 실패(대상 존재·권한·잠금)
+    # 시 DB 는 새 경로, 파일은 옛 경로에 남아 조용히 갈라진다.
+    moved = None
+    if move_files and old_dir is not None:
+        session.flush()
+        new_dir = utils.build_download_directory(
+            source_context(session, source)["save_path"],
+            {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "folder_name": source.folder_name, "name": source.name or source.url, "url": source.url},
+        )
+        move_result = _move_real_directory(old_dir, new_dir)
+        if not move_result.get("ok"):
+            session.rollback()
+            raise ValueError("소스 폴더 이동 실패: " + str(move_result.get("error")))
+        moved = move_result
     session.commit()
     session.refresh(source)
     result = source_to_dict(session, source)
-    if move_files and old_dir is not None:
-        new_dir = result.get("download_directory")
-        move_result = _move_real_directory(old_dir, new_dir)
-        result["move"] = move_result
-        if not move_result.get("ok"):
-            raise ValueError("소스 폴더 이동 실패: " + str(move_result.get("error")))
+    if moved is not None:
+        result["move"] = moved
     return result
 
 
@@ -1544,7 +1912,55 @@ def mark_run_started(session, source_id, when=None) -> dict | None:
     if source is None:
         return None
     source.last_attempt_at = when or _now()
-    source.status = "running"
+    source.run_status = "running"
+    session.commit()
+    session.refresh(source)
+    return source_to_dict(session, source)
+
+
+def mark_run_skipped(session, source_id, resume_at=None, defer_minutes: int = 30) -> dict | None:
+    """수집을 건너뛴 시도를 기록하고 다음 시도를 미룬다.
+
+    잠긴 프로필(재로그인 대기)이라 쿠키 없이 실행하지 않은 경우, 시도 시각을 남기지
+    않으면 스케줄러가 `last_attempt_at` 을 갱신하지 못해 30초 틱마다 같은 소스를 다시
+    큐에 넣는다(하루 2,880회 헛시도, 슬롯 점유). 백오프를 걸어 잠금 해제 시각까지
+    조용히 기다린다. 백오프는 수동 수집에는 영향을 주지 않는다.
+    """
+    source = session.get(Source, source_id)
+    if source is None:
+        return None
+    now = _now()
+    source.last_attempt_at = now
+    if source.run_status == "running":
+        source.run_status = "idle"
+    until = parse_dt(resume_at)
+    if until is None or until <= now:
+        until = now + timedelta(minutes=max(1, int(defer_minutes or 30)))
+    config = _load_json(source.config)
+    config[BACKOFF_KEY] = {
+        "failures": 0,
+        "minutes": max(1, int((until - now).total_seconds() / 60)),
+        "next_at": _iso(until),
+        "reason": "profile_locked",
+    }
+    source.config = _dump_json(config)
+    session.commit()
+    session.refresh(source)
+    return source_to_dict(session, source)
+
+
+def mark_run_cancelled(session, source_id, when=None) -> dict | None:
+    """취소된 런을 종료 상태로 정리한다.
+
+    취소 분기가 `run_status` 를 그대로 두면 UI 는 앱을 재시작할 때까지 그 소스를
+    "수집 중"으로 표시한다(`reset_running_status` 가 기동 시에만 고친다).
+    """
+    source = session.get(Source, source_id)
+    if source is None:
+        return None
+    source.last_attempt_at = when or _now()
+    if source.run_status == "running":
+        source.run_status = "idle"
     session.commit()
     session.refresh(source)
     return source_to_dict(session, source)
@@ -1556,12 +1972,19 @@ def mark_source_success(session, source_id, mtime=None, when=None) -> dict | Non
     if source is None:
         return None
     now = when or _now()
-    source.status = "done"
+    source.run_status = "done"
+    # 수집이 성공했다는 것은 핸들이 유효하다는 뜻이다 → 핸들 확인 실패 이력을 지우고,
+    # 자동 판정으로 멈춘 상태(계정 소실)도 되돌린다.
+    source.twitter_identity_failures = 0
+    _resume_auto_stopped_source(source)
     source.last_success_at = now
     source.recent_run_at = mtime or now
     if mtime is not None:
         source.recent_file_mtime = mtime
         source.recent_file_date = mtime
+    config = _load_json(source.config)
+    if config.pop(BACKOFF_KEY, None) is not None:
+        source.config = _dump_json(config)
     session.commit()
     session.refresh(source)
     return source_to_dict(session, source)
@@ -1572,30 +1995,117 @@ def mark_source_failure(session, source_id, errors, category=None) -> dict | Non
     if source is None:
         return None
     now = _utcnow()
-    source.status = "error"
+    source.run_status = "error"
     if source.oldest_err_at is None:
         source.oldest_err_at = now
     entries = errors or [{"code": None, "message": "gallery-dl exited with a non-zero status"}]
     scope = "source" if source_id is not None else "system"
+    # 이번 호출에서 만진 행. 커밋 전에는 SELECT 로 보이지 않으므로(자동 flush 없음)
+    # 같은 실행에 같은 오류가 두 번 들어오면 행이 두 개 생긴다. 그 중복을 여기서 막는다.
+    touched: dict[str, GdlErrorLog] = {}
     for entry in entries:
         code = entry.get("code")
         message = entry.get("message") or ""
-        session.add(
-            GdlErrorLog(
-                source_id=source_id,
-                error_code=code,
-                message=message,
-                created_at=now,
-                last_at=now,
-                level="ERROR",
-                scope=scope,
-                category=category or "",
-                fingerprint=log_fingerprint(scope, category or "", code, message),
+        fingerprint = log_fingerprint(scope, category or "", code, message)
+        permanent = is_permanent_error(message)
+        pending = touched.get(fingerprint)
+        if pending is not None:
+            pending.repeat_count = int(pending.repeat_count or 1) + 1
+            pending.last_at = now
+            continue
+        existing = (
+            session.execute(
+                select(GdlErrorLog)
+                .where(GdlErrorLog.fingerprint == fingerprint)
+                .where(GdlErrorLog.source_id == source_id)
+                .order_by(GdlErrorLog.id.desc())
+                .limit(1)
             )
+            .scalars()
+            .first()
         )
+        # 같은 오류가 이미 남아 있으면(미해결이거나 영구 오류) 행을 늘리지 않고
+        # 반복 횟수만 올린다. 차단된 사이트가 매 주기 같은 오류로 실패하며
+        # 로그를 수천 건 쌓는 것을 막는다.
+        if existing is not None and (permanent or existing.status == "open"):
+            existing.repeat_count = int(existing.repeat_count or 1) + 1
+            existing.last_at = now
+            touched[fingerprint] = existing
+            continue
+        row = GdlErrorLog(
+            source_id=source_id,
+            error_code=code,
+            message=message,
+            created_at=now,
+            last_at=now,
+            level="ERROR",
+            scope=scope,
+            category=category or "",
+            fingerprint=fingerprint,
+        )
+        if permanent:
+            row.status = "resolved"
+            row.resolved_at = now
+            row.resolution = PERMANENT_ERROR_RESOLUTION
+        session.add(row)
+        touched[fingerprint] = row
     session.commit()
     session.refresh(source)
     return source_to_dict(session, source)
+
+
+BACKOFF_KEY = "__backoff"
+BACKOFF_BASE_MINUTES = 60
+BACKOFF_MAX_MINUTES = 24 * 60
+
+
+def source_backoff_until(source) -> datetime | None:
+    """백오프로 미뤄둔 다음 재시도 시각. 없으면 None."""
+    state = _load_json(getattr(source, "config", None)).get(BACKOFF_KEY)
+    if not isinstance(state, dict):
+        return None
+    return parse_dt(state.get("next_at"))
+
+
+def note_source_failure_backoff(session, source_id, reason=None) -> dict | None:
+    """연속 실패를 누적해 스케줄러의 다음 재시도를 지수 백오프로 미룬다.
+
+    차단(403 Challenge·연결 리셋)이나 인증 실패처럼 매 주기 반복되는 실패가
+    로그와 요청만 쌓이게 두지 않기 위해서다. 수동 수집은 백오프를 무시한다.
+    """
+    source = session.get(Source, source_id)
+    if source is None:
+        return None
+    config = _load_json(source.config)
+    state = config.get(BACKOFF_KEY)
+    previous = int(state.get("failures") or 0) if isinstance(state, dict) else 0
+    failures = previous + 1
+    minutes = min(BACKOFF_MAX_MINUTES, BACKOFF_BASE_MINUTES * (2 ** min(failures - 1, 8)))
+    entry = {
+        "failures": failures,
+        "minutes": minutes,
+        "next_at": _iso(_now() + timedelta(minutes=minutes)),
+    }
+    if reason:
+        entry["reason"] = str(reason)[:200]
+    config[BACKOFF_KEY] = entry
+    source.config = _dump_json(config)
+    session.commit()
+    return entry
+
+
+def clear_source_backoff(session, source_id) -> bool:
+    """수집에 성공하면 백오프를 해제한다."""
+    source = session.get(Source, source_id)
+    if source is None:
+        return False
+    config = _load_json(source.config)
+    if BACKOFF_KEY not in config:
+        return False
+    config.pop(BACKOFF_KEY, None)
+    source.config = _dump_json(config)
+    session.commit()
+    return True
 
 
 def list_all_sources(session) -> list[dict]:
@@ -1724,6 +2234,90 @@ def set_source_cycle(session, source_id, cycle) -> dict | None:
 # ---------------------------------------------------------------------------
 
 
+def _clamp_float(value, low, high) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return float(low)
+    return max(float(low), min(float(high), number))
+
+
+def _cooldown_pattern(profile: Profile) -> dict:
+    """쿨다운 패턴(종류별 적용 시간 · 실측 회복 · 지터 · 백오프 상한) JSON."""
+    pattern = _load_json(getattr(profile, "learned_cooldown_pattern", None))
+    pattern.setdefault("by_kind", {})
+    pattern.setdefault("recovery", {"samples": 0, "mean_minutes": 0.0})
+    pattern["jitter"] = round(
+        _clamp_float(pattern.get("jitter", DEFAULT_COOLDOWN_JITTER), 0.0, 0.6), 3
+    )
+    pattern["backoff_cap"] = int(
+        pattern.get("backoff_cap", COOLDOWN_BACKOFF_MAX_EXPONENT) or COOLDOWN_BACKOFF_MAX_EXPONENT
+    )
+    return pattern
+
+
+def _load_pace_override(profile: Profile, now=None) -> dict | None:
+    """유효한 수동 개입(override). 만료됐으면 None(비활성)."""
+    raw = _load_json(getattr(profile, "pace_override", None))
+    if not raw:
+        return None
+    now = now or _now()
+    expires = _naive(parse_dt(raw.get("expires_at")))
+    if expires is not None and expires <= now:
+        return None
+    return raw
+
+
+def _pace_band(pace: float, jitter: float) -> list[float]:
+    """pace ± jitter 를 gallery-dl --sleep-request 가 받는 (min,max) 범위로."""
+    pace = _clamp_float(pace, 0.0, PACING_MAX_SECONDS)
+    if pace <= 0:
+        return [0.0, 0.0]
+    jitter = _clamp_float(jitter, PACE_JITTER_MIN, PACE_JITTER_MAX)
+    low = max(PACING_MIN_SECONDS, pace * (1.0 - jitter))
+    high = min(PACING_MAX_SECONDS, pace * (1.0 + jitter))
+    if high < low:
+        high = low
+    return [round(low, 3), round(high, 3)]
+
+
+def _pace_state(profile: Profile, now=None) -> dict:
+    """학습값 + 수동 개입을 합친 '실효 페이싱' 상태(API/실행기 공용)."""
+    now = now or _now()
+    learned_pace = max(0.0, float(getattr(profile, "learned_pace_seconds", 0.0) or 0.0))
+    learned_jitter = _clamp_float(
+        getattr(profile, "learned_pace_jitter", DEFAULT_PACE_JITTER)
+        if getattr(profile, "learned_pace_jitter", None) is not None
+        else DEFAULT_PACE_JITTER,
+        PACE_JITTER_MIN,
+        PACE_JITTER_MAX,
+    )
+    override = _load_pace_override(profile, now)
+    pace = learned_pace
+    jitter = learned_jitter
+    source = "learned" if learned_pace > 0 else "default"
+    if override:
+        if override.get("pace_seconds") is not None:
+            pace = _clamp_float(override["pace_seconds"], 0.0, PACING_MAX_SECONDS)
+            source = "override"
+        if override.get("jitter") is not None:
+            jitter = _clamp_float(override["jitter"], PACE_JITTER_MIN, PACE_JITTER_MAX)
+            source = "override"
+    pattern = _cooldown_pattern(profile)
+    return {
+        "learned_pace_seconds": round(learned_pace, 3),
+        "learned_pace_jitter": round(learned_jitter, 3),
+        "pace_seconds": round(pace, 3),
+        "pace_jitter": round(jitter, 3),
+        "pace_band": _pace_band(pace, jitter),
+        "pace_source": source,
+        "pace_override": override,
+        "pace_updated_at": _iso(getattr(profile, "pace_updated_at", None)),
+        "cooldown_jitter": pattern["jitter"],
+        "cooldown_pattern": pattern,
+    }
+
+
 def profile_to_dict(session, profile: Profile) -> dict:
     now = _now()
     cooldown = _naive(profile.cooldown_until)
@@ -1737,7 +2331,7 @@ def profile_to_dict(session, profile: Profile) -> dict:
     probe_at = _naive(profile.cooldown_probe_at)
     locked = _naive(profile.locked_until)
     locked_seconds = int((locked - now).total_seconds()) if locked and locked > now else 0
-    return {
+    result = {
         "id": profile.id,
         "name": profile.name,
         "site": profile.site,
@@ -1776,20 +2370,51 @@ def profile_to_dict(session, profile: Profile) -> dict:
         "order_index": profile.order_index,
         "created_at": _iso(profile.created_at),
     }
+    result.update(_pace_state(profile, now))
+    return result
+
+
+def _attach_session_sharing(items) -> None:
+    """프로파일 dict 목록에 같은 세션(context_dir)을 공유하는 프로파일 정보를 붙인다."""
+    buckets: dict[str, list[dict]] = {}
+    for item in items:
+        buckets.setdefault(session_key(item.get("context_dir"), item.get("id")), []).append(item)
+    for key, bucket in buckets.items():
+        for item in bucket:
+            siblings = []
+            if key:
+                siblings = [
+                    {"id": other["id"], "name": other.get("name"), "site": other.get("site")}
+                    for other in bucket
+                    if other["id"] != item["id"]
+                ]
+            item["session_shared_with"] = siblings
+            item["session_shared"] = bool(siblings)
 
 
 def list_profiles(session) -> list[dict]:
     rows = (
         session.execute(select(Profile).order_by(*_order_clause(Profile))).scalars().all()
     )
-    return [profile_to_dict(session, row) for row in rows]
+    items = [profile_to_dict(session, row) for row in rows]
+    _attach_session_sharing(items)
+    return items
+
+
+def _profile_with_sharing(session, profile) -> dict:
+    """단일 프로파일 dict + 같은 세션 공유 정보(API 응답용)."""
+    item = profile_to_dict(session, profile)
+    siblings = list_session_siblings(session, profile.id)
+    item["session_shared_with"] = siblings
+    item["session_shared"] = bool(siblings)
+    return item
 
 
 def get_profile(session, profile_id) -> dict | None:
     profile = session.get(Profile, profile_id)
     if profile is None:
         return None
-    return profile_to_dict(session, profile)
+    return _profile_with_sharing(session, profile)
 
 
 def create_profile(session, payload: dict) -> dict:
@@ -1807,16 +2432,20 @@ def create_profile(session, payload: dict) -> dict:
         ),
     )
     session.add(profile)
-    session.commit()
-    session.refresh(profile)
+    session.flush()
+    if not profile.context_dir:
+        profile.context_dir = utils.normalize_context_dir(utils.default_profile_dir(profile.id))
+    try:
+        validate_session_share(session, profile.site, profile.context_dir, profile.id)
+    except ValueError:
+        session.rollback()
+        raise
     profile.window_started_at = _now()
     profile.capacity_lo = profile.learned_capacity
     profile.capacity_hi = profile.learned_capacity
-    if not profile.context_dir:
-        profile.context_dir = utils.normalize_context_dir(utils.default_profile_dir(profile.id))
     session.commit()
     session.refresh(profile)
-    return profile_to_dict(session, profile)
+    return _profile_with_sharing(session, profile)
 
 
 def update_profile(session, profile_id, payload: dict) -> dict | None:
@@ -1847,25 +2476,96 @@ def update_profile(session, profile_id, payload: dict) -> dict | None:
         profile.consecutive_errors = max(0, int(payload["consecutive_errors"]))
     if payload.get("learned_rate_per_hour") is not None:
         profile.learned_rate_per_hour = max(0.0, float(payload["learned_rate_per_hour"]))
+    pace_before = (
+        round(float(profile.learned_pace_seconds or 0.0), 3),
+        round(float(profile.learned_pace_jitter or DEFAULT_PACE_JITTER), 3),
+    )
+    if payload.get("learned_pace_seconds") is not None:
+        profile.learned_pace_seconds = round(
+            _clamp_float(payload["learned_pace_seconds"], 0.0, PACING_MAX_SECONDS), 3
+        )
+        profile.pace_updated_at = _now()
+    if payload.get("learned_pace_jitter") is not None:
+        profile.learned_pace_jitter = round(
+            _clamp_float(payload["learned_pace_jitter"], PACE_JITTER_MIN, PACE_JITTER_MAX), 3
+        )
+        profile.pace_updated_at = _now()
+    pace_after = (
+        round(float(profile.learned_pace_seconds or 0.0), 3),
+        round(float(profile.learned_pace_jitter or DEFAULT_PACE_JITTER), 3),
+    )
+    if pace_after != pace_before:
+        # 편집에서 학습값을 직접 고친 경우도 누가/언제 바꿨는지 남긴다(에이전트 감사 근거).
+        _record_learning_event(
+            session,
+            profile,
+            kind="pace_seed",
+            actor="user",
+            reason="프로파일 편집에서 간격/지터 직접 지정",
+            pace_before=pace_before[0],
+            pace_after=pace_after[0],
+            jitter_before=pace_before[1],
+            jitter_after=pace_after[1],
+            cooldown_minutes=int(profile.learned_cooldown_minutes or 0),
+            rate_per_hour=profile.learned_rate_per_hour or 0.0,
+            detail={"pace_band": _pace_band(pace_after[0], pace_after[1])},
+            ended_at=_now(),
+        )
+        journal_add(
+            session,
+            profile_id=profile.id,
+            kind="pace_seed",
+            actor="user",
+            message="프로파일 편집에서 간격/지터 직접 지정",
+            payload={
+                "pace_before": pace_before[0],
+                "pace_after": pace_after[0],
+                "jitter_before": pace_before[1],
+                "jitter_after": pace_after[1],
+            },
+        )
     if "cooldown_until" in payload:
         profile.cooldown_until = parse_dt(payload["cooldown_until"])
     if "group_ids" in payload:
         _assign_profile_groups(session, profile, payload["group_ids"])
     if payload.get("is_site_default") is not None:
         _mark_site_default(session, profile, bool(payload["is_site_default"]))
+    if "site" in payload or payload.get("context_dir") is not None:
+        # 세션 공유는 '사이트 1개 = 계정 1개' 전제를 깨지 않도록 이 두 필드가 바뀔 때만 검사한다.
+        try:
+            validate_session_share(session, profile.site, profile.context_dir, profile.id)
+        except ValueError:
+            session.rollback()
+            raise
     session.commit()
     session.refresh(profile)
-    return profile_to_dict(session, profile)
+    return _profile_with_sharing(session, profile)
+
+
+def _clear_site_defaults(session, norm: str, *, profile_id=None, group_id=None) -> None:
+    """같은 사이트의 다른 디폴트(단일 프로파일·합동 프로파일)를 모두 해제한다."""
+    for other in session.execute(select(Profile)).scalars().all():
+        if other.id != profile_id and _row_site_norm(other.site) == norm:
+            other.is_site_default = False
+    for other in session.execute(select(ProfileGroup)).scalars().all():
+        if other.id != group_id and _row_site_norm(other.site) == norm:
+            other.is_site_default = False
 
 
 def _mark_site_default(session, profile: Profile, value: bool) -> None:
-    """사이트당 1개만 디폴트가 되도록 같은 사이트의 다른 프로파일을 해제."""
+    """사이트당 1개만 디폴트가 되도록 같은 사이트의 다른 프로파일·합동 프로파일을 해제."""
     norm = site_url.normalize_site(profile.site)
     if value and norm:
-        for other in session.execute(select(Profile)).scalars().all():
-            if other.id != profile.id and site_url.normalize_site(other.site) == norm:
-                other.is_site_default = False
+        _clear_site_defaults(session, norm, profile_id=profile.id)
     profile.is_site_default = bool(value and norm)
+
+
+def _mark_group_site_default(session, group: ProfileGroup, value: bool) -> None:
+    """합동 프로파일을 사이트 디폴트로 지정/해제(같은 사이트의 단일 디폴트도 해제)."""
+    norm = site_url.normalize_site(group.site)
+    if value and norm:
+        _clear_site_defaults(session, norm, group_id=group.id)
+    group.is_site_default = bool(value and norm)
 
 
 def set_site_default(session, profile_id, value=True) -> dict | None:
@@ -1876,6 +2576,16 @@ def set_site_default(session, profile_id, value=True) -> dict | None:
     session.commit()
     session.refresh(profile)
     return profile_to_dict(session, profile)
+
+
+def set_group_site_default(session, group_id, value=True) -> dict | None:
+    group = session.get(ProfileGroup, group_id)
+    if group is None:
+        return None
+    _mark_group_site_default(session, group, bool(value))
+    session.commit()
+    session.refresh(group)
+    return profile_group_to_dict(session, group)
 
 
 def delete_profile(session, profile_id) -> bool:
@@ -1919,14 +2629,25 @@ def profile_group_to_dict(session, group: ProfileGroup) -> dict:
     now = _now()
     cooldown = _naive(group.cooldown_until)
     cooldown_seconds = int((cooldown - now).total_seconds()) if cooldown and cooldown > now else 0
+    # 계정이 모두 같은 이그레스(사이트 + 프록시)면 그 공유 한도를 함께 보여준다.
+    keys = {egress_key(profile) for profile in group.profiles}
+    egress = None
+    if len(keys) == 1:
+        site, proxy_key = next(iter(keys))
+        quota = _find_egress_quota(session, site, proxy_key)
+        if quota is not None:
+            egress = egress_quota_to_dict(session, quota)
+            egress["members"] = len(group.profiles)
     return {
         "id": group.id,
         "name": group.name,
         "site": group.site,
         "account_key": group.account_key,
         "account_url": group.account_url,
+        "is_site_default": bool(group.is_site_default),
         "profile_ids": [profile.id for profile in group.profiles],
         "profiles": [profile_to_dict(session, profile) for profile in group.profiles],
+        "egress": egress,
         "cooldown_until": _iso(group.cooldown_until),
         "cooldown_seconds": max(0, cooldown_seconds),
         "in_cooldown": cooldown_seconds > 0,
@@ -1968,6 +2689,9 @@ def create_profile_group(session, payload: dict) -> dict:
         group.cooldown_until = parse_dt(payload.get("cooldown_until"))
     group.profiles = _load_profiles(session, payload.get("profile_ids"))
     session.add(group)
+    session.flush()
+    if payload.get("is_site_default"):
+        _mark_group_site_default(session, group, True)
     session.commit()
     session.refresh(group)
     return profile_group_to_dict(session, group)
@@ -1995,6 +2719,8 @@ def update_profile_group(session, group_id, payload: dict) -> dict | None:
         group.cooldown_until = parse_dt(payload.get("cooldown_until"))
     if "profile_ids" in payload:
         group.profiles = _load_profiles(session, payload["profile_ids"])
+    if payload.get("is_site_default") is not None:
+        _mark_group_site_default(session, group, bool(payload["is_site_default"]))
     session.commit()
     session.refresh(group)
     return profile_group_to_dict(session, group)
@@ -2006,6 +2732,17 @@ def reset_profile_group(session, group_id) -> dict | None:
         return None
     group.cooldown_until = None
     group.pace_seconds = 0.0
+    # 계정이 같은 이그레스(사이트 + 프록시)를 쓰면 그 IP 차단도 함께 푼다.
+    now = _now()
+    for key in {egress_key(profile) for profile in group.profiles}:
+        quota = _find_egress_quota(session, key[0], key[1])
+        if quota is None:
+            continue
+        quota.cooldown_until = None
+        quota.pace_seconds = 0.0
+        quota.usage_count = 0
+        quota.window_started_at = now
+        quota.updated_at = now
     session.commit()
     session.refresh(group)
     return profile_group_to_dict(session, group)
@@ -2021,6 +2758,419 @@ def delete_profile_group(session, group_id) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# 이그레스(사이트 + 프록시) 단위 사이트 공유 한도
+# ---------------------------------------------------------------------------
+
+_PROXY_CONFIG_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def normalize_proxy_key(proxy) -> str:
+    """프록시 문자열 → 이그레스 식별 키(스킴·인증정보·끝 슬래시 제거).
+
+    같은 프록시로 나가는 계정은 같은 IP 를 쓰므로 한 버킷으로 묶는다.
+    """
+    text = str(proxy or "").strip().lower()
+    if not text:
+        return ""
+    if "://" in text:
+        text = text.split("://", 1)[1]
+    if "@" in text:
+        text = text.rsplit("@", 1)[1]
+    return text.rstrip("/")
+
+
+def _load_proxy_config(path) -> dict:
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return {}
+    cached = _PROXY_CONFIG_CACHE.get(path)
+    if cached is not None and cached[0] == mtime:
+        return cached[1]
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    data = data if isinstance(data, dict) else {}
+    _PROXY_CONFIG_CACHE[path] = (mtime, data)
+    return data
+
+
+def _config_proxy_for_site(site) -> str:
+    """gallery-dl 이 실제로 로드하는 순서(전역 → 앱 config)로 사이트 프록시를 찾는다.
+
+    계정에 `proxy_url` 이 없어도 사이트 기본 프록시가 걸려 있으면 그 IP 로 나가므로
+    이그레스 판정에 함께 쓴다. 나중에 읽힌 값이 이긴다(gallery-dl 과 같은 규칙).
+    """
+    site = site_url.normalize_site(site)
+    if not site:
+        return ""
+    proxy = ""
+    paths = []
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        paths.append(os.path.join(appdata, "gallery-dl", "config.json"))
+    paths.append(os.path.join(utils.project_root(), "data", "gallery-dl.conf"))
+    for path in paths:
+        extractor = (_load_proxy_config(path) or {}).get("extractor") or {}
+        entry = extractor.get(site)
+        if isinstance(entry, dict) and entry.get("proxy"):
+            proxy = str(entry["proxy"])
+    return proxy
+
+
+def egress_key_for_site(site, proxy_url=None) -> tuple[str, str]:
+    """사이트가 실제로 나가는 (사이트, 프록시) 키. 프록시가 없으면 직접 연결(공유).
+
+    로그인 계정 없이 익명으로 도는 경로(감사, 설정 크레덴셜만 쓰는 사이트)도 같은
+    이그레스 한도를 공유하므로, 프로파일 없이 키를 만들 수 있어야 한다.
+    """
+    site = site_url.normalize_site(site)
+    proxy = normalize_proxy_key(proxy_url)
+    if not proxy:
+        proxy = normalize_proxy_key(_config_proxy_for_site(site))
+    return site, proxy
+
+
+def egress_key(profile) -> tuple[str, str]:
+    """계정이 실제로 나가는 (사이트, 프록시) 키. 프록시가 없으면 직접 연결(공유)."""
+    return egress_key_for_site(
+        getattr(profile, "site", None), getattr(profile, "proxy_url", None)
+    )
+
+
+def _find_egress_quota(session, site, proxy_key) -> "EgressQuota | None":
+    """이그레스 학습 행 조회(없으면 None). 대기/조회 경로는 행을 만들지 않는다."""
+    site = site_url.normalize_site(site)
+    proxy_key = normalize_proxy_key(proxy_key)
+    return session.execute(
+        select(EgressQuota)
+        .where(EgressQuota.site == site)
+        .where(EgressQuota.proxy_key == proxy_key)
+    ).scalars().first()
+
+
+def _get_egress_quota(session, site, proxy_key) -> "EgressQuota":
+    quota = _find_egress_quota(session, site, proxy_key)
+    if quota is not None:
+        return quota
+    quota = EgressQuota(
+        site=site_url.normalize_site(site),
+        proxy_key=normalize_proxy_key(proxy_key),
+        capacity=DEFAULT_LEARNED_CAPACITY,
+        usage_count=0,
+        window_started_at=_now(),
+        created_at=_now(),
+        updated_at=_now(),
+    )
+    session.add(quota)
+    session.commit()
+    session.refresh(quota)
+    return quota
+
+
+def _egress_capacity(quota) -> int:
+    return int(quota.capacity or DEFAULT_LEARNED_CAPACITY)
+
+
+def _egress_ratio(quota) -> float:
+    return int(quota.usage_count or 0) / float(max(1, _egress_capacity(quota)))
+
+
+def _reset_egress_window(quota, now: datetime) -> bool:
+    window = _naive(quota.window_started_at)
+    if window is None:
+        quota.window_started_at = now
+        return True
+    if (now - window).total_seconds() >= USAGE_WINDOW_MINUTES * 60:
+        quota.usage_count = 0
+        quota.window_started_at = now
+        return True
+    return False
+
+
+def _egress_cooling(quota, now: datetime) -> bool:
+    cooldown = _naive(quota.cooldown_until)
+    return bool(cooldown and cooldown > now)
+
+
+def _egress_headroom_ratio() -> float | None:
+    """게이트 기준 비율(설정 우선). 게이트를 끄면 ``None``.
+
+    값은 ``app_settings`` 에 있고 조회는 프로세스 캐시를 쓰며 쓰기 경로에서
+    무효화되므로, 설정을 바꾸면 재시작 없이 다음 판정부터 적용된다.
+    """
+    stored = get_app_settings()
+    if stored.get("egressBudgetGate") is False:
+        return None
+    raw = stored.get("egressHeadroomRatio")
+    try:
+        ratio = float(raw)
+    except (TypeError, ValueError):
+        return EGRESS_HEADROOM_RATIO
+    return min(1.0, max(EGRESS_HEADROOM_RATIO_MIN, ratio))
+
+
+def _egress_budget_spent(quota) -> bool:
+    """이 이그레스의 윈도우 예산을 다 썼는지(사전 게이트).
+
+    학습 상한의 게이트 비율(기본 ``EGRESS_HEADROOM_RATIO``)까지만 쓰고 남은 몫은
+    사이트 자체 카운팅과 계정 간 오차를 흡수하는 여유로 비워 둔다. 상한은 압력이
+    관측될 때만 내려가므로 새 이그레스는 넉넉한 값에서 시작하고 학습이 진행될수록
+    실제 소화량으로 수렴한다. 계정 하나가 자기 몫을 다 써도 같은 IP 의 다른 계정이
+    남은 예산을 나눠 쓰게 된다. 설정에서 게이트를 끄면 이 사전 차단만 사라진다.
+    """
+    ratio = _egress_headroom_ratio()
+    if ratio is None:
+        return False
+    return _egress_ratio(quota) >= ratio
+
+
+def _egress_window_remaining_seconds(quota, now: datetime) -> float | None:
+    """사용량 윈도우가 리셋될 때까지 남은 초. 최소 1초(바쁜 대기 방지)."""
+    window = _naive(quota.window_started_at)
+    if window is None:
+        return None
+    remaining = USAGE_WINDOW_MINUTES * 60 - (now - window).total_seconds()
+    return max(1.0, remaining)
+
+
+def _egress_wait_seconds(quota, now: datetime) -> float | None:
+    """이 이그레스로 다시 나갈 수 있을 때까지 남은 초(쿨다운 · 예산 소진).
+
+    둘 중 늦게 풀리는 쪽을 반환한다. 쿨다운이 먼저 끝나도 예산이 소진된 상태면
+    윈도우가 돌 때까지는 나갈 수 없기 때문이다.
+    """
+    waits = []
+    cooldown = _naive(quota.cooldown_until)
+    if cooldown and cooldown > now:
+        waits.append((cooldown - now).total_seconds())
+    if _egress_budget_spent(quota):
+        remaining = _egress_window_remaining_seconds(quota, now)
+        if remaining is not None:
+            waits.append(remaining)
+    return max(waits) if waits else None
+
+
+def _egress_members(session, site, proxy_key) -> list[Profile]:
+    """같은 이그레스로 나가는 프로파일들(사이트 + 프록시 동일)."""
+    site = site_url.normalize_site(site)
+    proxy_key = normalize_proxy_key(proxy_key)
+    rows = session.execute(select(Profile).order_by(Profile.id)).scalars().all()
+    return [row for row in rows if egress_key(row) == (site, proxy_key)]
+
+
+def egress_quota_to_dict(session, quota) -> dict:
+    now = _now()
+    capacity = _egress_capacity(quota)
+    usage = int(quota.usage_count or 0)
+    cooldown = _naive(quota.cooldown_until)
+    cooldown_seconds = (
+        int((cooldown - now).total_seconds()) if cooldown and cooldown > now else 0
+    )
+    budget_limited = _egress_budget_spent(quota)
+    headroom_ratio = _egress_headroom_ratio()
+    window_remaining = _egress_window_remaining_seconds(quota, now)
+    return {
+        "id": quota.id,
+        "site": quota.site,
+        "proxy_key": quota.proxy_key,
+        "proxy": quota.proxy_key or None,
+        "shared": int(quota.pressure_streak or 0) > 0,
+        "capacity": capacity,
+        "usage": usage,
+        "remaining": max(0, capacity - usage),
+        "usage_ratio": round(min(1.0, usage / float(max(1, capacity))), 4),
+        "headroom_ratio": headroom_ratio,
+        "gate_enabled": headroom_ratio is not None,
+        "budget_limited": budget_limited,
+        "window_remaining_seconds": int(window_remaining) if window_remaining else 0,
+        "blocked": cooldown_seconds > 0 or budget_limited,
+        "window_started_at": _iso(quota.window_started_at),
+        "cooldown_until": _iso(quota.cooldown_until),
+        "cooldown_seconds": cooldown_seconds,
+        "in_cooldown": cooldown_seconds > 0,
+        "pace_seconds": round(float(quota.pace_seconds or 0.0), 2),
+        "observations": int(quota.observations or 0),
+        "pressure_streak": int(quota.pressure_streak or 0),
+        "last_error_kind": quota.last_error_kind,
+        "last_pressure_at": _iso(quota.last_pressure_at),
+        "updated_at": _iso(quota.updated_at),
+    }
+
+
+def egress_state(session, profile) -> dict:
+    """계정이 속한 이그레스의 학습 상태(행이 없으면 만든다)."""
+    site, proxy_key = egress_key(profile)
+    quota = _get_egress_quota(session, site, proxy_key)
+    if _reset_egress_window(quota, _now()):
+        session.commit()
+    return egress_quota_to_dict(session, quota)
+
+
+def list_egress_quotas(session) -> list[dict]:
+    now = _now()
+    rows = (
+        session.execute(
+            select(EgressQuota).order_by(EgressQuota.site, EgressQuota.proxy_key)
+        )
+        .scalars()
+        .all()
+    )
+    changed = False
+    for row in rows:
+        if _reset_egress_window(row, now):
+            row.updated_at = now
+            changed = True
+    if changed:
+        session.commit()
+    counts: dict[tuple[str, str], int] = {}
+    for profile in session.execute(select(Profile)).scalars().all():
+        key = egress_key(profile)
+        counts[key] = counts.get(key, 0) + 1
+    result = []
+    for row in rows:
+        data = egress_quota_to_dict(session, row)
+        data["members"] = counts.get((row.site, normalize_proxy_key(row.proxy_key)), 0)
+        result.append(data)
+    return result
+
+
+def reset_egress_quota(session, quota_id) -> dict | None:
+    """이그레스 학습값(상한·쿨다운·간격·공유 증거)을 초기화한다."""
+    quota = session.get(EgressQuota, quota_id)
+    if quota is None:
+        return None
+    now = _now()
+    quota.capacity = DEFAULT_LEARNED_CAPACITY
+    quota.usage_count = 0
+    quota.window_started_at = now
+    quota.cooldown_until = None
+    quota.pace_seconds = 0.0
+    quota.observations = 0
+    quota.pressure_streak = 0
+    quota.last_error_kind = None
+    quota.last_pressure_at = None
+    quota.updated_at = now
+    session.commit()
+    session.refresh(quota)
+    return egress_quota_to_dict(session, quota)
+
+
+def _egress_accumulate(session, site, proxy_key, usage_delta=0) -> dict | None:
+    """이그레스 윈도우에 사용량을 누적하고 상향 증거가 있으면 상한을 올린다."""
+    quota = _get_egress_quota(session, site, proxy_key)
+    now = _now()
+    _reset_egress_window(quota, now)
+    usage = max(0, int(usage_delta or 0))
+    quota.usage_count = max(0, int(quota.usage_count or 0) + usage)
+    quota.last_error_kind = None
+    capacity_before = _egress_capacity(quota)
+    if (
+        int(quota.pressure_streak or 0) > 0
+        and usage > 0
+        and _egress_ratio(quota) >= SCALE_UP_USAGE_RATIO
+    ):
+        observations = int(quota.observations or 0) + 1
+        beta = _adaptive_alpha(observations - 1) * SCALE_UP_BETA_RATIO
+        target = capacity_before * SCALE_UP_FACTOR
+        quota.capacity = max(
+            capacity_before,
+            min(int(round(target)), int(round(capacity_before + beta * (target - capacity_before)))),
+        )
+        quota.observations = observations
+        if float(quota.pace_seconds or 0.0) > 0:
+            quota.pace_seconds = round(float(quota.pace_seconds) * PACE_SHRINK_ON_STABLE, 3)
+    quota.updated_at = now
+    session.commit()
+    return egress_quota_to_dict(session, quota)
+
+
+def egress_record_success(session, profile, usage_delta=0, run_seconds=None) -> dict | None:
+    """성공 수집을 이그레스 윈도우에 누적하고, 헤드룸 증거가 있으면 상한을 올린다.
+
+    상한 상향은 '공유 한도' 증거가 있는 이그레스에서만 한다. 증거가 없으면 실제
+    한도는 계정 단위이므로 계정 학습(`profile_record_recovery`)에 맡긴다.
+    """
+    site, proxy_key = egress_key(profile)
+    return _egress_accumulate(session, site, proxy_key, usage_delta)
+
+
+def egress_record_success_for_site(session, site, usage_delta=0) -> dict | None:
+    """계정 없이 돈 트래픽(익명 감사)을 같은 이그레스 윈도우에 적립한다."""
+    site_key, proxy_key = egress_key_for_site(site)
+    return _egress_accumulate(session, site_key, proxy_key, usage_delta)
+
+
+def egress_record_pressure(
+    session, profile, *, kind="rate_limit", usage_delta=0
+) -> dict | None:
+    """이그레스에서 한도를 맞았을 때의 학습(공유 한도 판정 포함).
+
+    - 증거: 최근 ``EGRESS_PRESSURE_WINDOW_MINUTES`` 안에 한도를 맞은 '서로 다른 계정' 수.
+    - 2개 이상이면 같은 IP 가 막힌 것으로 보고 이그레스 상한을 실제 소화량까지 깎고
+      이그레스 전체를 잠시 세운다. 1개뿐이면 계정 자체 한도이므로 건드리지 않는다.
+    """
+    site, proxy_key = egress_key(profile)
+    quota = _get_egress_quota(session, site, proxy_key)
+    now = _now()
+    _reset_egress_window(quota, now)
+    quota.usage_count = max(0, int(quota.usage_count or 0) + max(0, int(usage_delta or 0)))
+    quota.last_error_kind = str(kind or "")
+    quota.last_pressure_at = now
+    quota.updated_at = now
+
+    cutoff = now - timedelta(minutes=EGRESS_PRESSURE_WINDOW_MINUTES)
+    member_ids = [row.id for row in _egress_members(session, site, proxy_key)]
+    distinct = 0
+    if member_ids:
+        rows = session.execute(
+            select(ProfileLearningEvent.profile_id)
+            .where(ProfileLearningEvent.profile_id.in_(member_ids))
+            .where(ProfileLearningEvent.kind.in_(("rate_limit", "short_rate")))
+            .where(ProfileLearningEvent.created_at >= cutoff)
+        ).scalars().all()
+        distinct = len({row for row in rows if row is not None})
+    if distinct < EGRESS_PRESSURE_THRESHOLD:
+        session.commit()
+        return egress_quota_to_dict(session, quota)
+
+    observations = int(quota.observations or 0) + 1
+    alpha = _adaptive_alpha(observations - 1)
+    capacity_before = _egress_capacity(quota)
+    observed = int(quota.usage_count or 0)
+    if observed > 0:
+        learned = capacity_before + alpha * (float(observed) - capacity_before)
+        quota.capacity = max(CAPACITY_FLOOR, min(capacity_before, int(round(learned))))
+    quota.observations = observations
+    quota.pressure_streak = int(quota.pressure_streak or 0) + 1
+
+    exponent = min(quota.pressure_streak - 1, COOLDOWN_BACKOFF_MAX_EXPONENT)
+    jitter = 1.0 + random.uniform(-COOLDOWN_JITTER, COOLDOWN_JITTER)
+    cooldown_minutes = max(
+        1, int(round(EGRESS_BASE_COOLDOWN_MINUTES * (2 ** exponent) * jitter))
+    )
+    quota.cooldown_until = now + timedelta(
+        minutes=min(EGRESS_COOLDOWN_MAX_MINUTES, cooldown_minutes)
+    )
+
+    capacity_now = _egress_capacity(quota)
+    base_pace = float(quota.pace_seconds or 0.0) or max(
+        PACING_MIN_SECONDS, (USAGE_WINDOW_MINUTES * 60.0) / float(max(1, capacity_now))
+    )
+    factor = PACE_WIDEN_RATE_LIMIT if kind == "rate_limit" else PACE_WIDEN_SHORT
+    quota.pace_seconds = round(
+        min(EGRESS_PACE_MAX_SECONDS, base_pace * factor), 3
+    )
+    # 막힌 윈도우는 버린다: 다음 판은 새 카운팅 윈도우에서 시작한다.
+    quota.usage_count = 0
+    quota.window_started_at = now
+    session.commit()
+    return egress_quota_to_dict(session, quota)
+
+
+# ---------------------------------------------------------------------------
 # Organic adaptive learning & failover rotation
 # ---------------------------------------------------------------------------
 
@@ -2032,6 +3182,125 @@ def _clamp(value, low, high):
 def _adaptive_alpha(observations) -> float:
     n = max(0, int(observations or 0))
     return _clamp(1.0 / (n + 2), CAPACITY_ALPHA_MIN, CAPACITY_ALPHA_MAX)
+
+
+def _pace_target_seconds(profile: Profile) -> float:
+    """학습 한도와 카운팅 윈도우로 계산한 목표 요청 간격(초).
+
+    한도 N 을 윈도우(기본 15분=900초) 안에 쓰는 것이 안전 상한이므로
+    900/N 이 사이트가 허용하는 최소 평균 간격이 된다.
+    """
+    capacity = _profile_capacity(profile)
+    if capacity <= 0:
+        return 0.0
+    return _clamp_float(
+        (USAGE_WINDOW_MINUTES * 60.0) / float(capacity),
+        PACING_MIN_SECONDS,
+        PACING_MAX_SECONDS,
+    )
+
+
+def _learn_pace(profile: Profile, outcome: str, *, usage_delta=0, run_seconds=None) -> dict:
+    """페이싱(요청 간격·랜덤 지연 폭) 학습. 변경 전/후를 돌려주고 Profile 에 반영한다.
+
+    - rate_limit / short_rate: 간격을 배수로 늘리고 지연 폭을 넓힌다.
+      연속 위반이면 배수를 키워(최대 PACE_WIDEN_MAX) 같은 실수를 반복하지 않게 한다.
+    - success: 목표 간격(한도/윈도우)으로 완만히 수렴. 하향은 '실측 간격이 목표 이하'로
+      달성 근거가 확인된 경우에만 한다(근거 없이 빨라지지 않도록).
+    - stable: 연속 안정 시 간격과 폭을 조금씩 줄여 처리량을 회복한다.
+    """
+    before_pace = round(max(0.0, float(profile.learned_pace_seconds or 0.0)), 3)
+    before_jitter = round(
+        _clamp_float(
+            profile.learned_pace_jitter
+            if profile.learned_pace_jitter is not None
+            else DEFAULT_PACE_JITTER,
+            PACE_JITTER_MIN,
+            PACE_JITTER_MAX,
+        ),
+        3,
+    )
+    pace = before_pace
+    jitter = before_jitter
+
+    if outcome in ("rate_limit", "short_rate"):
+        step = PACE_WIDEN_RATE_LIMIT if outcome == "rate_limit" else PACE_WIDEN_SHORT
+        if outcome == "rate_limit":
+            exponent = min(max(1, int(profile.consecutive_errors or 1)), 3)
+            factor = min(PACE_WIDEN_MAX, step ** exponent)
+        else:
+            factor = step
+        base = pace if pace > 0 else max(PACING_MIN_SECONDS, _pace_target_seconds(profile))
+        pace = base * factor
+        jitter = max(jitter, DEFAULT_PACE_JITTER) * PACE_JITTER_WIDEN
+    elif outcome == "success":
+        target = _pace_target_seconds(profile)
+        observed = None
+        if run_seconds and int(usage_delta or 0) > 0:
+            observed = float(run_seconds) / float(int(usage_delta))
+        alpha = _adaptive_alpha(profile.observations)
+        if pace <= 0:
+            pace = target
+        elif target > pace:
+            pace = pace + alpha * (target - pace)
+        elif observed is not None and observed <= pace:
+            pace = pace + alpha * (target - pace)
+        jitter = jitter * PACE_JITTER_NARROW
+    elif outcome == "stable":
+        if pace > 0:
+            pace = pace * PACE_SHRINK_ON_STABLE
+        jitter = jitter * PACE_JITTER_NARROW
+
+    if pace > 0:
+        pace = _clamp_float(pace, PACING_MIN_SECONDS, PACING_MAX_SECONDS)
+    jitter = _clamp_float(jitter, PACE_JITTER_MIN, PACE_JITTER_MAX)
+    profile.learned_pace_seconds = round(pace, 3)
+    profile.learned_pace_jitter = round(jitter, 3)
+    profile.pace_updated_at = _now()
+    return {
+        "pace_before": before_pace,
+        "pace_after": round(pace, 3),
+        "jitter_before": before_jitter,
+        "jitter_after": round(jitter, 3),
+    }
+
+
+def _learn_cooldown_pattern(
+    profile: Profile, *, kind=None, minutes=None, recovery_minutes=None, widen=False
+) -> dict:
+    """쿨다운 패턴 학습: 종류별 적용 시간 · 실측 회복 시간 · 지터 폭.
+
+    지터는 '터졌을 때' 넓히고(widen) '회복이 관측될 때' 조금씩 좁힌다.
+    """
+    pattern = _cooldown_pattern(profile)
+    if kind and minutes:
+        entry = pattern["by_kind"].get(kind) or {"samples": 0, "mean_minutes": 0.0}
+        samples = int(entry.get("samples") or 0)
+        mean = float(entry.get("mean_minutes") or 0.0)
+        mean = mean + _adaptive_alpha(samples) * (float(minutes) - mean) if samples else float(minutes)
+        pattern["by_kind"][kind] = {"samples": samples + 1, "mean_minutes": round(mean, 2)}
+    if recovery_minutes is not None:
+        entry = pattern.get("recovery") or {"samples": 0, "mean_minutes": 0.0}
+        samples = int(entry.get("samples") or 0)
+        mean = float(entry.get("mean_minutes") or 0.0)
+        mean = (
+            mean + _adaptive_alpha(samples) * (float(recovery_minutes) - mean)
+            if samples
+            else float(recovery_minutes)
+        )
+        pattern["recovery"] = {"samples": samples + 1, "mean_minutes": round(mean, 2)}
+        pattern["jitter"] = round(
+            _clamp_float(float(pattern.get("jitter") or DEFAULT_COOLDOWN_JITTER) * PACE_JITTER_NARROW, 0.02, 0.6),
+            3,
+        )
+    if widen:
+        pattern["jitter"] = round(
+            _clamp_float(float(pattern.get("jitter") or DEFAULT_COOLDOWN_JITTER) * PACE_JITTER_WIDEN, 0.02, 0.6),
+            3,
+        )
+    pattern["backoff_cap"] = int(pattern.get("backoff_cap") or COOLDOWN_BACKOFF_MAX_EXPONENT)
+    profile.learned_cooldown_pattern = _dump_json(pattern)
+    return pattern
 
 
 def _profile_usage(profile: Profile) -> int:
@@ -2199,19 +3468,43 @@ def profile_lock_state(session, profile_id=None, group_id=None) -> dict:
 
 
 def _record_learning_event(
-    session, profile, *, source_id=None, kind="", usage_delta=0, capacity_before=0,
-    capacity_after=0, cooldown_minutes=0, rate_per_hour=0.0, started_at=None, ended_at=None,
+    session,
+    profile,
+    *,
+    source_id=None,
+    kind="",
+    actor="system",
+    reason="",
+    usage_delta=0,
+    capacity_before=0,
+    capacity_after=0,
+    cooldown_minutes=0,
+    rate_per_hour=0.0,
+    pace_before=0.0,
+    pace_after=0.0,
+    jitter_before=0.0,
+    jitter_after=0.0,
+    detail=None,
+    started_at=None,
+    ended_at=None,
 ) -> None:
     session.add(
         ProfileLearningEvent(
             profile_id=profile.id,
             source_id=source_id,
             kind=kind or "",
+            actor=actor or "system",
+            reason=str(reason or ""),
             usage_delta=int(usage_delta or 0),
             capacity_before=int(capacity_before or 0),
             capacity_after=int(capacity_after or 0),
             cooldown_minutes=int(cooldown_minutes or 0),
             rate_per_hour=float(rate_per_hour or 0.0),
+            pace_before=float(pace_before or 0.0),
+            pace_after=float(pace_after or 0.0),
+            jitter_before=float(jitter_before or 0.0),
+            jitter_after=float(jitter_after or 0.0),
+            detail=_dump_json(detail) if detail else "",
             started_at=started_at,
             ended_at=ended_at,
             created_at=_now(),
@@ -2219,10 +3512,43 @@ def _record_learning_event(
     )
 
 
-def acquire_profile_for_group(session, group_id, site=None) -> dict | None:
-    """선제적 한도 회피 (Proactive Selection, 그룹 공유 한도 인지).
+def _acquire_egress_states(session, profiles, now, changed=False) -> tuple[dict, list, bool]:
+    """프로파일 목록의 이그레스 상태를 한 번에 계산한다.
 
-    - 그룹 쿨다운(사이트 공유 한도) 중이면 None.
+    반환: (이그레스 키 → 상태, 지금 나갈 수 있는 프로파일, 변경 여부)
+
+    쿨다운뿐 아니라 윈도우 예산 소진(``_egress_budget_spent``)도 막힌 상태로 본다.
+    한도를 실제로 맞은 뒤에만 세우면 그 요청은 이미 사이트에 도달한 뒤이므로,
+    학습된 상한의 여유분까지 남기고 미리 멈춘다.
+    """
+    states: dict[tuple[str, str], dict] = {}
+    ready = []
+    for profile in profiles:
+        key = egress_key(profile)
+        state = states.get(key)
+        if state is None:
+            quota = _get_egress_quota(session, key[0], key[1])
+            if _reset_egress_window(quota, now):
+                changed = True
+            cooling = _egress_cooling(quota, now)
+            budget_limited = _egress_budget_spent(quota)
+            state = {
+                "quota": quota,
+                "cooling": cooling,
+                "budget_limited": budget_limited,
+                "blocked": cooling or budget_limited,
+                "ratio": _egress_ratio(quota),
+            }
+            states[key] = state
+        if not state["blocked"]:
+            ready.append(profile)
+    return states, ready, changed
+
+
+def acquire_profile_for_group(session, group_id, site=None) -> dict | None:
+    """선제적 한도 회피 (Proactive Selection, 그룹·이그레스 공유 한도 인지).
+
+    - 그룹 쿨다운 또는 같은 이그레스(사이트 + 프록시)의 공유 한도 쿨다운 중이면 None.
     - status == '정상', 쿨다운 아님, usage < capacity 계정 우선.
     - 모두 한도 근접 시 사용률(usage/capacity)이 가장 낮은 계정으로 우회.
     - 쿨다운이 끝난 계정은 probe로 표시하여 결과로 즉시 보정한다.
@@ -2243,8 +3569,6 @@ def acquire_profile_for_group(session, group_id, site=None) -> dict | None:
             changed = True
         if _maybe_release_auth_lock(session, profile, now):
             changed = True
-    if changed:
-        session.commit()
 
     normal = [
         profile
@@ -2252,21 +3576,32 @@ def acquire_profile_for_group(session, group_id, site=None) -> dict | None:
         if (profile.status or DEFAULT_PROFILE_STATUS) == DEFAULT_PROFILE_STATUS
     ]
     if not normal:
+        if changed:
+            session.commit()
+        return None
+    states, ready, changed = _acquire_egress_states(session, normal, now, changed)
+    if not ready:
+        # 계정은 정상인데 이그레스(같은 IP)가 한도로 막힌 경우: 그 IP 로는 나가지 않는다.
+        if changed:
+            session.commit()
         return None
     available = [
         profile
-        for profile in normal
+        for profile in ready
         if not _profile_cooling(profile, now)
         and _profile_usage(profile) < _profile_capacity(profile)
     ]
     if not available:
-        not_cooling = [profile for profile in normal if not _profile_cooling(profile, now)]
+        not_cooling = [profile for profile in ready if not _profile_cooling(profile, now)]
         if not_cooling:
             available = not_cooling
         else:
+            if changed:
+                session.commit()
             return None
     available.sort(
         key=lambda profile: (
+            states[egress_key(profile)]["ratio"],
             _profile_usage(profile) / float(max(1, _profile_capacity(profile))),
             _profile_usage(profile),
             profile.id,
@@ -2275,6 +3610,11 @@ def acquire_profile_for_group(session, group_id, site=None) -> dict | None:
     chosen = available[0]
     result = profile_to_dict(session, chosen)
     result["is_probe"] = _profile_is_probe(chosen, now)
+    result["egress"] = egress_quota_to_dict(
+        session, states[egress_key(chosen)]["quota"]
+    )
+    if changed:
+        session.commit()
     return result
 
 
@@ -2289,12 +3629,23 @@ def seconds_until_next_available(session, group_id) -> float | None:
     group_cooldown = _naive(group.cooldown_until)
     if group_cooldown and group_cooldown > now:
         best = (group_cooldown - now).total_seconds()
+    seen_egress: set[tuple[str, str]] = set()
     for profile in group.profiles:
         if (profile.status or DEFAULT_PROFILE_STATUS) != DEFAULT_PROFILE_STATUS:
             continue
         cooldown = _naive(profile.cooldown_until)
         if cooldown and cooldown > now:
             wait = (cooldown - now).total_seconds()
+            best = wait if best is None else min(best, wait)
+        key = egress_key(profile)
+        if key in seen_egress:
+            continue
+        seen_egress.add(key)
+        quota = _find_egress_quota(session, key[0], key[1])
+        if quota is None:
+            continue
+        wait = _egress_wait_seconds(quota, now)
+        if wait is not None:
             best = wait if best is None else min(best, wait)
     return best
 
@@ -2304,6 +3655,7 @@ def acquire_single_profile(session, profile_id) -> dict | None:
 
     - 상태가 '정상'이고 쿨다운이 아니면 반환한다(한도 근접이어도 사용).
     - 잠금/차단이거나 쿨다운 중이면 None.
+    - 같은 이그레스가 공유 한도로 막혀 있으면 그 IP 로 나가지 않는다(None).
     """
     profile = session.get(Profile, profile_id)
     if profile is None:
@@ -2318,13 +3670,23 @@ def acquire_single_profile(session, profile_id) -> dict | None:
         return None
     if _profile_cooling(profile, now):
         return None
+    states, ready, changed = _acquire_egress_states(session, [profile], now)
+    if not ready:
+        if changed:
+            session.commit()
+        return None
     result = profile_to_dict(session, profile)
     result["is_probe"] = _profile_is_probe(profile, now)
+    result["egress"] = egress_quota_to_dict(
+        session, states[egress_key(profile)]["quota"]
+    )
+    if changed:
+        session.commit()
     return result
 
 
 def single_profile_wait_seconds(session, profile_id) -> float | None:
-    """단일 프로파일의 쿨다운 해제까지 남은 시간(초). 쿨다운 아니면 None."""
+    """단일 프로파일(또는 그 이그레스)의 쿨다운 해제까지 남은 시간(초)."""
     if profile_id is None:
         return None
     profile = session.get(Profile, profile_id)
@@ -2333,10 +3695,17 @@ def single_profile_wait_seconds(session, profile_id) -> float | None:
     if (profile.status or DEFAULT_PROFILE_STATUS) != DEFAULT_PROFILE_STATUS:
         return None
     now = _now()
+    waits = []
     cooldown = _naive(profile.cooldown_until)
     if cooldown and cooldown > now:
-        return (cooldown - now).total_seconds()
-    return None
+        waits.append((cooldown - now).total_seconds())
+    key = egress_key(profile)
+    quota = _find_egress_quota(session, key[0], key[1])
+    if quota is not None:
+        wait = _egress_wait_seconds(quota, now)
+        if wait is not None:
+            waits.append(wait)
+    return min(waits) if waits else None
 
 
 def group_profile_count(session, group_id) -> int:
@@ -2381,6 +3750,7 @@ def get_group_runtime(session, group_id) -> dict | None:
         "cooldown_until": data["cooldown_until"],
         "cooldown_seconds": data["cooldown_seconds"],
         "in_cooldown": data["in_cooldown"],
+        "egress": data.get("egress"),
     }
 
 
@@ -2420,13 +3790,22 @@ def profile_apply_rate_limit(session, profile_id, kind="rate_limit", source_id=N
     profile.observations = observations
     profile.consecutive_errors = int(profile.consecutive_errors or 0) + 1
 
+    # 페이싱 학습: 터졌다는 것은 '다음 요청까지의 간격'이 짧았다는 뜻이다.
+    pace_change = _learn_pace(profile, kind, usage_delta=usage)
+
     base = int(_clamp(
-        int(profile.learned_cooldown_minutes or DEFAULT_LEARNED_COOLDOWN_MINUTES),
+        int(
+            _cooldown_override(profile, now)
+            or profile.learned_cooldown_minutes
+            or DEFAULT_LEARNED_COOLDOWN_MINUTES
+        ),
         COOLDOWN_BASE_MIN_MINUTES,
         COOLDOWN_BASE_MAX_MINUTES,
     ))
-    exponent = min(profile.consecutive_errors - 1, COOLDOWN_BACKOFF_MAX_EXPONENT)
-    jitter = 1.0 + random.uniform(-COOLDOWN_JITTER, COOLDOWN_JITTER)
+    pattern = _cooldown_pattern(profile)
+    exponent = min(profile.consecutive_errors - 1, int(pattern.get("backoff_cap") or 0))
+    jitter_ratio = _clamp_float(pattern.get("jitter", DEFAULT_COOLDOWN_JITTER), 0.0, 0.6)
+    jitter = 1.0 + random.uniform(-jitter_ratio, jitter_ratio)
     cooldown_minutes = max(1, int(round(base * (2 ** exponent) * jitter)))
 
     profile.cooldown_until = now + timedelta(minutes=cooldown_minutes)
@@ -2443,6 +3822,11 @@ def profile_apply_rate_limit(session, profile_id, kind="rate_limit", source_id=N
             round(base * 1.5), base, COOLDOWN_BASE_MAX_MINUTES
         ))
 
+    # 쿨다운 패턴 학습: 이번에 실제로 적용한 시간을 kind 별 EMA 로 누적하고 지터를 넓힌다.
+    pattern = _learn_cooldown_pattern(
+        profile, kind=kind, minutes=cooldown_minutes, widen=True
+    )
+
     _record_learning_event(
         session,
         profile,
@@ -2453,6 +3837,20 @@ def profile_apply_rate_limit(session, profile_id, kind="rate_limit", source_id=N
         capacity_after=profile.learned_capacity,
         cooldown_minutes=cooldown_minutes,
         rate_per_hour=profile.learned_rate_per_hour or 0.0,
+        pace_before=pace_change["pace_before"],
+        pace_after=pace_change["pace_after"],
+        jitter_before=pace_change["jitter_before"],
+        jitter_after=pace_change["jitter_after"],
+        detail={
+            "pace_band": _pace_band(
+                float(profile.learned_pace_seconds or 0.0),
+                float(profile.learned_pace_jitter or DEFAULT_PACE_JITTER),
+            ),
+            "cooldown_backoff_exponent": exponent,
+            "cooldown_jitter": round(jitter_ratio, 3),
+            "cooldown_pattern": {kind: pattern["by_kind"].get(kind)},
+            "consecutive_errors": int(profile.consecutive_errors or 0),
+        },
         ended_at=now,
     )
     session.commit()
@@ -2521,6 +3919,8 @@ def profile_record_recovery(
         ))
         profile.observed_recovery_minutes = int(round(observed_wait_minutes))
         profile.consecutive_errors = 0
+        # 실제로 기다려서 풀린 시간을 쿨다운 패턴(회복)으로 학습한다.
+        _learn_cooldown_pattern(profile, recovery_minutes=float(observed_wait_minutes))
 
     usage = int(usage_delta or 0)
     if usage > 0 and capacity_before > 0 and (usage / float(capacity_before)) >= SCALE_UP_USAGE_RATIO:
@@ -2530,6 +3930,11 @@ def profile_record_recovery(
         profile.learned_capacity = max(capacity_before, min(int(target), new_capacity))
         profile.capacity_hi = max(profile.capacity_hi or 0, profile.learned_capacity)
 
+    # 페이싱 학습: 성공은 '간격'을 목표치로 수렴시키고 지연 폭을 조금 좁힌다.
+    pace_change = _learn_pace(
+        profile, "success", usage_delta=usage, run_seconds=run_seconds
+    )
+
     profile.success_streak = int(profile.success_streak or 0) + 1
     if profile.success_streak >= STABLE_RUNS_TO_SCALE:
         profile.success_streak = 0
@@ -2538,6 +3943,8 @@ def profile_record_recovery(
             COOLDOWN_BASE_MIN_MINUTES,
             COOLDOWN_BASE_MAX_MINUTES,
         ))
+        # 연속 안정: 간격을 조금 줄여 처리량을 회복한다.
+        pace_change = _learn_pace(profile, "stable")
 
     profile.observations = observations
     profile.last_stable_at = now
@@ -2554,6 +3961,20 @@ def profile_record_recovery(
         capacity_after=profile.learned_capacity,
         cooldown_minutes=int(profile.learned_cooldown_minutes or 0),
         rate_per_hour=profile.learned_rate_per_hour or 0.0,
+        pace_before=pace_change["pace_before"],
+        pace_after=pace_change["pace_after"],
+        jitter_before=pace_change["jitter_before"],
+        jitter_after=pace_change["jitter_after"],
+        detail={
+            "pace_band": _pace_band(
+                float(profile.learned_pace_seconds or 0.0),
+                float(profile.learned_pace_jitter or DEFAULT_PACE_JITTER),
+            ),
+            "pace_target_seconds": round(_pace_target_seconds(profile), 3),
+            "run_seconds": round(float(run_seconds or 0.0), 2),
+            "usage_per_run": usage,
+            "cooldown_pattern": _cooldown_pattern(profile),
+        },
         started_at=started_at,
         ended_at=ended_at or now,
     )
@@ -2600,28 +4021,40 @@ def group_register_rate_limit(session, group_id, profile_id=None) -> dict | None
     return profile_group_to_dict(session, group)
 
 
-def list_profile_learning_events(session, profile_id, limit=50) -> list[dict]:
-    rows = (
-        session.execute(
-            select(ProfileLearningEvent)
-            .where(ProfileLearningEvent.profile_id == profile_id)
-            .order_by(ProfileLearningEvent.id.desc())
-            .limit(max(1, min(int(limit), 500)))
-        )
-        .scalars()
-        .all()
+def list_profile_learning_events(
+    session, profile_id, limit=50, since_id=None, actor=None, ascending=False
+) -> list[dict]:
+    """학습 이벤트 목록. ``since_id`` 로 커서 증분 읽기(에이전트 폴링)를 지원한다."""
+    limit = max(1, min(int(limit), 500))
+    statement = select(ProfileLearningEvent)
+    if profile_id is not None:
+        statement = statement.where(ProfileLearningEvent.profile_id == int(profile_id))
+    if since_id:
+        statement = statement.where(ProfileLearningEvent.id > int(since_id))
+    if actor:
+        statement = statement.where(ProfileLearningEvent.actor == str(actor))
+    order = (
+        ProfileLearningEvent.id.asc() if ascending else ProfileLearningEvent.id.desc()
     )
+    rows = session.execute(statement.order_by(order).limit(limit)).scalars().all()
     return [
         {
             "id": row.id,
             "profile_id": row.profile_id,
             "source_id": row.source_id,
             "kind": row.kind,
+            "actor": row.actor or "system",
+            "reason": row.reason or "",
             "usage_delta": row.usage_delta,
             "capacity_before": row.capacity_before,
             "capacity_after": row.capacity_after,
             "cooldown_minutes": row.cooldown_minutes,
             "rate_per_hour": round(float(row.rate_per_hour or 0.0), 2),
+            "pace_before": round(float(row.pace_before or 0.0), 3),
+            "pace_after": round(float(row.pace_after or 0.0), 3),
+            "jitter_before": round(float(row.jitter_before or 0.0), 3),
+            "jitter_after": round(float(row.jitter_after or 0.0), 3),
+            "detail": _load_json(row.detail),
             "created_at": _iso(row.created_at),
         }
         for row in rows
@@ -2647,9 +4080,314 @@ def reset_profile_learning(session, profile_id) -> dict | None:
     profile.success_streak = 0
     profile.observed_recovery_minutes = None
     profile.last_error_kind = None
+    profile.learned_pace_seconds = 0.0
+    profile.learned_pace_jitter = DEFAULT_PACE_JITTER
+    profile.learned_cooldown_pattern = "{}"
+    profile.pace_override = ""
+    profile.pace_updated_at = None
     session.commit()
     session.refresh(profile)
     return profile_to_dict(session, profile)
+
+
+# ---------------------------------------------------------------------------
+# 페이싱(요청 간격 · 랜덤 지연) 조회/개입 + 에이전트 일지
+# ---------------------------------------------------------------------------
+
+
+def _cooldown_override(profile: Profile, now=None) -> int | None:
+    """개입(override)으로 지정된 쿨다운 기준(분). 없으면 None."""
+    override = _load_pace_override(profile, now)
+    if not override:
+        return None
+    value = override.get("cooldown_minutes")
+    if value is None:
+        return None
+    return int(_clamp(value, COOLDOWN_BASE_MIN_MINUTES, COOLDOWN_BASE_MAX_MINUTES))
+
+
+def profile_pacing(session, profile_id, history=20) -> dict | None:
+    """프로파일 페이싱 상태 + 최근 학습 이벤트/일지 (UI · 에이전트 공용)."""
+    profile = session.get(Profile, profile_id)
+    if profile is None:
+        return None
+    now = _now()
+    state = _pace_state(profile, now)
+    cooldown = _naive(profile.cooldown_until)
+    state.update(
+        {
+            "profile_id": profile.id,
+            "name": profile.name,
+            "site": profile.site,
+            "status": profile.status or DEFAULT_PROFILE_STATUS,
+            "in_cooldown": bool(cooldown and cooldown > now),
+            "cooldown_until": _iso(profile.cooldown_until),
+            "cooldown_seconds": int((cooldown - now).total_seconds())
+            if cooldown and cooldown > now
+            else 0,
+            "cooldown_minutes": int(profile.learned_cooldown_minutes or 0),
+            "capacity": _profile_capacity(profile),
+            "usage": _profile_usage(profile),
+            "observations": int(profile.observations or 0),
+            "consecutive_errors": int(profile.consecutive_errors or 0),
+            "last_error_kind": profile.last_error_kind,
+            "events": list_profile_learning_events(session, profile.id, history),
+            "journal": journal_list(session, profile_id=profile.id, limit=history),
+        }
+    )
+    return state
+
+
+def set_pace_override(
+    session, profile_id, payload: dict, actor="agent", reason=""
+) -> dict | None:
+    """수동 개입(간격/지터/쿨다운 기준)을 건다.
+
+    학습값을 덮어쓰되 지우지 않고 ``pace_override`` 에 따로 보관하므로,
+    해제하거나 만료되면 학습값으로 되돌아간다. 개입은 학습 이벤트와 일지에
+    ``actor``/``reason`` 과 함께 남는다(에이전트 조율의 감사 근거).
+    """
+    profile = session.get(Profile, profile_id)
+    if profile is None:
+        return None
+    # 사유는 인자와 payload 어느 쪽으로 와도 받는다(에이전트 호출 편의).
+    reason = str(reason or payload.get("reason") or "")
+    now = _now()
+    before = _pace_state(profile, now)
+    override = dict(_load_json(profile.pace_override) or {})
+    if payload.get("pace_seconds") is not None:
+        override["pace_seconds"] = round(
+            _clamp_float(payload["pace_seconds"], 0.0, PACING_MAX_SECONDS), 3
+        )
+    if payload.get("jitter") is not None:
+        override["jitter"] = round(
+            _clamp_float(payload["jitter"], PACE_JITTER_MIN, PACE_JITTER_MAX), 3
+        )
+    if payload.get("cooldown_minutes") is not None:
+        override["cooldown_minutes"] = int(
+            _clamp(payload["cooldown_minutes"], COOLDOWN_BASE_MIN_MINUTES, COOLDOWN_BASE_MAX_MINUTES)
+        )
+    expires_at = parse_dt(payload.get("expires_at"))
+    if expires_at is None and payload.get("expires_minutes"):
+        expires_at = now + timedelta(minutes=float(payload["expires_minutes"]))
+    override["expires_at"] = _iso(expires_at)
+    override["actor"] = actor or "agent"
+    override["reason"] = str(reason or "")
+    override["created_at"] = _iso(now)
+    profile.pace_override = _dump_json(override)
+    profile.pace_updated_at = now
+    after = _pace_state(profile, now)
+    _record_learning_event(
+        session,
+        profile,
+        kind="pace_override",
+        actor=actor or "agent",
+        reason=reason,
+        capacity_before=_profile_capacity(profile),
+        capacity_after=_profile_capacity(profile),
+        cooldown_minutes=int(after.get("cooldown_minutes") or 0),
+        rate_per_hour=profile.learned_rate_per_hour or 0.0,
+        pace_before=float(before.get("pace_seconds") or 0.0),
+        pace_after=float(after.get("pace_seconds") or 0.0),
+        jitter_before=float(before.get("pace_jitter") or 0.0),
+        jitter_after=float(after.get("pace_jitter") or 0.0),
+        detail={"override": override, "pace_band": after.get("pace_band")},
+        ended_at=now,
+    )
+    journal_add(
+        session,
+        profile_id=profile.id,
+        kind="pace_override",
+        actor=actor or "agent",
+        message=reason or "페이싱 개입",
+        payload={"override": override, "before": before.get("pace_seconds"), "after": after.get("pace_seconds")},
+    )
+    session.commit()
+    session.refresh(profile)
+    return profile_pacing(session, profile_id)
+
+
+def clear_pace_override(session, profile_id, actor="user", reason="") -> dict | None:
+    """수동 개입을 해제하고 학습값으로 되돌린다."""
+    profile = session.get(Profile, profile_id)
+    if profile is None:
+        return None
+    now = _now()
+    before = _pace_state(profile, now)
+    if not _load_json(profile.pace_override):
+        return profile_pacing(session, profile_id)
+    profile.pace_override = ""
+    profile.pace_updated_at = now
+    after = _pace_state(profile, now)
+    _record_learning_event(
+        session,
+        profile,
+        kind="pace_override_clear",
+        actor=actor or "user",
+        reason=reason,
+        cooldown_minutes=int(after.get("cooldown_minutes") or 0),
+        pace_before=float(before.get("pace_seconds") or 0.0),
+        pace_after=float(after.get("pace_seconds") or 0.0),
+        jitter_before=float(before.get("pace_jitter") or 0.0),
+        jitter_after=float(after.get("pace_jitter") or 0.0),
+        detail={"pace_band": after.get("pace_band")},
+        ended_at=now,
+    )
+    journal_add(
+        session,
+        profile_id=profile.id,
+        kind="pace_override_clear",
+        actor=actor or "user",
+        message=reason or "페이싱 개입 해제",
+        payload={"before": before.get("pace_seconds"), "after": after.get("pace_seconds")},
+    )
+    session.commit()
+    session.refresh(profile)
+    return profile_pacing(session, profile_id)
+
+
+def journal_add(
+    session,
+    *,
+    profile_id=None,
+    kind="note",
+    actor="agent",
+    message="",
+    payload=None,
+) -> dict:
+    entry = AgentJournalEntry(
+        profile_id=int(profile_id) if profile_id else None,
+        kind=str(kind or "note")[:40],
+        actor=str(actor or "agent")[:40],
+        message=str(message or ""),
+        payload=_dump_json(payload) if payload else "{}",
+        created_at=_now(),
+    )
+    session.add(entry)
+    session.flush()
+    return _journal_to_dict(entry)
+
+
+def _journal_to_dict(entry: AgentJournalEntry) -> dict:
+    return {
+        "id": entry.id,
+        "profile_id": entry.profile_id,
+        "kind": entry.kind,
+        "actor": entry.actor,
+        "message": entry.message or "",
+        "payload": _load_json(entry.payload),
+        "created_at": _iso(entry.created_at),
+    }
+
+
+def journal_list(
+    session, *, profile_id=None, since_id=None, limit=100, ascending=True
+) -> list[dict]:
+    """에이전트 일지 목록. ``since_id`` 커서로 증분 읽기."""
+    limit = max(1, min(int(limit), 500))
+    statement = select(AgentJournalEntry)
+    if profile_id is not None:
+        statement = statement.where(AgentJournalEntry.profile_id == int(profile_id))
+    if since_id:
+        statement = statement.where(AgentJournalEntry.id > int(since_id))
+    order = AgentJournalEntry.id.asc() if ascending else AgentJournalEntry.id.desc()
+    rows = session.execute(statement.order_by(order).limit(limit)).scalars().all()
+    return [_journal_to_dict(row) for row in rows]
+
+
+def agent_pacing_snapshot(
+    session,
+    *,
+    profile_ids=None,
+    since_event_id=0,
+    since_journal_id=0,
+    limit=100,
+) -> dict:
+    """에이전트가 읽고 조율하는 단일 스냅샷.
+
+    - ``profiles``: 프로파일별 실효 간격/지터/쿨다운 패턴과 상태
+    - ``events``: ``since_event_id`` 이후 학습 이벤트(오래된 순)
+    - ``journal``: ``since_journal_id`` 이후 일지(오래된 순)
+    - ``cursor``: 다음 폴링에 그대로 넘길 커서
+
+    커서가 없는 첫 호출은 '현재 상태'가 필요하므로 최신 ``limit`` 건을 준다.
+    이력 처음부터 주면 에이전트가 최신 페이싱을 보기까지 수십 번 폴링해야 한다.
+    """
+    now = _now()
+    statement = select(Profile).order_by(*_order_clause(Profile))
+    if profile_ids:
+        statement = statement.where(
+            Profile.id.in_([int(item) for item in profile_ids])
+        )
+    profiles = []
+    for row in session.execute(statement).scalars().all():
+        state = _pace_state(row, now)
+        cooldown = _naive(row.cooldown_until)
+        profiles.append(
+            {
+                "profile_id": row.id,
+                "name": row.name,
+                "site": row.site,
+                "status": row.status or DEFAULT_PROFILE_STATUS,
+                "capacity": _profile_capacity(row),
+                "usage": _profile_usage(row),
+                "observations": int(row.observations or 0),
+                "in_cooldown": bool(cooldown and cooldown > now),
+                "cooldown_until": _iso(row.cooldown_until),
+                "cooldown_minutes": int(row.learned_cooldown_minutes or 0),
+                "consecutive_errors": int(row.consecutive_errors or 0),
+                "last_error_kind": row.last_error_kind,
+                "effective": {
+                    "pace_seconds": state["pace_seconds"],
+                    "pace_band": state["pace_band"],
+                    "pace_jitter": state["pace_jitter"],
+                    "pace_source": state["pace_source"],
+                    "cooldown_jitter": state["cooldown_jitter"],
+                },
+                "learned": {
+                    "pace_seconds": state["learned_pace_seconds"],
+                    "pace_jitter": state["learned_pace_jitter"],
+                    "cooldown_minutes": int(row.learned_cooldown_minutes or 0),
+                    "pace_target_seconds": round(_pace_target_seconds(row), 3),
+                },
+                "override": state["pace_override"],
+                "cooldown_pattern": state["cooldown_pattern"],
+                "pace_updated_at": state["pace_updated_at"],
+            }
+        )
+    if since_event_id:
+        events = list_profile_learning_events(
+            session, None, limit, since_id=since_event_id, ascending=True
+        )
+    else:
+        events = list(
+            reversed(list_profile_learning_events(session, None, limit, ascending=False))
+        )
+    if since_journal_id:
+        entries = journal_list(session, since_id=since_journal_id, limit=limit)
+    else:
+        entries = list(reversed(journal_list(session, limit=limit, ascending=False)))
+    return {
+        "generated_at": _iso(now),
+        "defaults": {
+            "pace_jitter": DEFAULT_PACE_JITTER,
+            "cooldown_jitter": DEFAULT_COOLDOWN_JITTER,
+            "pacing_min_seconds": PACING_MIN_SECONDS,
+            "pacing_max_seconds": PACING_MAX_SECONDS,
+            "usage_window_minutes": USAGE_WINDOW_MINUTES,
+        },
+        "profiles": profiles,
+        "events": events,
+        "journal": entries,
+        "cursor": {
+            "since_event_id": max(
+                [int(item["id"]) for item in events] or [int(since_event_id or 0)]
+            ),
+            "since_journal_id": max(
+                [int(item["id"]) for item in entries] or [int(since_journal_id or 0)]
+            ),
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -2867,7 +4605,8 @@ def list_logs(session, limit=200, offset=0, **filters) -> dict:
         GdlErrorLog.created_at.desc(),
         GdlErrorLog.id.desc(),
     )
-    total = len(session.execute(statement).scalars().all())
+    # 전체 건수는 SQL 로 센다(행 전체를 ORM 객체로 만들면 로그가 쌓인 DB 에서 초 단위가 된다).
+    total = session.execute(_logs_query(**filters).with_only_columns(func.count())).scalar_one()
     rows = (
         session.execute(statement.offset(max(0, int(offset))).limit(max(1, min(int(limit), 500))))
         .scalars()
@@ -2875,27 +4614,36 @@ def list_logs(session, limit=200, offset=0, **filters) -> dict:
     )
     return {
         "items": [log_to_dict(session, row) for row in rows],
-        "total": total,
+        "total": int(total or 0),
         "stats": log_stats(session),
     }
 
 
 def log_stats(session) -> dict:
-    rows = session.execute(select(GdlErrorLog)).scalars().all()
     by_level: dict[str, int] = {}
     by_status: dict[str, int] = {}
     by_category: dict[str, int] = {}
-    for row in rows:
-        level = (row.level or "ERROR").upper()
-        by_level[level] = by_level.get(level, 0) + 1
-        status = row.status or "open"
-        by_status[status] = by_status.get(status, 0) + 1
-        category = row.category or "기타"
-        by_category[category] = by_category.get(category, 0) + 1
-    unresolved = by_status.get("open", 0)
+    total_count = 0
+    # 집계도 SQL GROUP BY 로 뽑는다(전 행을 파이썬으로 올리지 않는다).
+    for level, status, category, count in session.execute(
+        select(
+            GdlErrorLog.level,
+            GdlErrorLog.status,
+            GdlErrorLog.category,
+            func.count(),
+        ).group_by(GdlErrorLog.level, GdlErrorLog.status, GdlErrorLog.category)
+    ).all():
+        count = int(count or 0)
+        total_count += count
+        level_key = (level or "ERROR").upper()
+        by_level[level_key] = by_level.get(level_key, 0) + count
+        status_key = status or "open"
+        by_status[status_key] = by_status.get(status_key, 0) + count
+        category_key = category or "기타"
+        by_category[category_key] = by_category.get(category_key, 0) + count
     return {
-        "total": len(rows),
-        "open": unresolved,
+        "total": total_count,
+        "open": by_status.get("open", 0),
         "resolved": by_status.get("resolved", 0),
         "ignored": by_status.get("ignored", 0),
         "errors": by_level.get("ERROR", 0),
@@ -2995,6 +4743,40 @@ def dashboard_stats(session, days: int = 30) -> dict:
         }
         for row in watcher_rows
     ]
+    # 자동 중지(핸들 확인 연속 실패)도 인앱 알림으로 보여 준다. 웹훅 URL 이 비어
+    # 있으면 소스 로그 한 줄만 남아 사용자가 알 수 없기 때문이다(원본은 sources 행).
+    # 최근 5건만 — 중지 상태는 배지로도 보이고, 모두 실으면 다른 알림을 밀어낸다.
+    auto_stopped = (
+        session.execute(
+            select(Source)
+            .where(Source.status.in_(SOURCE_STOPPED_STATUSES))
+            .where(Source.status_reason.startswith(SOURCE_AUTO_STATUS_PREFIX))
+            .order_by(Source.status_changed_at.desc().nullslast(), Source.id.desc())
+            .limit(5)
+        )
+        .scalars()
+        .all()
+    )
+    for source in auto_stopped:
+        reason = str(source.status_reason or "")[len(SOURCE_AUTO_STATUS_PREFIX):]
+        recent_alerts.append(
+            {
+                "id": "source-%d" % source.id,
+                "level": "WARN",
+                "status": "open",
+                "message": "소스 중지 · %s · %s"
+                % (source.name or source.key or ("소스 #%d" % source.id), reason),
+                "category": "source_status",
+                "last_at": _iso(source.status_changed_at),
+                "context": {
+                    "source_id": source.id,
+                    "name": source.name,
+                    "status": source_status_value(source.status),
+                },
+            }
+        )
+    recent_alerts.sort(key=lambda item: item.get("last_at") or "", reverse=True)
+    recent_alerts = recent_alerts[:20]
 
     return {
         "active_sources": active,
@@ -3103,6 +4885,25 @@ def clear_logs(session, level=None, status=None, source_id=None) -> int:
     return count
 
 
+def open_log_ids(session, **filters) -> list[int]:
+    """필터에 맞는 미해결(open) 로그 id 목록."""
+    statement = _logs_query(**filters).where(GdlErrorLog.status == "open")
+    return list(session.execute(statement.with_only_columns(GdlErrorLog.id)).scalars().all())
+
+
+def resolve_logs(session, resolution=None, **filters) -> int:
+    """필터에 맞는 미해결 로그를 한 번에 해결 처리한다."""
+    ids = open_log_ids(session, **filters)
+    if not ids:
+        return 0
+    values = {"status": "resolved", "resolved_at": _now()}
+    if resolution is not None:
+        values["resolution"] = resolution
+    session.execute(update(GdlErrorLog).where(GdlErrorLog.id.in_(ids)).values(**values))
+    session.commit()
+    return len(ids)
+
+
 def auto_resolve_source_logs(session, source_id) -> int:
     """소스 수집 성공 시 해당 소스의 미해결 로그를 자동 해결 처리."""
     rows = (
@@ -3168,6 +4969,50 @@ class PostIndex(Base):
     media_rel: Mapped[str | None] = mapped_column(Text, nullable=True)
     origin: Mapped[str] = mapped_column(String(20), default="file")
     indexed_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class PostMissing(Base):
+    """원격 목록에서 사라진 게시물(감사 결과).
+
+    ``post_index`` 를 오염시키지 않으려고 별도 표에 둔다. 삭제된 게시물도 로컬
+    파일은 그대로 남아 있고(수집 이력·추천 계산이 계속 쓴다), 이 표는 "지금 원격
+    목록에 없다"는 사실만 추적한다.
+
+    상태:
+
+    - ``suspect``: 목록 1회 누락. 아직 단정하지 않는다.
+    - ``gone``: 2회 연속 누락 또는 게시물 단건 확인에서 404/삭제 확인.
+    - ``restored``: 다시 목록에 나타남(행은 이력으로 남긴다).
+    - ``ignored``: 사용자가 무시(알림·집계 제외).
+
+    ``site``+``post_id`` 는 전역 유일이다(``post_index`` 와 같은 게시물 식별자).
+    """
+
+    __tablename__ = "post_missing"
+    __table_args__ = (
+        UniqueConstraint("site", "post_id", name="uq_post_missing_site_post"),
+        Index("ix_post_missing_source", "source_id"),
+        Index("ix_post_missing_state", "state"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    site: Mapped[str] = mapped_column(String(200), default="", index=True)
+    source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("sources.id", ondelete="SET NULL"), nullable=True
+    )
+    post_id: Mapped[str] = mapped_column(String(200), default="")
+    post_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    media_rel: Mapped[str | None] = mapped_column(Text, nullable=True)
+    state: Mapped[str] = mapped_column(String(16), default="suspect")
+    checks: Mapped[int] = mapped_column(Integer, default=1)
+    # [DELETED] 격리 위치(상대경로)와 방식(link/copy). 실패하면 빈 값으로 남는다.
+    archived_rel: Mapped[str | None] = mapped_column(Text, nullable=True)
+    archive_method: Mapped[str] = mapped_column(String(16), default="")
+    reason: Mapped[str] = mapped_column(String(255), default="")
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    last_checked_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    gone_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class Friend(Base):
@@ -3324,6 +5169,22 @@ class ArtistTag(Base):
     artist: Mapped["Artist"] = relationship(back_populates="tags")
 
 
+def _twitter_source_directory(session, source: Source) -> str:
+    """소스의 수집 폴더 경로(메타데이터 JSON 을 읽을 위치)."""
+    context = source_context(session, source)
+    return utils.build_download_directory(
+        context["save_path"],
+        {
+            "site": source.site,
+            "key": source.key,
+            "directory_key": source.directory_key or source.key,
+            "folder_name": source.folder_name,
+            "name": source.name or source.url,
+            "url": source.url,
+        },
+    )
+
+
 def normalize_twitter_source(session, source: Source, directory: str | None = None) -> bool:
     """Rewrite one Twitter source key to `handle(id)` when both parts are known."""
     if source is None or (source.site or "").lower() not in ("twitter", "x"):
@@ -3331,18 +5192,7 @@ def normalize_twitter_source(session, source: Source, directory: str | None = No
     from . import site_url, twitter_keys
 
     if not directory:
-        context = source_context(session, source)
-        directory = utils.build_download_directory(
-            context["save_path"],
-            {
-                "site": source.site,
-                "key": source.key,
-                "directory_key": source.directory_key or source.key,
-                "folder_name": source.folder_name,
-                "name": source.name or source.url,
-                "url": source.url,
-            },
-        )
+        directory = _twitter_source_directory(session, source)
     canonical = twitter_keys.normalize_for_directory(directory, source.key)
     changed = bool(canonical and canonical != source.key)
     if not source.directory_key:
@@ -3370,37 +5220,239 @@ def normalize_twitter_sources(session) -> int:
     return changed
 
 
-def refresh_twitter_source_identity(
-    source_id: int, directory: str | None = None, force: bool = False
-) -> bool:
-    """Refresh handle/id from gallery-dl metadata.
+TWITTER_HANDLE_REFRESH_HOURS = 24
+# 이 기간 안에 디스크에 쓰인 메타데이터 JSON 만 "현재 핸들의 근거"로 인정한다.
+TWITTER_METADATA_FRESH_DAYS = 30
+# 핸들 확인(/info)이 연속 실패하면 자동 중지한다. 실패의 뜻은 대부분 "계정이 없다"이므로
+# 계속 시도해도 결과가 바뀌지 않고 요청만 하루 1건씩 나간다.
+TWITTER_IDENTITY_MAX_FAILURES = 3
 
-    Collection-time refresh uses the source's `twitter_handle_refresh` config:
-    - ``24h`` (default): at most once per 24 hours
-    - ``always``: every successful collection
-    - ``never``: disabled
-    A hyperlink click calls with ``force=True`` to bypass the cooldown.
+
+def _utc_naive(value: datetime | None) -> datetime | None:
+    """UTC naive 로 정규화한다.
+
+    `twitter_handle_checked_at` 은 naive DATETIME 컬럼에 UTC 로 저장된다. aware 와
+    naive 를 그대로 빼면 TypeError 가 나므로(과거 버그: 92/105 소스가 매번 실패)
+    비교 전에 한쪽으로 맞춘다.
     """
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _apply_twitter_identity(session, source: Source, handle, user_id) -> bool:
+    """`handle(id)` 를 key/url 에 반영한다. 빠진 조각은 기존 값으로 메운다."""
+    from . import site_url, twitter_keys
+
+    current_handle, current_id = twitter_keys.parse_key(source.key)
+    canonical = twitter_keys.canonical_key(
+        handle or current_handle, user_id or current_id
+    )
+    if not canonical:
+        return False
+    changed = canonical != source.key
+    if not source.directory_key:
+        source.directory_key = source.key
+    source.key = canonical
+    url = site_url.make_url("twitter", canonical)
+    if url and source.url != url:
+        source.url = url
+    return changed
+
+
+def refresh_twitter_source_identity(
+    source_id: int,
+    directory: str | None = None,
+    force: bool = False,
+    identity: tuple | None = None,
+    ignore_fresh: bool = False,
+) -> dict:
+    """수집 직후 핸들/ID 를 갱신하고, X 조회가 필요한지 판정한다.
+
+    1단계(이 함수)는 디스크의 gallery-dl 메타데이터만 읽는다 — X 요청 0건,
+    프로파일 사용량 0. 2단계(X `/info` 1회)는 호출자 몫이다: 반환값의
+    ``needs_network`` 가 True 면 ``gdl_executor.fetch_twitter_identity`` 로 조회한 뒤
+    ``record_twitter_identity`` 를 부르면 된다. 조회를 못 하거나 실패하면 여기서
+    얻은 값이 그대로 남는다(수집을 막지 않는다).
+
+    Args:
+        source_id: 소스 id.
+        directory: 이미 계산된 수집 폴더(없으면 다시 계산).
+        force: 24h 쿨다운 무시(하이퍼링크 클릭).
+        identity: X 조회로 얻은 ``(handle, user_id)``. 주어지면 채택하고 확인
+            시각을 갱신한다.
+        ignore_fresh: 디스크 근거의 신선도를 무시하고 조회가 필요하다고 본다.
+            수집이 ``not_found`` 로 실패한 경우에 쓴다 — 이때는 디스크 근거 자체가
+            틀렸다는 뜻이라 "최근 파일이 있다"는 사실이 근거가 되지 못한다.
+
+    Returns:
+        ``changed`` / ``due`` / ``needs_network`` / ``checked`` / ``skipped`` /
+        ``handle`` / ``user_id`` / ``age_seconds`` / ``fresh`` / ``status`` /
+        ``stopped`` / ``resumed`` / ``mode``.
+    """
+    from . import twitter_keys
+    from .database import get_session
+
+    out = {
+        "changed": False,
+        "due": False,
+        "needs_network": False,
+        "checked": False,
+        "skipped": None,
+        "handle": None,
+        "user_id": None,
+        "age_seconds": None,
+        "fresh": False,
+        "status": SOURCE_STATUS_ACTIVE,
+        "stopped": False,
+        "resumed": False,
+        "mode": "24h",
+    }
+    session = get_session()
+    try:
+        source = session.get(Source, source_id)
+        if source is None or (source.site or "").lower() not in ("twitter", "x"):
+            out["skipped"] = "not_twitter"
+            return out
+        config = _load_json(source.config) or {}
+        mode = str(config.get("twitter_handle_refresh") or "24h").lower()
+        out["mode"] = mode
+        if mode == "never" and not force:
+            out["skipped"] = "disabled"
+            return out
+        now = _utc_naive(_utcnow())
+        due = bool(force) or mode == "always"
+        if mode == "24h" and not force:
+            last = _utc_naive(source.twitter_handle_checked_at)
+            due = last is None or (now - last).total_seconds() >= (
+                TWITTER_HANDLE_REFRESH_HOURS * 3600
+            )
+        out["due"] = due
+        # 수집이 멈춘 상태(ENDED/DELETED)면 X 를 다시 부르지 않는다. force(하이퍼링크
+        # 클릭)만 이 중지를 건너뛴다 — 사용자가 직접 확인하겠다는 뜻이다.
+        # 건너뛸 때는 실패 이력과 자동 판정 상태를 되돌린다. 되돌리지 않으면 중지 알림이
+        # 안내한 "하이퍼링크를 눌러 다시 갱신"이 실제로는 아무것도 풀지 못한다.
+        if force:
+            source.twitter_identity_failures = 0
+            if _resume_auto_stopped_source(source):
+                out["resumed"] = True
+        out["stopped"] = not source_status_allows_collection(source.status) and not force
+        out["status"] = source_status_value(source.status)
+
+        path = directory or _twitter_source_directory(session, source)
+        out["changed"] = normalize_twitter_source(session, source, path)
+        known_handle, known_id = twitter_keys.parse_key(source.key)
+        snapshot = twitter_keys.metadata_snapshot(path, known_id)
+        out["age_seconds"] = snapshot["age_seconds"]
+        out["fresh"] = bool(
+            snapshot["age_seconds"] is not None
+            and snapshot["age_seconds"] <= TWITTER_METADATA_FRESH_DAYS * 86400
+        )
+        out["handle"] = snapshot["handle"] or known_handle
+        out["user_id"] = snapshot["user_id"] or known_id
+
+        if identity:
+            handle, user_id = identity
+            if _apply_twitter_identity(session, source, handle, user_id):
+                out["changed"] = True
+            out["handle"] = handle or out["handle"]
+            out["user_id"] = user_id or out["user_id"]
+            out["checked"] = True
+        elif out["stopped"]:
+            out["skipped"] = "stopped"
+        elif due and (ignore_fresh or not out["fresh"]):
+            # 디스크 근거가 오래됐다 → 호출자가 X 에 1회 조회해야 한다.
+            out["needs_network"] = True
+        elif due:
+            # 최근 수집분이 현재 핸들을 담고 있다 → 이번 주기 확인은 끝난 것으로 본다.
+            out["checked"] = True
+
+        if out["checked"]:
+            source.twitter_handle_checked_at = now
+        session.commit()
+        return out
+    finally:
+        session.close()
+
+
+def record_twitter_identity(source_id: int, handle, user_id) -> dict:
+    """X 조회 결과를 key/url 에 반영하고 확인 시각을 갱신한다."""
     from .database import get_session
 
     session = get_session()
     try:
         source = session.get(Source, source_id)
         if source is None or (source.site or "").lower() not in ("twitter", "x"):
-            return False
-        config = _load_json(source.config) or {}
-        mode = str(config.get("twitter_handle_refresh") or "24h").lower()
-        now = _utcnow()
-        if not force:
-            if mode == "never":
-                return False
-            if mode == "24h" and source.twitter_handle_checked_at:
-                age = (now - source.twitter_handle_checked_at).total_seconds()
-                if age < 24 * 60 * 60:
-                    return False
-        changed = normalize_twitter_source(session, source, directory)
-        source.twitter_handle_checked_at = now
+            return {"changed": False}
+        changed = _apply_twitter_identity(session, source, handle, user_id)
+        source.twitter_handle_checked_at = _utc_naive(_utcnow())
+        source.twitter_identity_failures = 0
+        # 조회가 성공했다는 것은 계정이 살아 있다는 뜻이다 → 자동 소실 판정을 되돌린다.
+        _resume_auto_stopped_source(source)
         session.commit()
-        return changed
+        return {
+            "changed": changed,
+            "key": source.key,
+            "url": source.url,
+            "status": source_status_value(source.status),
+        }
+    finally:
+        session.close()
+
+
+def note_twitter_identity_failure(source_id: int) -> dict:
+    """핸들 확인 실패를 1회 누적하고, 한도에 닿으면 상태를 DELETED 로 바꿔 중지한다.
+
+    Returns:
+        ``failures`` / ``stopped`` / ``status`` / ``name`` / ``handle``.
+    """
+    from .database import get_session
+
+    session = get_session()
+    try:
+        source = session.get(Source, source_id)
+        if source is None:
+            return {
+                "failures": 0,
+                "stopped": False,
+                "status": SOURCE_STATUS_ACTIVE,
+                "name": None,
+                "handle": None,
+            }
+        failures = int(source.twitter_identity_failures or 0) + 1
+        stopped = False
+        if failures >= TWITTER_IDENTITY_MAX_FAILURES:
+            stopped = set_source_status_auto(
+                session,
+                source,
+                SOURCE_STATUS_DELETED,
+                "X 핸들 확인 %d회 연속 실패 — 계정 소실로 판단" % failures,
+            )
+        source.twitter_identity_failures = failures
+        session.commit()
+        return {
+            "failures": failures,
+            "stopped": stopped,
+            "status": source_status_value(source.status),
+            "name": source.name,
+            "handle": source.key,
+        }
+    finally:
+        session.close()
+
+
+def mark_twitter_identity_checked(source_id: int) -> None:
+    """조회를 실제로 시도했음만 기록한다(실패해도 24h 재시도 폭주를 막는다)."""
+    from .database import get_session
+
+    session = get_session()
+    try:
+        source = session.get(Source, source_id)
+        if source is None:
+            return
+        source.twitter_handle_checked_at = _utc_naive(_utcnow())
+        session.commit()
     finally:
         session.close()

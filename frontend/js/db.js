@@ -23,12 +23,32 @@
   var touchMode = detectTouchMode();
   var touchUpgradeBound = false;
   var lastPointerType = "mouse";
+  var touchUi = false;
+
+  // 터치 UI 스위치. 기기 단위로 한 번만 정하고, 입력기 전환으로 뒤집지 않는다.
+  // 데스크톱(주 입력이 마우스/정밀 포인터)은 터치스크린이 달려 있어도 켜지지 않는다.
+  // touchMode(터치 능력)와 분리하는 이유: 능력만 보고 켜면 PC 의 컨트롤이 바뀐다.
+  function applyTouchUi(active) {
+    var next = Boolean(active);
+    if (next === touchUi) {
+      return;
+    }
+    touchUi = next;
+    document.documentElement.classList.toggle("touch-ui", touchUi);
+  }
+
+  // 기기 판정: 주 입력이 거친 포인터(손가락·펜)일 때만 터치 UI.
+  // 마우스가 주 입력인 PC 는 터치스크린이 달려 있어도 데스크톱 컨트롤을 그대로 쓴다.
+  function shouldUseTouchUi() {
+    return touchMode && !isFinePointer();
+  }
 
   function upgradeTouchMode() {
     if (touchMode) {
       return;
     }
     touchMode = true;
+    applyTouchUi(shouldUseTouchUi());
     if (sortableMain) {
       sortableMain.option("delay", 400);
       sortableMain.option("delayOnTouchOnly", true);
@@ -144,7 +164,11 @@
     dragItem: null,
     colOrder: DEFAULT_ORDER.slice(),
     colVis: {},
-    colWidths: {}
+    colWidths: {},
+    // source_id -> 원격 소실(suspect+gone) 건수. `/api/agent/audit` 한 번으로 채운다.
+    missingCounts: {},
+    missingItems: {},
+    missingLoading: false
   };
 
   COLUMNS.forEach(function (column) { state.colWidths[column.key] = column.width; });
@@ -210,6 +234,7 @@
     deviantart: { label: "DA", color: "#05cc47" },
     artstation: { label: "AS", color: "#13aff0" },
     furaffinity: { label: "FA", color: "#ff8f00" },
+    inkbunny: { label: "IB", color: "#0f7bb8" },
     e621: { label: "E6", color: "#152f56" },
     danbooru: { label: "DB", color: "#00659e" },
     gelbooru: { label: "GB", color: "#a9825f" },
@@ -237,25 +262,62 @@
     return apiBase + "/icons/sites/" + key + ".png";
   }
 
-  // 사이트 칩 이미지는 캡처 단계의 error 리스너 한 곳에서 처리한다(인라인 핸들러 없음):
-  // 라이브 아이콘 실패 → 번들 아이콘 → 그것도 실패하면 img 를 지우고 글자 배지를 만든다.
+  // 아이콘 상태 기억(src → "loaded" | "failed" | "bundled").
+  // 목록을 다시 그릴 때 이미 성공/실패한 아이콘은 글자 배지를 다시 만들지 않고, 라이브 아이콘이
+  // 실패한 사이트는 다음 렌더부터 번들 아이콘을 바로 쓴다(매 렌더 404 를 반복하지 않는다).
+  var iconState = {};
+
+  // 사이트 칩 이미지는 캡처 단계의 load/error 리스너 두 곳에서만 다룬다(인라인 핸들러 없음).
+  // - load: 로딩 동안 깔아 둔 글자 배지를 걷어내고 타일을 아이콘 전용으로 바꾼다.
+  // - error: 라이브 아이콘 실패 → 번들 아이콘 → 그것도 실패하면 img 를 지우고 글자 배지를 되돌린다.
+  document.addEventListener("load", function (event) {
+    var img = event.target;
+    if (!img || img.tagName !== "IMG" || !img.classList || !img.classList.contains("site-chip-img")) {
+      return;
+    }
+    var key = img.getAttribute("data-site-key");
+    if (key) {
+      iconState[key] = "loaded";
+    }
+    var chip = img.parentNode;
+    if (!chip || !chip.classList) {
+      return;
+    }
+    // 아이콘이 이미 타일을 덮었으므로 글자 노드를 남기지 않는다(투명 PNG 여도 두 겹으로 보이지 않게).
+    var mono = chip.querySelector(".site-chip-mono");
+    if (mono) {
+      mono.remove();
+    }
+    chip.classList.add("site-chip-loaded");
+  }, true);
+
   document.addEventListener("error", function (event) {
     var img = event.target;
     if (!img || img.tagName !== "IMG" || !img.classList || !img.classList.contains("site-chip-img")) {
       return;
     }
+    var key = img.getAttribute("data-site-key");
     var fallback = img.getAttribute("data-site-icon");
     if (fallback) {
+      // 라이브 아이콘은 이 기기·네트워크에서 못 받는다 → 다음 렌더부터는 번들 아이콘을 바로 쓴다.
+      if (key) {
+        iconState[key] = "bundled";
+      }
       img.removeAttribute("data-site-icon");
+      img.setAttribute("data-site-key", fallback);
       img.src = fallback;
       return;
     }
-    // 아이콘이 최종 실패했다 → 이때 비로소 글자 배지를 만든다(성공한 칩에는 글자 노드가 없다).
+    if (key) {
+      iconState[key] = "failed";
+    }
+    // 아이콘이 최종 실패했다 → 이때 비로소 글자 배지를 되돌린다.
     // 타일 폭(클래스·인라인)을 풀어야 두 글자 배지가 잘리지 않는다.
     var chip = img.parentNode;
     img.remove();
     if (chip && chip.classList) {
       chip.classList.remove("site-chip-icon");
+      chip.classList.remove("site-chip-loaded");
       chip.style.width = "";
       chip.style.padding = "";
       var label = chip.getAttribute("data-site-label");
@@ -287,27 +349,40 @@
     // 호스트 캐시(PC 가 보는 그 파일)를 대신 내려주므로 기기마다 아이콘이 달라지지 않는다.
     var apiBase = (window.API && window.API.baseUrl) || window.location.origin;
     var bundled = bundledIconUrl(apiBase, name);
-    var image = "";
-    if (url && /^https?:\/\//i.test(url)) {
-      // `&v=2`: 서버가 저해상도 아이콘을 내려주던 시절의 응답이 기기 HTTP 캐시(max-age)에
-      // 남아 있지 않도록 URL 을 한 번 갈아준다(서버는 이 파라미터를 무시한다).
-      image = '<img class="site-chip-img" alt="" loading="lazy" src="' + apiBase + '/api/favicon?url=' +
-        encodeURIComponent(url) + '&v=2"' +
-        (bundled ? ' data-site-icon="' + bundled + '"' : "") + ">";
-    } else if (bundled) {
-      image = '<img class="site-chip-img" alt="" loading="lazy" src="' + bundled + '">';
+    // `&v=2`: 서버가 저해상도 아이콘을 내려주던 시절의 응답이 기기 HTTP 캐시(max-age)에
+    // 남아 있지 않도록 URL 을 한 번 갈아준다(서버는 이 파라미터를 무시한다).
+    var live = url && /^https?:\/\//i.test(url)
+      ? apiBase + "/api/favicon?url=" + encodeURIComponent(url) + "&v=2"
+      : "";
+    var src = live || bundled;
+    var fallback = live && bundled ? bundled : "";
+    if (live && bundled && iconState[live] === "bundled") {
+      // 라이브 아이콘이 이 기기에서 안 받아진 사이트 → 번들 아이콘으로 바로 간다.
+      src = bundled;
+      fallback = "";
     }
+    if (src && iconState[src] === "failed") {
+      src = "";
+      fallback = "";
+    }
+    var loaded = Boolean(src) && iconState[src] === "loaded";
+    var image = src
+      ? '<img class="site-chip-img" alt="" loading="lazy" src="' + escapeHtml(src) +
+        '" data-site-key="' + escapeHtml(src) + '"' +
+        (fallback ? ' data-site-icon="' + escapeHtml(fallback) + '"' : "") + ">"
+      : "";
     // 정사각 타일의 정본은 CSS(`.site-chip-icon`)지만, 원격 기기의 서비스 워커가 옛 style.css 를
     // 물고 있으면 글자 폭이 칩 폭이 된다("TC"·"E6" 같은 두 글자 사이트만 옆으로 늘어나던 문제).
     // 같은 값을 인라인으로도 적어 CSS 세대와 무관하게 정사각을 유지한다(실패 폴백에서 되돌린다).
     var tile = image ? ";width:var(--sz-20);padding:0" : "";
-    // 아이콘이 있으면 글자 노드를 DOM 에 만들지 않는다(아이콘 뒤에 글자를 깔지 않음).
-    // 배지에 쓸 글자는 data-site-label 로만 남겨 두고, 최종 실패 시 error 리스너가 만든다.
-    var mono = image
-      ? ""
-      : '<span class="site-chip-mono">' + escapeHtml(meta.label) + "</span>";
+    // 아이콘이 오기 전에는 예전처럼 글자 배지가 즉시 보인다(빈 타일로 기다리지 않는다).
+    // 아이콘이 로드되면 load 리스너가 글자를 걷어내고 아이콘만 남긴다.
+    var mono = image && !loaded
+      ? '<span class="site-chip-mono">' + escapeHtml(meta.label) + "</span>"
+      : "";
     var labelAttr = image ? ' data-site-label="' + escapeHtml(meta.label) + '"' : "";
     return '<span class="site-chip' + (image ? " site-chip-icon" : "") +
+      (loaded ? " site-chip-loaded" : "") +
       '" style="--site-color:' + meta.color + tile +
       '" title="' + escapeHtml(name) + '"' + labelAttr + ">" + mono + image + "</span>";
   }
@@ -342,12 +417,142 @@
     return (item.cyc || 1) + "h";
   }
 
-  var STATUS_LABELS = {
-    idle: "대기",
-    running: "수집중",
-    done: "완료",
-    error: "오류"
+  // 생애주기 상태(서버 enum) — 수집 여부를 결정하는 값. 실행 상태(run_status)와 별개.
+  var LIFECYCLE_BADGES = {
+    ACTIVE: { label: "정상", cls: "status-done" },
+    ENDED: { label: "종료", cls: "status-idle" },
+    DELETED: { label: "계정 소실", cls: "status-error" }
   };
+
+  function statusBadge(item) {
+    if ((item.run_status || "") === "running") {
+      return '<span class="status-badge status-running">수집중</span>';
+    }
+    var status = String(item.status || "ACTIVE").toUpperCase();
+    var badge = LIFECYCLE_BADGES[status] || { label: status, cls: "status-idle" };
+    var title = item.status_reason ? ' title="' + escapeHtml(item.status_reason) + '"' : "";
+    return '<span class="status-badge ' + badge.cls + '"' + title + ">" +
+      escapeHtml(badge.label) + "</span>" + missingBadge(item);
+  }
+
+  // 감사(core/post_audit)가 감지한 "원격 소실" 건수. 삭제가 아니라 원격 목록에서
+  // 사라졌다는 뜻이므로 문구도 "원격 소실"로 쓴다(비공개·밴과 구분할 수 없다).
+  function missingBadge(item) {
+    if (item.type !== "source") return "";
+    var count = Number(state.missingCounts[item.id] || 0);
+    if (!count) return "";
+    return '<button type="button" class="status-badge status-missing" data-missing-source="' +
+      escapeHtml(item.id) + '" title="원격 목록에서 사라진 게시물 보기">원격 소실 ' +
+      escapeHtml(count) + "</button>";
+  }
+
+  // 배지용 건수만 받는다(limit=1). 실패는 조용히 무시한다 — 감사는 부가 기능이다.
+  function loadAuditCounts() {
+    if (!window.API || !window.API.getAudit) return Promise.resolve();
+    return window.API.getAudit({ limit: 1 }).then(function (data) {
+      var counts = {};
+      (data.sources || []).forEach(function (row) {
+        var total = Number(row.gone || 0) + Number(row.suspect || 0);
+        if (row.source_id && total > 0) counts[row.source_id] = total;
+      });
+      state.missingCounts = counts;
+      render();
+    }).catch(function () {});
+  }
+
+  var MISSING_STATE_LABEL = {
+    suspect: { label: "의심", cls: "status-idle" },
+    gone: { label: "원격 소실", cls: "status-error" },
+    restored: { label: "복구", cls: "status-done" },
+    ignored: { label: "무시", cls: "status-idle" }
+  };
+
+  function closeMissingDialog() {
+    var node = byId("auditDialog");
+    if (node && node.parentNode) node.parentNode.removeChild(node);
+  }
+
+  function missingRowHtml(item) {
+    var meta = MISSING_STATE_LABEL[item.state] || { label: item.state, cls: "status-idle" };
+    var posted = item.posted_at ? item.posted_at.replace("T", " ").slice(0, 16) : "";
+    var link = item.post_url
+      ? '<a href="' + escapeHtml(item.post_url) + '" target="_blank" rel="noreferrer">' +
+        escapeHtml(item.post_id) + "</a>"
+      : escapeHtml(item.post_id);
+    var archived = item.archived_rel
+      ? '<span class="muted" title="' + escapeHtml(item.archived_rel) + '">' +
+        (item.archive_method === "copy" ? "복사본" : "격리됨") + "</span>"
+      : '<span class="muted">파일 없음</span>';
+    var ignore = item.state === "ignored"
+      ? ""
+      : '<button type="button" class="link-btn" data-ignore-missing="' +
+        escapeHtml(item.id) + '">무시</button>';
+    return "<li>" +
+      '<span class="status-badge ' + meta.cls + '">' + escapeHtml(meta.label) + "</span>" +
+      '<span class="audit-post">' + link + "</span>" +
+      '<span class="muted">' + escapeHtml(posted) + "</span>" +
+      archived + ignore +
+      "</li>";
+  }
+
+  function openMissingDialog(sourceId) {
+    closeMissingDialog();
+    var host = document.createElement("div");
+    host.id = "auditDialog";
+    host.className = "audit-backdrop";
+    host.innerHTML = '<div class="audit-panel">' +
+      '<header><strong>원격 소실</strong>' +
+      '<button type="button" class="link-btn" data-close-audit="1">닫기</button></header>' +
+      '<p class="muted">원격 목록에서 사라진 게시물입니다. 삭제·비공개·태그 이탈을 구분할 수 ' +
+      '없으므로 "원격 소실"로 표시합니다. 로컬 파일은 지우지 않고 [DELETED] 폴더에 ' +
+      '하드링크로 보관합니다.</p>' +
+      '<ul class="audit-list"><li class="muted">불러오는 중…</li></ul>' +
+      "</div>";
+    document.body.appendChild(host);
+    window.API.getAudit({ sourceId: sourceId, limit: 200 }).then(function (data) {
+      var list = host.querySelector(".audit-list");
+      if (!list) return;
+      var rows = (data.items || []).filter(function (item) {
+        return item.state !== "restored";
+      });
+      list.innerHTML = rows.length
+        ? rows.map(missingRowHtml).join("")
+        : '<li class="muted">원격 소실 항목이 없습니다.</li>';
+    }).catch(function (error) {
+      var list = host.querySelector(".audit-list");
+      if (list) list.innerHTML = '<li class="muted">' + escapeHtml(error.message || "조회 실패") + "</li>";
+    });
+  }
+
+  function bindAuditUi() {
+    document.addEventListener("click", function (event) {
+      var target = event.target;
+      if (!target || !target.closest) return;
+      var badge = target.closest("[data-missing-source]");
+      if (badge) {
+        event.preventDefault();
+        event.stopPropagation();
+        openMissingDialog(badge.getAttribute("data-missing-source"));
+        return;
+      }
+      if (target.closest("[data-close-audit]")) {
+        closeMissingDialog();
+        return;
+      }
+      var ignore = target.closest("[data-ignore-missing]");
+      if (ignore) {
+        event.preventDefault();
+        var id = ignore.getAttribute("data-ignore-missing");
+        window.API.ignoreMissing(id).then(function () {
+          var row = ignore.parentNode;
+          if (row) row.parentNode.removeChild(row);
+        }).catch(function () {});
+      }
+    });
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") closeMissingDialog();
+    });
+  }
 
   function itemKey(item) {
     return item.type + ":" + item.id;
@@ -548,10 +753,7 @@
         if (item.type === "folder") {
           return '<td class="col-status">-</td>';
         }
-        var status = item.status || "idle";
-        var text = STATUS_LABELS[status] || status;
-        return '<td class="col-status"><span class="status-badge status-' + escapeHtml(status) +
-          '">' + escapeHtml(text) + "</span></td>";
+        return '<td class="col-status">' + statusBadge(item) + "</td>";
       }
       default:
         return "<td></td>";
@@ -562,7 +764,7 @@
     var html = '<button class="btn btn-sm" type="button" data-action="edit" title="편집">⚙️</button>';
     if (item.type === "source") {
       html += '<button class="btn btn-sm" type="button" data-action="run" title="즉시 수집">⚡</button>';
-      if (item.status === "running") {
+      if (item.run_status === "running") {
         html += '<button class="btn btn-sm danger" type="button" data-action="stop" ' +
           'title="실행 중인 수집 정지">■</button>';
       }
@@ -618,10 +820,7 @@
     if (item.type !== "source") {
       return "";
     }
-    var status = item.status || "idle";
-    var text = STATUS_LABELS[status] || status;
-    return '<span class="status-badge status-' + escapeHtml(status) + '">' +
-      escapeHtml(text) + "</span>";
+    return statusBadge(item);
   }
 
   function rowHtml(item, index) {
@@ -705,6 +904,18 @@
     return id + ":" + (item ? (item.recent_file_mtime || item.recent_run_at || "") : "");
   }
 
+  // 원격(기기 토큰)에서는 `<img src>` 가 401 이라 공용 클라이언트가 blob 으로 물려준다.
+  function attachThumbs(node) {
+    var imgs = node.querySelectorAll("img.db-thumb-img[data-media-path]");
+    Array.prototype.forEach.call(imgs, function (img) {
+      if (window.API && window.API.attachImage) {
+        window.API.attachImage(img);
+      } else {
+        img.src = img.getAttribute("data-media-path");
+      }
+    });
+  }
+
   function renderThumbNode(node, images, limit) {
     if (!images || !images.length) {
       return;
@@ -714,9 +925,10 @@
     node.dataset.count = String(picked.length);
     node.innerHTML = picked.map(function (image) {
       var src = image.url + "?v=" + encodeURIComponent(image.mtime || "");
-      return '<img class="db-thumb-img" loading="lazy" draggable="false" alt="" src="' +
+      return '<img class="db-thumb-img" loading="lazy" draggable="false" alt="" data-media-path="' +
         escapeHtml(src) + '">';
     }).join("");
+    attachThumbs(node);
   }
 
   function loadThumb(node) {
@@ -764,17 +976,43 @@
     });
   }
 
-  function openLightbox(url) {
-    var box = byId("imageLightbox");
-    if (!box) {
-      window.open(url, "_blank");
+  var lightboxUrl = "";
+
+  function releaseLightbox() {
+    if (!lightboxUrl) {
       return;
     }
-    var img = box.querySelector("img");
-    if (img) {
-      img.src = url;
+    try {
+      window.URL.revokeObjectURL(lightboxUrl);
+    } catch (error) {
+      /* 해제 실패는 무시 */
+    }
+    lightboxUrl = "";
+  }
+
+  function openLightbox(path) {
+    var box = byId("imageLightbox");
+    if (!box) {
+      window.open(path, "_blank");
+      return;
     }
     box.classList.remove("hidden");
+    var img = box.querySelector("img");
+    if (!img) {
+      return;
+    }
+    if (!window.API || !window.API.mediaNeedsAuth || !window.API.mediaNeedsAuth()) {
+      img.src = path;
+      return;
+    }
+    // 원격에서는 원본(full=1)도 기기 토큰이 필요하다 — 썸네일과 같은 경로로 받아 물린다.
+    window.API.requestBlob(path).then(function (blob) {
+      releaseLightbox();
+      lightboxUrl = window.URL.createObjectURL(blob);
+      img.src = lightboxUrl;
+    }).catch(function () {
+      img.src = path;
+    });
   }
 
   function closeLightbox() {
@@ -787,6 +1025,7 @@
     if (img) {
       img.removeAttribute("src");
     }
+    releaseLightbox();
   }
 
   function bindThumbInteractions() {
@@ -797,8 +1036,9 @@
       }
       event.preventDefault();
       event.stopPropagation();
-      var src = img.getAttribute("src") || "";
-      openLightbox(src + (src.indexOf("?") >= 0 ? "&" : "?") + "full=1");
+      // blob 으로 물린 뒤에는 src 가 objectURL 이라 경로로 못 쓴다 — 원본 경로를 따로 들고 있는다.
+      var path = img.getAttribute("data-media-path") || img.getAttribute("src") || "";
+      openLightbox(path + (path.indexOf("?") >= 0 ? "&" : "?") + "full=1");
     }
     document.addEventListener("click", handle, true);
     document.addEventListener("dblclick", handle, true);
@@ -1120,6 +1360,8 @@
       state.selection[key] = { type: item.type, id: item.id };
       if (!state.selectionMode) {
         state.selectionMode = true;
+        // 선택 모드에서는 행 버튼을 띄우지 않는다 (일괄 작업은 하단 바가 맡는다)
+        setTouchActiveRow(null);
       }
     } else {
       delete state.selection[key];
@@ -1195,10 +1437,6 @@
   }
 
   function updateStatusBar() {
-    var path = state.breadcrumb.map(function (crumb) {
-      return crumb.id === null ? "루트" : crumb.name;
-    }).join(" › ") || "루트";
-    byId("dbStatusPath").textContent = path;
     byId("dbStatusCounts").textContent =
       "폴더 " + state.folders.length + " · 소스 " + state.sources.length;
   }
@@ -1213,17 +1451,67 @@
     byId("dbStatusCounts").textContent = "불러오는 중...";
   }
 
+  // 행 버튼(⚙️ 편집 / ⚡ 즉시 수집 / ■ 정지)의 실제 동작.
+  // click 과 pointerup 좌표 양쪽에서 부르므로 한 제스처에서 두 번 실행되지 않도록 시각으로 막는다.
+  function activateRowAction(row, button) {
+    var action = button && button.dataset ? button.dataset.action : "";
+    if (!action) {
+      return false;
+    }
+    var item = itemByKey(row.dataset.key);
+    if (!item) {
+      return false;
+    }
+    var now = Date.now();
+    if (row._actionAt && now - row._actionAt < ROW_ACTION_DEDUPE_MS) {
+      return true;
+    }
+    row._actionAt = now;
+    if (action === "edit") {
+      if (item.type === "folder") {
+        window.Modals.openFolder(item);
+      } else {
+        window.Modals.openSource(item);
+      }
+    } else if (action === "run") {
+      window.API.downloadSource({ source_id: item.id }).then(function (result) {
+        showToast("[" + item.name + "] 수집 시작", "info");
+        watchSources((result && result.started) || [{ id: item.id, name: item.name }]);
+        refresh();
+      }).catch(function (error) {
+        showToast(error.message || "수집 요청 실패", "error");
+      });
+    } else if (action === "stop") {
+      window.API.stopSource(item.id).then(function (result) {
+        if (result && result.ok) {
+          showToast("[" + item.name + "] 정지를 요청했습니다.", "info");
+        } else {
+          showToast("실행 중인 수집이 아닙니다.", "info");
+        }
+        refresh();
+      }).catch(function (error) {
+        showToast(error.message || "정지 요청 실패", "error");
+      });
+    }
+    return true;
+  }
+
   function bindRowEvents() {
     Array.prototype.forEach.call(document.querySelectorAll(".db-item"), function (row) {
       row.addEventListener("dblclick", function (event) {
-        // 터치에서는 더블탭이 dblclick 을 합성하므로 무시(컨텍스트 메뉴로 처리)
-        if (lastPointerType === "touch" || touchMode) {
+        // 터치에서는 더블탭이 dblclick 을 합성하므로 무시 (탭 진입·행 메뉴로 처리)
+        // 판정은 능력(touchMode)이 아니라 "마지막으로 쓴 입력기" 기준이다
+        if (lastPointerType !== "mouse") {
           return;
         }
         if (event.target.closest("a, button")) {
           return;
         }
         if (state.selectionMode) {
+          return;
+        }
+        // 이름 한 번 누르기로 이미 진입했다면(같은 더블클릭의 두 번째 클릭) 다시 열지 않는다
+        if (Date.now() < folderTapGuardUntil) {
           return;
         }
         openRow(row);
@@ -1237,6 +1525,15 @@
           return;
         }
         if (!state.selectionMode) {
+          // 폴더 이름은 터치에서 한 번 탭하면 바로 진입한다(더블탭 → 컨텍스트 메뉴 → '폴더 열기' 2단계 제거).
+          // 마우스는 기존 그대로: 한 번 클릭은 무시하고 더블클릭으로 진입한다.
+          // 터치는 pointerup 에서 먼저 처리되므로 여기서는 중복 진입만 막는다.
+          if (row.dataset.type === "folder" && lastPointerType !== "mouse" && !dragActive &&
+              Date.now() >= folderTapGuardUntil && event.target.closest(ROW_TAP_OPEN_TARGETS)) {
+            event.preventDefault();
+            folderTapGuardUntil = Date.now() + 350;
+            openRow(row);
+          }
           return;
         }
         var item = itemByKey(row.dataset.key);
@@ -1247,36 +1544,12 @@
       Array.prototype.forEach.call(row.querySelectorAll("button[data-action]"), function (button) {
         button.addEventListener("click", function (event) {
           event.stopPropagation();
-          var item = itemByKey(row.dataset.key);
-          if (!item) {
+          // 버튼을 띄운 탭의 호환 click 이면 실행하지 않는다(새 제스처가 시작되면 pointerdown 이 지운다).
+          if (row._revealAt && Date.now() - row._revealAt < REVEAL_GHOST_GUARD_MS) {
+            row._revealAt = 0;
             return;
           }
-          if (button.dataset.action === "edit") {
-            if (item.type === "folder") {
-              window.Modals.openFolder(item);
-            } else {
-              window.Modals.openSource(item);
-            }
-          } else if (button.dataset.action === "run") {
-            window.API.downloadSource({ source_id: item.id }).then(function (result) {
-              showToast("[" + item.name + "] 수집 시작", "info");
-              watchSources((result && result.started) || [{ id: item.id, name: item.name }]);
-              refresh();
-            }).catch(function (error) {
-              showToast(error.message || "수집 요청 실패", "error");
-            });
-          } else if (button.dataset.action === "stop") {
-            window.API.stopSource(item.id).then(function (result) {
-              if (result && result.ok) {
-                showToast("[" + item.name + "] 정지를 요청했습니다.", "info");
-              } else {
-                showToast("실행 중인 수집이 아닙니다.", "info");
-              }
-              refresh();
-            }).catch(function (error) {
-              showToast(error.message || "정지 요청 실패", "error");
-            });
-          }
+          activateRowAction(row, button);
         });
       });
       Array.prototype.forEach.call(row.querySelectorAll(".tag-chip"), function (chip) {
@@ -1295,6 +1568,15 @@
   var ROW_LONG_PRESS_MS = 450;
   var ROW_PRESS_TOLERANCE_PX = 10;
   var ROW_PRESS_TOLERANCE_TOUCH_PX = 16;
+  // 행 버튼을 띄운 탭의 호환 click 이 그 버튼을 누르는 것을 막는 시간 상한(새 탭이 오면 즉시 해제).
+  var REVEAL_GHOST_GUARD_MS = 400;
+  // 터치 보정(아이패드 사파리)이 탭을 행으로 되돌리면 버튼의 click 이 오지 않는다.
+  // pointerup 좌표로 같은 동작을 실행할 때의 여유 폭과, 한 제스처의 중복 실행을 막는 창.
+  var ROW_ACTION_TAP_SLOP_PX = 4;
+  var ROW_ACTION_DEDUPE_MS = 700;
+  // 터치에서 이름 칸 한 번 탭 = 폴더 진입 (더블탭 → 컨텍스트 메뉴 → '폴더 열기' 2단계를 없앤다)
+  var folderTapGuardUntil = 0;
+  var ROW_TAP_OPEN_TARGETS = ".folder-name, .db-card-title, .compact-title";
   var sortableMain = null;
   var dragActive = false;
   var pendingRender = false;
@@ -1360,21 +1642,98 @@
       }
     }, { passive: true, capture: true });
     document.addEventListener("pointercancel", cancelRowPress, { passive: true, capture: true });
+    // 행 바깥(툴바·여백)을 탭하면 마지막 행의 버튼도 내린다
+    document.addEventListener("pointerdown", function (event) {
+      if (event.pointerType === "mouse") {
+        return;
+      }
+      var target = event.target;
+      if (target && target.closest && target.closest(".db-item")) {
+        return;
+      }
+      setTouchActiveRow(null);
+    }, { passive: true, capture: true });
     document.addEventListener("scroll", cancelRowPress, { passive: true, capture: true });
     window.addEventListener("blur", cancelRowPress);
     window.addEventListener("resize", cancelRowPress);
   }
 
+  // 손가락이 눌린 지점에서 임계값 안으로 떼졌는지(=스크롤·드래그가 아닌 탭인지) 판정한다.
+  // rowPress 는 문서 전역 pointerup 가드가 먼저 비우므로, 행에 따로 남긴 눌림 좌표로 판정한다.
+  function isTap(origin, event) {
+    if (!origin || origin.pointerId !== event.pointerId) {
+      return false;
+    }
+    var limit = origin.touch ? ROW_PRESS_TOLERANCE_TOUCH_PX : ROW_PRESS_TOLERANCE_PX;
+    return Math.abs(event.clientX - origin.x) <= limit &&
+      Math.abs(event.clientY - origin.y) <= limit;
+  }
+
+  // 터치에는 호버가 없으므로 "마지막으로 탭한 행" 하나를 기억해 그 행에만 버튼을 띄운다.
+  // 선택 모드(selected-row)는 다중 선택용 상태라 버튼 노출 근거로 쓰지 않는다.
+  function setTouchActiveRow(row) {
+    Array.prototype.forEach.call(document.querySelectorAll(".db-item.touch-active"), function (el) {
+      if (el !== row) {
+        el.classList.remove("touch-active");
+      }
+    });
+    if (row) {
+      row.classList.add("touch-active");
+      // 버튼이 손가락 밑에서 새로 나타나면 같은 탭의 호환 mouse 이벤트(pointerup 1~5ms 뒤)가
+      // 그 버튼을 눌러버린다. 그 click 만 걸러내려고 노출 시각을 남긴다(다음 pointerdown 이 지운다).
+      row._revealAt = Date.now();
+    }
+  }
+
+  // 터치 보정이 탭을 행으로 되돌리면 event.target 이 버튼이 아니게 된다.
+  // 눌린 좌표가 실제로 보이는 버튼 위인지 확인해 그 버튼을 알려준다.
+  function rowActionButtonAt(row, x, y) {
+    var buttons = row.querySelectorAll("button[data-action]");
+    for (var i = 0; i < buttons.length; i++) {
+      var rect = buttons[i].getBoundingClientRect();
+      if (!rect.width || !rect.height) {
+        continue;
+      }
+      if (x < rect.left - ROW_ACTION_TAP_SLOP_PX || x > rect.right + ROW_ACTION_TAP_SLOP_PX) {
+        continue;
+      }
+      if (y < rect.top - ROW_ACTION_TAP_SLOP_PX || y > rect.bottom + ROW_ACTION_TAP_SLOP_PX) {
+        continue;
+      }
+      // 아직 띄우지 않은 행의 버튼은 좌표가 겹쳐도 눌린 것이 아니다
+      if (window.getComputedStyle(buttons[i]).pointerEvents === "none") {
+        continue;
+      }
+      return buttons[i];
+    }
+    return null;
+  }
+
   function bindRowPointer(row) {
     row.addEventListener("pointerdown", function (event) {
-      if (event.target.closest("a, button, input, select, textarea, .tag-chip")) {
-        return;
-      }
+      row._tapOrigin = null;
+      // 새 제스처가 시작됐으므로 직전 탭이 띄운 버튼에 대한 ghost click 차단은 해제한다.
+      row._revealAt = 0;
+      // 같은 제스처 안에서 버튼 동작이 두 번 실행되지 않게 하는 창도 함께 연다.
+      row._actionAt = 0;
       if (event.button !== undefined && event.button !== 0) {
         return;
       }
       var item = itemByKey(row.dataset.key);
       if (!item) {
+        return;
+      }
+      // 좌표는 행 안의 버튼·링크에서 시작한 탭도 기록한다(pointerup 에서 버튼 실행에 쓴다).
+      row._tapOrigin = {
+        pointerId: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        touch: event.pointerType === "touch",
+        // 이름 칸만 즉시 진입 대상이다. 행의 나머지 영역은 더블탭 메뉴를 그대로 쓴다.
+        inName: !!event.target.closest(ROW_TAP_OPEN_TARGETS)
+      };
+      // 행 안의 버튼·링크를 누른 제스처는 롱프레스 선택 대상이 아니다.
+      if (event.target.closest("a, button, input, select, textarea, .tag-chip")) {
         return;
       }
       cancelRowPress();
@@ -1404,6 +1763,8 @@
       rowPress = press;
     });
     row.addEventListener("pointerup", function (event) {
+      var origin = row._tapOrigin;
+      row._tapOrigin = null;
       cancelRowPress();
       if (event.pointerType === "mouse") {
         return;
@@ -1411,9 +1772,41 @@
       if (dragActive) {
         return;
       }
+      // 아이패드 사파리는 터치 보정으로 탭을 행으로 되돌려 버튼의 click 을 만들지 않는다.
+      // 눌린 좌표가 보이는 버튼 위면 여기서 직접 실행한다(뒤따르는 click 은 activateRowAction 이 걸러낸다).
+      if (isTap(origin, event)) {
+        var pressedButton = rowActionButtonAt(row, event.clientX, event.clientY);
+        if (pressedButton) {
+          row._lastTap = 0;
+          activateRowAction(row, pressedButton);
+          return;
+        }
+      }
       if (row.dataset.longPressed === "1") {
         row.dataset.longPressed = "";
         return;
+      }
+      // 행 안의 버튼·링크를 누른 탭은 더블탭 판정에서 뺀다. 여기서 메뉴를 열며
+      // preventDefault 를 부르면 WebKit 이 그 pointerup 의 기본 동작(호환 mouse 이벤트)을
+      // 취소해 버튼의 click 이 아예 발생하지 않는다(아이패드 사파리에서 행 버튼이 안 눌리던 원인).
+      if (event.target.closest("a, button, input, select, textarea, .tag-chip")) {
+        row._lastTap = 0;
+        return;
+      }
+      // 탭이 끝난 뒤에 버튼을 띄운다. 누르는 도중에 띄우면 손가락 밑에 버튼이 생겨 잘못 눌린다.
+      // 롱프레스(선택 모드 진입)와 선택 모드 중의 탭은 위·아래 조건에서 걸러지므로 그때는 뜨지 않는다.
+      if (!state.selectionMode && isTap(origin, event)) {
+        setTouchActiveRow(row);
+      }
+      if (!state.selectionMode && Date.now() >= folderTapGuardUntil && isTap(origin, event) &&
+          origin.inName) {
+        var tapped = itemByKey(row.dataset.key);
+        if (tapped && tapped.type === "folder") {
+          // 더블탭이 두 단계를 연달아 파고들지 않도록 잠깐 잠근다
+          folderTapGuardUntil = Date.now() + 350;
+          openRow(row);
+          return;
+        }
       }
       var now = Date.now();
       if (row._lastTap && now - row._lastTap < 350) {
@@ -1423,7 +1816,6 @@
         event.stopPropagation();
         var item = itemByKey(row.dataset.key);
         if (item) {
-          contextMenuGuardUntil = Date.now() + 450;
           openContextMenu({ clientX: event.clientX, clientY: event.clientY }, item);
         }
       } else {
@@ -1587,6 +1979,8 @@
       onEnd: function (evt) {
         clearHighlight();
         dragActive = false;
+        // 드롭 직후 따라오는 click 이 폴더 진입으로 이어지지 않게 잠깐 잠근다
+        folderTapGuardUntil = Date.now() + 350;
         document.body.classList.remove("drag-active", "drag-multiple");
         applyDragSources(null);
         var group = state.dragGroup;
@@ -1954,6 +2348,7 @@
       clearSelection();
       saveLastFolder();
       render();
+      loadAuditCounts();
     }).catch(function (error) {
       if (opts.silent) {
         throw error;
@@ -2037,10 +2432,10 @@
     }
     window.setTimeout(function () {
       window.API.getSource(sourceId).then(function (source) {
-        if (source.status === "done") {
+        if (source.run_status === "done") {
           showToast("[" + (name || source.name) + "] 수집 완료", "success");
           refresh();
-        } else if (source.status === "error") {
+        } else if (source.run_status === "error") {
           showToast("[" + (name || source.name) + "] 수집 실패", "error");
           refresh();
         } else {
@@ -2356,8 +2751,11 @@
       saveSortPrefs();
       render();
     });
+    // 터치 UI 는 기기 단위로 한 번만 정한다. 마우스가 주 입력인 PC 는 데스크톱 컨트롤 그대로.
+    applyTouchUi(shouldUseTouchUi());
     bindTouchUpgrade();
     bindRowPressGuards();
+    bindTwitterLinkRefresh();
     wireToolbar();
     wireViewControls();
     bindWheelHorizontalScroll();
@@ -2365,14 +2763,105 @@
     ensureSortable();
     bindContextMenu();
     bindMouseNavigation();
+    bindAuditUi();
     restoreSession();
   }
 
   var contextMenuEl = null;
-  var contextMenuGuardUntil = 0;
+  // 메뉴 아래를 덮는 입력 흡수 레이어. 뒤쪽 행·버튼이 클릭을 받지 않게 바깥 입력을 전부 여기서 받는다.
+  var contextMenuBackdrop = null;
+  var contextMenuOpenedAt = 0;
+  // 메뉴가 열린 뒤 새 포인터다운이 있었는지. 없으면 그 클릭은 메뉴를 띄운 제스처의 잔여분이다.
+  var contextMenuPressSeen = false;
+  // 메뉴를 띄운 탭의 잔여 입력이 방금 올라온 항목에 닿지 않게 잠깐 입력을 막는다.
+  // (터치에서 손가락이 시트 항목 위에 그대로 얹혀 눌린 것처럼 보이거나 실행되는 것을 막는다)
+  var CONTEXT_MENU_INPUT_GUARD_MS = 260;
 
-  function onDocClickClose(event) {
-    if (Date.now() < contextMenuGuardUntil) {
+  // 메뉴가 열려 있는 동안의 입력은 창 단계에서 먼저 가로챈다.
+  // 실기기에서 메뉴 레이어가 합성돼 탭이 뒤쪽 행·썸네일로 전달되면, 문서 단계에 먼저 등록된
+  // 핸들러(썸네일 라이트박스, 행 pointerup 진입)가 그대로 실행되므로 창 단계에서 선점해야 막힌다.
+  function attachContextMenuDismiss() {
+    window.addEventListener("click", onWindowClickOutside, true);
+    window.addEventListener("pointerdown", onWindowPointerOutside, true);
+    window.addEventListener("pointerup", onWindowPointerOutside, true);
+    document.addEventListener("keydown", onContextEscape, true);
+  }
+
+  function createContextMenuBackdrop() {
+    var backdrop = document.createElement("div");
+    backdrop.className = "context-menu-backdrop";
+    // 배경 우클릭은 메뉴만 닫는다 (뒤쪽 행에 컨텍스트 메뉴가 겹쳐 열리지 않게)
+    backdrop.addEventListener("contextmenu", function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeContextMenu();
+    });
+    return backdrop;
+  }
+
+  function insideContextMenu(target) {
+    return Boolean(contextMenuEl && contextMenuEl.contains(target));
+  }
+
+  // 메뉴 노드가 외부에서 사라졌으면 남은 입력 차단을 즉시 푼다. (차단이 남으면 페이지 전체가 죽는다)
+  function contextMenuAlive() {
+    if (contextMenuEl && !contextMenuEl.isConnected) {
+      closeContextMenu();
+    }
+    return Boolean(contextMenuEl);
+  }
+
+  // 메뉴가 열린 뒤 새 입력이 있었는지 기록한다. 기록이 없으면 그 클릭은 메뉴를 띄운 제스처의 잔여분이다.
+  function onWindowPointerOutside(event) {
+    if (!contextMenuAlive()) {
+      return;
+    }
+    contextMenuPressSeen = true;
+    if (insideContextMenu(event.target)) {
+      return;
+    }
+    // 바깥에서 시작한 포인터 입력은 페이지로 보내지 않는다. (뒤쪽 행 진입·롱프레스·버튼 실행 차단)
+    event.stopPropagation();
+  }
+
+  // 좌표로 메뉴 항목을 찾는다. 플랫폼이 클릭을 뒤쪽 요소로 보낸 경우에도 눌린 항목을 되살린다.
+  function contextItemAt(x, y) {
+    if (!contextMenuEl) {
+      return null;
+    }
+    var items = contextMenuEl.querySelectorAll(".context-item");
+    for (var i = 0; i < items.length; i += 1) {
+      var rect = items[i].getBoundingClientRect();
+      if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+        return items[i];
+      }
+    }
+    return null;
+  }
+
+  // 메뉴 바깥 클릭은 메뉴만 닫고, 그 클릭은 아래 페이지로 넘기지 않는다.
+  // (시트 뒤에 보이는 행이 함께 눌려 폴더로 진입하거나 행 버튼이 실행되던 문제)
+  function onWindowClickOutside(event) {
+    if (!contextMenuAlive()) {
+      return;
+    }
+    if (insideContextMenu(event.target)) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (!contextMenuPressSeen) {
+      // 메뉴를 띄운 제스처의 잔여 클릭: 포인터다운이 메뉴보다 먼저 지나갔으므로 새 제스처가 아니다.
+      // 그대로 흘리면 뒤쪽 행·버튼이 실행되므로 메뉴는 유지한 채 클릭만 삼킨다.
+      return;
+    }
+    if (Date.now() - contextMenuOpenedAt < CONTEXT_MENU_INPUT_GUARD_MS) {
+      return;
+    }
+    // 클릭이 항목 위였는데 뒤쪽 요소로 전달된 경우: 눌린 항목을 대신 실행한다.
+    var hit = contextItemAt(event.clientX, event.clientY);
+    if (hit) {
+      hit.click();
       return;
     }
     closeContextMenu();
@@ -2383,7 +2872,14 @@
       contextMenuEl.remove();
       contextMenuEl = null;
     }
-    document.removeEventListener("click", onDocClickClose, true);
+    if (contextMenuBackdrop) {
+      contextMenuBackdrop.remove();
+      contextMenuBackdrop = null;
+    }
+    contextMenuPressSeen = false;
+    window.removeEventListener("click", onWindowClickOutside, true);
+    window.removeEventListener("pointerdown", onWindowPointerOutside, true);
+    window.removeEventListener("pointerup", onWindowPointerOutside, true);
     document.removeEventListener("keydown", onContextEscape, true);
   }
 
@@ -2515,8 +3011,25 @@
     }
   }
 
+  // 메뉴를 띄우는 pointerup 은 아래에서 stopPropagation 으로 문서까지 전달되지 않는다.
+  // 그 탓에 Sortable 이 지연 드래그 타이머를 무를 기회(document 의 pointerup)를 잃고,
+  // 400ms 뒤 손가락이 없는데도 드래그가 시작돼 다음 터치가 그 행을 끌고 간다.
+  // 메뉴를 열 때 대기 중인 드래그를 명시적으로 취소한다.
+  function cancelPendingRowDrag() {
+    if (dragActive || !sortableMain) {
+      return;
+    }
+    if (typeof sortableMain._disableDelayedDrag === "function") {
+      sortableMain._disableDelayedDrag();
+      return;
+    }
+    // Sortable 내부 이름이 바뀐 버전을 만나도, 예약된 드래그는 시작되지 않게 타이머만이라도 끈다.
+    clearTimeout(sortableMain._dragStartTimer);
+  }
+
   function openContextMenu(event, item) {
     closeContextMenu();
+    cancelPendingRowDrag();
     var entries;
     if (item.type === "source") {
       entries = [
@@ -2550,8 +3063,25 @@
       button.type = "button";
       button.className = "context-item" + (entry[0] === "delete" ? " danger" : "");
       button.textContent = entry[1];
+      // 메뉴를 띄운 탭의 잔여 입력이 손가락 아래 새 항목에 도착해 즉시 실행되는 것을 막는다.
+      // 항목 위에서 시작된 포인터 입력(또는 키보드 활성화)만 실행으로 인정한다.
+      button.addEventListener("pointerdown", function () {
+        if (Date.now() - contextMenuOpenedAt < CONTEXT_MENU_INPUT_GUARD_MS) {
+          return;
+        }
+        button._pressAt = Date.now();
+      });
       button.addEventListener("click", function (clickEvent) {
         clickEvent.stopPropagation();
+        var pressedAt = button._pressAt || 0;
+        button._pressAt = 0;
+        // 메뉴가 올라온 직후의 입력은 띄운 제스처의 잔여분으로 보고 버린다.
+        if (Date.now() - contextMenuOpenedAt < CONTEXT_MENU_INPUT_GUARD_MS) {
+          return;
+        }
+        if (!pressedAt && clickEvent.detail !== 0) {
+          return;
+        }
         closeContextMenu();
         if (item.type === "source") {
           runSourceAction(entry[0], item);
@@ -2561,7 +3091,25 @@
       });
       menu.appendChild(button);
     });
+    contextMenuOpenedAt = Date.now();
+    contextMenuPressSeen = false;
+    // 배경 레이어를 메뉴보다 먼저 넣어 메뉴가 위에 오게 한다.
+    // 바깥 입력은 이 레이어가 받으므로 뒤쪽 행·버튼이 클릭을 받지 않는다.
+    contextMenuBackdrop = createContextMenuBackdrop();
+    document.body.appendChild(contextMenuBackdrop);
     document.body.appendChild(menu);
+    // 잠깐 항목 입력만 막는다(바깥 입력은 배경 레이어가 흡수한다).
+    menu.classList.add("is-fresh");
+    window.setTimeout(function () {
+      menu.classList.remove("is-fresh");
+    }, CONTEXT_MENU_INPUT_GUARD_MS);
+    if (touchUi && window.innerWidth <= 760) {
+      // 좁은 터치 화면: 손가락이 닿는 하단 시트로 띄운다(좌표는 CSS 가 잡는다)
+      menu.classList.add("sheet");
+      contextMenuEl = menu;
+      attachContextMenuDismiss();
+      return;
+    }
     var x = event.clientX;
     var y = event.clientY;
     var width = menu.offsetWidth;
@@ -2571,8 +3119,7 @@
     menu.style.left = Math.max(8, x) + "px";
     menu.style.top = Math.max(8, y) + "px";
     contextMenuEl = menu;
-    document.addEventListener("click", onDocClickClose, true);
-    document.addEventListener("keydown", onContextEscape, true);
+    attachContextMenuDismiss();
   }
 
   function bindContextMenu() {

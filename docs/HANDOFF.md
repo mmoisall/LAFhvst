@@ -61,9 +61,11 @@ YAML 토글 상속 버그 수정, 온라인 E2E 검증 완료.
 - 표시: **디폴트 무표시 / 상속 teal(`#5eead4`) / 자체 하늘(`#7dd3fc`)**
 - site_default 프로파일은 상속 아님, 태그 상속색은 초록 유지
 - **프로파일 자동 적용 순서**(`models._resolve_effective_profile`): ① 가장 가까운 명시 설정(자기 자신 → 상위 체인,
-  단일/합동) ② **사이트 디폴트 프로파일**(`is_site_default` 인 해당 사이트 프로파일) ③ 없음.
+  단일/합동) ② **사이트 디폴트**(`is_site_default` 인 해당 사이트 단일 프로파일 → 합동 프로파일) ③ 없음.
+  사이트 디폴트는 사이트당 1개이고, 단일/합동은 서로 배타적이다(하나를 지정하면 같은 사이트의 다른 디폴트가 풀린다).
   즉 모달에서 `상속 사용 (자동)`(빈 값)이면 상위에 명시가 없을 때 **사이트 디폴트**가 쓰인다
-  (`profile_source: "site_default"`). 수집도 `source["effective_profile_id"]` 를 그대로 사용한다(server.py `_collect_source`).
+  (`profile_source: "site_default"`). 수집도 `source["effective_profile_id"]` 를 그대로 사용하고,
+  합동 프로파일 디폴트면 `effective_profile_group_id` 로 그룹 페일오버를 탄다(server.py `_collect_source`).
   모달 프로파일 탭에 실제 적용될 프로파일을 `자동 적용: ⭐ 이름 (사이트) · 사이트 디폴트` 로 표시(`#entityProfileHint`).
 
 ### 1-4. 터치 인터랙션
@@ -111,7 +113,7 @@ YAML 토글 상속 버그 수정, 온라인 E2E 검증 완료.
 ### 1-9. 기타
 - 로그 탭(통합 로그, 상태 open/resolved/ignored, 가이드, 재시도)
 - 소스 파일 수(`source_dict.file_count`, JSON/YAML 제외, 10초 캐시) + DB 열
-- 프로파일 사이트 디폴트, 단일/합동 프로파일 지정, 순서 DnD, 뷰 모드(테이블/그리드/컴팩트)
+- 프로파일 사이트 디폴트(단일·합동 모두), 단일/합동 프로파일 지정, 순서 DnD, 뷰 모드(테이블/그리드/컴팩트)
 
 ---
 
@@ -369,18 +371,54 @@ YAML 토글 상속 버그 수정, 온라인 E2E 검증 완료.
 
 ### 1-21. 삭제/정지 계정 소스 수동 전환 (인증 문제와 구분)
 - **구분 규칙(중요)**: `NotFoundError: Requested user could not be found` / `User has left pixiv` / `User is suspended`
-  = **계정 없음(삭제·정지)** → 재시도 무의미 → `cyc_option=0`. 반대로 `AuthRequired: authenticated cookies needed`
+  = **계정 없음(삭제·정지)** → 재시도 무의미 → **`sources.status=DELETED`**(`status_reason` 에 근거·확인일).
+  `ENDED`(종료·휴면)는 계정이 살아 있으나 수집을 그만둘 때만 쓴다. 반대로 `AuthRequired: authenticated cookies needed`
   나 `'x' posts are private` 는 **인증/쿠키·비공개** 문제 → 손대지 않는다(쿠키 갱신으로 해결됨).
   - 근거(gallery-dl 코드): instagram 은 private 계정이면 `warning "...'s posts are private"` 로 **계속 진행**하고
     `NotFoundError` 는 404(미존재)일 때만 발생. twitter 도 `NotFoundError(...,"suspended")` 와 `AuthRequired("Protected Tweet")`
     를 분리한다.
 - **수동 전환 16개**(+ 이전 5개 = 총 21개): twitter 98·99·102·103·104·110·123·170·174(정지)·175,
   instagram 161·164·185, pixiv 68·111·131 — 모두 개별 재실행으로 삭제/정지 확인.
-  `cyc_option=0` + `config.__explicit` 마커, 관련 open 로그 76건 `해결(계정 삭제/정지 …)` 처리.
+  당시에는 상태 enum 이전이라 `cyc_option=0` + `config.__explicit` 마커를 썼고, 관련 open 로그 76건을
+  `해결(계정 삭제/정지 …)` 처리했다. **2026-12-08 정정**: 수집 중단은 `status` 로만 표현한다 —
+  pixiv 68·111·131 은 `ENDED`/`cyc_option=0` 이 아니라 `DELETED`(`auto: pixiv 조회 404(계정 없음)`)다.
 - **제외(오탐 방지)**: `AuthRequired` 였던 twitter 14개(177·178·179·181·183·186·187·193·194·198·200·203·205·208)는
   실측 재실행에서 **모두 정상 게시물 반환** → 삭제 아님(당시 프로파일 쿠키 문제). 프로파일 1 의 쿠키 파일
   (`data/profiles/prof_twi_1/cookies.txt`)이 2026-10-12 19:14 에 갱신되어 해소됨. `cyc=2` 유지.
 - 검증: `scheduler.gather_due_ids()` 에 21개 미포함(대상 69개), 전체 open 로그 209 → 117.
+
+### 1-22. 사이트 공유 한도(이그레스) 학습 (신규)
+- **문제**: 프록시가 없으면 여러 계정이 같은 IP 로 나가므로 사이트 한도는 계정 수만큼 늘지 않는다.
+  그런데 학습은 계정별(`profiles.learned_capacity`)로만 쌓여, 계정 2개 그룹이 한 IP 한도를 2배로 계산했다.
+- **이그레스 정의**: `(사이트, 프록시 키)`. 프록시 키는 ① 계정 `proxy_url` ② 없으면 `data/gallery-dl.conf`
+  (전역 `%APPDATA%\gallery-dl\config.json` → 앱 config 순, 나중 값이 이김)의 `extractor.<site>.proxy`
+  ③ 둘 다 없으면 `""`(직접 연결 = 같은 IP). 스킴·인증정보·끝 슬래시는 무시한다(`normalize_proxy_key`).
+- **저장**: `egress_quotas` 테이블(사이트+프록시 unique). `capacity`(15분 예산) · `usage_count`/`window_started_at`
+  (공유 카운터) · `cooldown_until` · `pace_seconds` · `pressure_streak`(공유 한도 증거 횟수) · `observations`.
+- **학습**(`models.egress_record_*`, `core/gdl_executor.py`):
+  - 성공 → 이그레스 usage 에 실제 소화량 누적. 공유 증거가 있는 이그레스만, 사용률 ≥85% 가 확인되면 상한 1.1배(비대칭).
+  - 한도 초과(88/429) → 계정 학습은 그대로 하고, **최근 10분 안에 서로 다른 계정 2개 이상**이 터졌을 때만
+    'IP 공유 한도'로 보고 상한을 실측 소화량까지 EMA 하향 + 쿨다운(5분×2^n, 최대 60분) + pace 상향(최대 10s).
+    계정 1개만 터지면 계정 한도이므로 이그레스는 건드리지 않는다.
+  - **kind 정규화**: 스트리밍 probe 가 stdout 의 한도 문구를 보고 프로세스를 끊으면 남은 stderr 에 근거가 없어
+    `classify_error` 가 `other` 를 반환한다. 이 값이면 공유 증거 집계(`kind in ("rate_limit","short_rate")`)에서
+    빠져 학습이 0 이 되므로, `rate_limited` 플래그가 참이면 `kind` 를 `rate_limit` 으로 올린다
+    (`core/gdl_executor.py`, `collect_with_failover`). 계정·이그레스 학습이 같은 kind 를 본다.
+- **적용**: `acquire_profile_for_group`/`acquire_single_profile` 이 이그레스 쿨다운이면 그 IP 로 나가지 않고,
+  후보 정렬은 이그레스 사용률 → 계정 사용률 순. `seconds_until_next_available`/`single_profile_wait_seconds`
+  가 이그레스 해제 시각까지 기다린다. `_pacing_band` 는 그룹 pace 와 이그레스 pace 를 **하한**으로만 쓴다.
+- **노출**: `GET /api/egress-quotas`, `POST /api/egress-quotas/{id}/reset`(관리 권한), 합동 프로파일 카드에
+  `공유 사용/예산 (15분)` 배지(계정이 모두 같은 이그레스일 때만 `group.egress` 제공).
+- **사전 게이트**(`models._egress_budget_spent`): 학습 상한의 게이트 비율(설정 `egressHeadroomRatio`, 기본 0.9)을
+  넘으면 윈도우가 돌 때까지 새 수집을 시작하지 않는다. 쿨다운은 이미 한도를 맞은 뒤에만 걸리므로, 남은 10% 는 사이트 자체
+  카운팅과 계정 간 오차를 흡수하는 여유로 비워 둔다. `_egress_wait_seconds` 가 쿨다운·예산 소진 중 **늦게
+  풀리는 쪽**을 반환하고, `acquire_*` 는 둘 다 '막힘'으로 본다(그룹·단일 경로 동일). 페이로드에는
+  `budget_limited`·`blocked`·`headroom_ratio`·`gate_enabled` 가 추가된다. 게이트가 걸리면 수집기는 윈도우 종료까지
+  슬립한다(기존 이그레스 쿨다운 대기와 같은 경로, 최대 15분).
+- **게이트 설정**(`설정 → 수집 · 스케줄러`): `egressBudgetGate`(켜기/끄기, 기본 켜짐)와
+  `egressHeadroomRatio`(0.5~1.0 로 클램프, 기본 0.9). 값은 `app_settings` 에 저장되고 판정마다 읽으므로
+  재시작 없이 다음 판정부터 적용된다. 끄면 예산 사전 차단만 사라지고 쿨다운·학습은 그대로 동작한다.
+- **한계**: gallery-dl 카테고리명과 사이트명이 다른 사이트는 config 프록시를 못 찾을 수 있다(그때는 계정 `proxy_url` 사용).
 
 ---
 

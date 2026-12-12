@@ -185,3 +185,109 @@ def test_log_error_level_always_inserts(local_client):
         assert all(row.status == "open" for row in rows)
     finally:
         session.close()
+
+
+# --- transient: 조치 대상이 아닌 경과 안내(재시도 예고 등) ---
+
+
+def test_transient_warn_is_resolved_and_merges(local_client):
+    source_id = _make_source(local_client, "log-transient-merge")
+    first = error_logger.log(
+        "WARN", "run", "동일 오류 재시도 (10.0s 후)",
+        source_id=source_id, scope="source", merge_open=True, transient=True,
+    )
+    second = error_logger.log(
+        "WARN", "run", "동일 오류 재시도 (10.0s 후)",
+        source_id=source_id, scope="source", merge_open=True, transient=True,
+    )
+    # 미해결 목록을 부풀리지 않도록 같은 행에 누적된다.
+    assert first == second
+    session = database.get_session()
+    try:
+        row = session.get(GdlErrorLog, first)
+        assert row.status == "resolved"
+        assert row.resolution == error_logger.TRANSIENT_RESOLUTION
+        assert row.resolved_at is not None
+        assert row.repeat_count == 2
+    finally:
+        session.close()
+
+
+def test_transient_warn_merges_even_after_row_was_resolved(local_client):
+    source_id = _make_source(local_client, "log-transient-resolved")
+    first = error_logger.log(
+        "WARN", "run", "동일 오류 재시도 (10.0s 후)",
+        source_id=source_id, scope="source", merge_open=True, transient=True,
+    )
+    session = database.get_session()
+    try:
+        row = session.get(GdlErrorLog, first)
+        row.status = "resolved"
+        row.resolution = "수집 성공으로 자동 해결"
+        session.commit()
+    finally:
+        session.close()
+    again = error_logger.log(
+        "WARN", "run", "동일 오류 재시도 (10.0s 후)",
+        source_id=source_id, scope="source", merge_open=True, transient=True,
+    )
+    assert again == first
+
+
+def test_transient_warn_does_not_change_open_count(local_client):
+    source_id = _make_source(local_client, "log-transient-open-count")
+    error_logger.log(
+        "ERROR", "network", "HttpError: connection reset",
+        source_id=source_id, scope="source",
+    )
+    before = _open_count(source_id)
+    error_logger.log(
+        "WARN", "run", "동일 오류 재시도 (10.0s 후)",
+        source_id=source_id, scope="source", merge_open=True, transient=True,
+    )
+    assert _open_count(source_id) == before == 1
+
+
+def test_merge_open_warn_stays_open(local_client):
+    # 잠금/차단처럼 사람이 조치해야 하는 WARN 은 계속 미해결로 남아야 한다.
+    source_id = _make_source(local_client, "log-merge-open-warn")
+    first = error_logger.log(
+        "WARN", "auth", "수집 건너뜀 · 프로필 잠금 상태입니다",
+        source_id=source_id, scope="source", merge_open=True,
+    )
+    second = error_logger.log(
+        "WARN", "auth", "수집 건너뜀 · 프로필 잠금 상태입니다",
+        source_id=source_id, scope="source", merge_open=True,
+    )
+    assert first == second
+    session = database.get_session()
+    try:
+        row = session.get(GdlErrorLog, first)
+        assert row.status == "open"
+        assert row.repeat_count == 2
+    finally:
+        session.close()
+
+
+def test_log_errors_merges_same_cause(local_client):
+    source_id = _make_source(local_client, "log-errors-merge")
+    errors = [{"code": None, "message": "HttpError: connection reset"}]
+    error_logger.log_errors(source_id, errors)
+    error_logger.log_errors(source_id, errors)
+    assert _open_count(source_id) == 1
+
+
+def _open_count(source_id):
+    session = database.get_session()
+    try:
+        return len(
+            session.execute(
+                select(GdlErrorLog)
+                .where(GdlErrorLog.source_id == int(source_id))
+                .where(GdlErrorLog.status == "open")
+            )
+            .scalars()
+            .all()
+        )
+    finally:
+        session.close()

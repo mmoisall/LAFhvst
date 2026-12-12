@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 import server
-from core import gdl_executor, remote_access, utils
+from core import gdl_executor, models, remote_access, utils
 
 from tests.conftest import pair_device
 
@@ -91,6 +91,7 @@ def _notify_defaults():
             "notifyPreset": "json",
             "notifyOnSuccess": True,
             "notifyOnError": True,
+            "notifyOnSourceStop": True,
             "notifyMinIntervalSec": 0,
         }
     )
@@ -197,6 +198,40 @@ def test_success_notification_can_be_disabled(local_client, receiver, fake_colle
     assert receiver.requests == []
 
 
+def _auto_stop(source_id):
+    """핸들 확인 연속 실패로 소스를 자동 중지 상태(DELETED)로 만든다."""
+    for _ in range(models.TWITTER_IDENTITY_MAX_FAILURES):
+        models.note_twitter_identity_failure(source_id)
+
+
+def test_collection_success_clears_auto_stop_and_notifies(
+    local_client, receiver, fake_collect
+):
+    """자동 중지된 소스를 직접 수집해 성공하면 중지가 풀리고 그 사실도 알린다."""
+    server.SETTINGS["notifyWebhookUrl"] = receiver.url
+    source_id = make_source(local_client, name="자동 중지 해제")
+    _auto_stop(source_id)
+    assert local_client.get("/api/sources/%d" % source_id).json()["status"] == "DELETED"
+
+    result = asyncio.run(server._collect_source(source_id))
+    assert result["status"] == "done"
+    assert local_client.get("/api/sources/%d" % source_id).json()["status"] == "ACTIVE"
+    payloads = receiver.payloads()
+    assert [payload["event"] for payload in payloads] == ["source_resume", "success"]
+    assert "자동 중지 해제" in payloads[0]["title"]
+
+
+def test_auto_stop_notifications_can_be_disabled(local_client, receiver, fake_collect):
+    server.SETTINGS["notifyWebhookUrl"] = receiver.url
+    server.SETTINGS["notifyOnSourceStop"] = False
+    source_id = make_source(local_client, name="중지 알림 끔")
+    _auto_stop(source_id)
+
+    asyncio.run(server._collect_source(source_id))
+    payloads = receiver.payloads()
+    assert [payload["event"] for payload in payloads] == ["success"]
+
+
 def test_cancelled_collection_does_not_notify(local_client, receiver, monkeypatch, tmp_path):
     async def blocked(*args, **kwargs):
         token = kwargs.get("cancel_token")
@@ -223,3 +258,52 @@ def test_cancelled_collection_does_not_notify(local_client, receiver, monkeypatc
     result = asyncio.run(scenario())
     assert result["status"] == "cancelled"
     assert receiver.requests == []
+
+# --- 최근 알림 기록 ---------------------------------------------------------
+def test_notify_recent_is_empty_initially(local_client):
+    from core import notifier
+
+    notifier.clear_recent()
+    payload = local_client.get("/api/notify/recent").json()
+    assert payload == {"events": []}
+
+
+def test_notify_recent_records_events_without_webhook(local_client):
+    from core import notifier
+
+    notifier.clear_recent()
+    server.SETTINGS["notifyWebhookUrl"] = ""
+    asyncio.run(
+        server._notify("error", source_name="소스X", source_id=42, message="실패 본문")
+    )
+    events = local_client.get("/api/notify/recent?limit=5").json()["events"]
+    assert events, "웹훅이 없어도 기록이 남아야 합니다"
+    assert events[0]["event"] == "error"
+    assert events[0]["source_id"] == 42
+    assert events[0]["webhook"]["skipped"] == "disabled"
+    assert "소스X" in events[0]["title"]
+    notifier.clear_recent()
+
+
+def test_notify_recent_clear(local_client, receiver):
+    from core import notifier
+
+    notifier.clear_recent()
+    server.SETTINGS["notifyWebhookUrl"] = receiver.url
+    local_client.post("/api/notify/test", json={})
+    assert local_client.get("/api/notify/recent").json()["events"]
+    assert local_client.delete("/api/notify/recent").json()["cleared"] >= 1
+    assert local_client.get("/api/notify/recent").json()["events"] == []
+
+
+def test_notify_recent_clear_requires_control_from_remote(local_client, remote_client):
+    claimed = pair_device(local_client, remote_client)
+    assert remote_client.delete("/api/notify/recent").status_code == 401
+    response = remote_client.delete(
+        "/api/notify/recent", headers=auth(claimed["device_token"])
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_notify_local_is_on_by_default():
+    assert server.DEFAULT_SETTINGS.get("notifyLocal") is True

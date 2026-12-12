@@ -140,6 +140,7 @@ class RemoteAccess:
         self._failures: dict[str, tuple[float, int]] = {}
         self._lockout: dict[str, float] = {}
         self._touch: dict[int, float] = {}
+        self._counter_lock = threading.Lock()
 
     # --- 페어링 토큰 ---------------------------------------------------
     def issue_pair_token(self, ttl: int = PAIR_TTL_SECONDS) -> dict:
@@ -382,6 +383,30 @@ class RemoteAccess:
         finally:
             session.close()
 
+    def next_out_counter(self, device_id: int) -> int:
+        """응답 봉투의 nonce 카운터를 DB 에서 증가시켜 돌려준다.
+
+        nonce 는 (키, 카운터) 로만 결정되고 세션 키는 재시작해도 같다. 카운터를
+        메모리에만 두면 앱을 다시 켤 때 같은 nonce 로 또 암호화되어, 릴레이가 두 봉투를
+        모으면 XOR 로 평문이 복구된다. 기기가 없으면 -1(호출측이 봉투를 만들지 않는다).
+        """
+        with self._counter_lock:
+            session = _session()
+            try:
+                row = session.get(models.RemoteDevice, int(device_id))
+                if row is None or row.revoked_at is not None:
+                    return -1
+                last = int(row.e2e_out_counter if row.e2e_out_counter is not None else -1)
+                value = last + 1
+                row.e2e_out_counter = value
+                session.commit()
+                return value
+            except Exception:
+                session.rollback()
+                raise
+            finally:
+                session.close()
+
     def rename(self, device_id: int, name: str) -> dict | None:
         """기기 이름 변경. 없거나 회수된 기기면 None."""
         label = (name or "").strip()[:120]
@@ -451,3 +476,4 @@ retry_after = _access.retry_after
 attempt_count = _access.attempt_count
 e2e_device = _access.e2e_device
 accept_counter = _access.accept_counter
+next_out_counter = _access.next_out_counter

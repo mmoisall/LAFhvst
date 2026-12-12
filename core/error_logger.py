@@ -19,6 +19,9 @@ from .models import GdlErrorLog
 
 _STATUS_CODE_RE = re.compile(r"\b(\d{3})\b")
 
+# 재시도 예고처럼 그 자체가 고장이 아닌 안내 로그의 해결 사유. 미해결 목록에 쌓지 않는다.
+TRANSIENT_RESOLUTION = "경과 안내 · 조치 불필요"
+
 # 오류 코드/성격 기반 추천 해결 가이드
 RESOLUTION_GUIDES = {
     "rate_limit": "프로파일 한도 초과(Code 88). 해당 프로파일을 쿨다운/전환하거나 사용량을 줄이세요.",
@@ -141,6 +144,11 @@ def fingerprint_of(scope, category, error_code, message) -> str:
     return models.log_fingerprint(scope, category, error_code, message)
 
 
+def is_permanent_error(message) -> bool:
+    """재시도로 풀리지 않는 오류(DMCA 삭제·보호 계정 등)."""
+    return models.is_permanent_error(message)
+
+
 def _is_error_level(level: str) -> bool:
     return (level or "").upper() in models.UNRESOLVED_LEVELS
 
@@ -163,10 +171,21 @@ def log(
     error_code=None,
     context=None,
     dedupe=True,
+    merge_open=False,
+    transient=False,
     created_at=None,
     apply_filter=True,
 ) -> int | None:
-    """로그 1건 기록 (중복 규칙/레벨 필터 적용)."""
+    """로그 1건 기록 (중복 규칙/레벨 필터 적용).
+
+    `merge_open=True` 이면 같은 fingerprint 로 열려 있는 행(같은 소스)이 있을 때
+    새 행을 만들지 않고 repeat_count 만 올린다. 재시도 안내처럼 성격이 같은
+    반복 이벤트가 해결 목록을 부풀리는 것을 막는 용도다.
+
+    `transient=True` 는 "조치할 대상이 아닌 경과 안내"(재시도 예고 등)다. WARN 이라도
+    미해결 목록에 쌓이지 않도록 해결 상태로 기록하고, 같은 fingerprint 의 이전 행
+    (해결 여부 무관)에 repeat_count 만 누적한다.
+    """
     session = get_session()
     try:
         level = (level or "INFO").upper()
@@ -178,7 +197,33 @@ def log(
         now = created_at or models._now()
         fp = fingerprint_of(scope, category, error_code, message)
         encoded_context = json.dumps(context or {}, ensure_ascii=False)
-        if dedupe and not _is_error_level(level):
+        permanent = models.is_permanent_error(message)
+        if dedupe and merge_open and source_id is not None:
+            # 경과 안내(transient)는 해결된 행에도 누적한다. 미해결 행만 찾으면
+            # 매번 새 행이 생겨 같은 안내가 목록에 쌓인다.
+            merge_stmt = (
+                select(GdlErrorLog)
+                .where(GdlErrorLog.fingerprint == fp)
+                .where(GdlErrorLog.source_id == int(source_id))
+            )
+            if not transient:
+                merge_stmt = merge_stmt.where(GdlErrorLog.status == "open")
+            merged_row = (
+                session.execute(
+                    merge_stmt.order_by(GdlErrorLog.id.desc()).limit(1)
+                )
+                .scalars()
+                .first()
+            )
+            if merged_row is not None:
+                merged_row.repeat_count = int(merged_row.repeat_count or 1) + 1
+                merged_row.last_at = now
+                if context:
+                    merged_row.context = encoded_context
+                session.commit()
+                return merged_row.id
+        # 영구 오류는 이미 남은 행(해결 포함)에 반복 횟수만 누적한다.
+        if dedupe and (permanent or not _is_error_level(level)):
             existing = (
                 session.execute(
                     select(GdlErrorLog)
@@ -204,7 +249,11 @@ def log(
             level=level,
             category=category or "",
             scope=scope or "system",
-            status="open" if _is_error_level(level) else "resolved",
+            status=(
+                "open"
+                if _is_error_level(level) and not permanent and not transient
+                else "resolved"
+            ),
             fingerprint=fp,
             repeat_count=1,
             context=encoded_context,
@@ -216,6 +265,12 @@ def log(
         if not _is_error_level(level):
             entry.resolved_at = now
             entry.resolution = "정상 로그"
+        elif permanent:
+            entry.resolved_at = now
+            entry.resolution = models.PERMANENT_ERROR_RESOLUTION
+        elif transient:
+            entry.resolved_at = now
+            entry.resolution = TRANSIENT_RESOLUTION
         session.add(entry)
         session.commit()
         session.refresh(entry)
@@ -242,9 +297,25 @@ def log_errors(source_id, errors, created_at=None) -> int:
     count = 0
     for entry in errors or []:
         if isinstance(entry, dict):
-            log_error(source_id, entry.get("message", ""), entry.get("code"), created_at)
+            message = entry.get("message", "")
+            code = entry.get("code")
         else:
-            log_error(source_id, str(entry), None, created_at)
+            message = str(entry)
+            code = None
+        # 카테고리는 건별로 분류한다. 429/88 같은 한도 초과가 "error" 로 뭉개지지 않게.
+        category = classify_category([{"code": code, "message": message}])
+        # 같은 오류가 이미 미해결로 열려 있으면 행을 늘리지 않고 반복 횟수를 올린다
+        # (재시도·재수집마다 동일 오류가 새 행으로 쌓이는 것을 막는다).
+        log(
+            "ERROR",
+            category,
+            message,
+            source_id=source_id,
+            scope="source" if source_id is not None else "system",
+            error_code=code,
+            created_at=created_at,
+            merge_open=True,
+        )
         count += 1
     return count
 

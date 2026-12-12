@@ -46,6 +46,7 @@
   --z-600: 600;
   --z-1000: 1000;
   --z-2000: 2000;
+  --z-2400: 2400;
   --z-2500: 2500;
   --z-3000: 3000;
   --z-3500: 3500;
@@ -889,17 +890,11 @@ body.home-view .app {
 .db-status-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: var(--sp-10);
   margin-bottom: var(--sp-12);
   font-size: var(--fs-sm);
   color: var(--muted);
-}
-
-.db-status-path {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .db-status-counts {
@@ -1286,9 +1281,12 @@ body.db-view .app {
   z-index: var(--z-5);
 }
 
-#itemTable tbody tr:hover td.col-actions .row-actions,
-#itemTable tbody tr.selected-row td.col-actions .row-actions,
-#itemTable tbody tr:focus-within td.col-actions .row-actions {
+/* 호버·선택으로 열리는 것은 정밀 포인터에서만이다. 터치는 탭 뒤 :hover 가 눌러붙고,
+ * 선택 모드(selected-row)는 다중 선택 상태라 버튼 노출 근거가 아니다. 터치는 touch-active 행만 연다. */
+html:not(.touch-ui) #itemTable tbody tr:hover td.col-actions .row-actions,
+html:not(.touch-ui) #itemTable tbody tr.selected-row td.col-actions .row-actions,
+#itemTable tbody tr:focus-within td.col-actions .row-actions,
+html.touch-ui #itemTable tbody tr.touch-active td.col-actions .row-actions {
   opacity: var(--op-100);
   pointer-events: auto;
 }
@@ -1296,6 +1294,24 @@ body.db-view .app {
 #itemTable td.col-actions .row-actions .btn {
   background: var(--surface-row-action, rgba(31, 41, 55, 0.96));
   box-shadow: var(--shadow-chip, 0 2px 8px rgba(0, 0, 0, 0.5));
+}
+
+/* 터치: 호버가 없어 상시 노출하면 모든 행을 덮는다 → 마지막으로 탭한 행(touch-active)에만 띄운다.
+ * 표는 위 규칙이 이미 숨기고 있고, 카드·컴팩트는 기본이 상시 노출이라 여기서 감춘다.
+ * 레이아웃이 흔들리지 않도록 display 대신 opacity·pointer-events 만 바꾼다. */
+html.touch-ui .db-item:not(.touch-active) .row-actions,
+html.touch-ui .db-item:not(.touch-active) .card-actions {
+  opacity: var(--op-0);
+  pointer-events: none;
+}
+
+/* iOS 는 버튼을 조금 길게 누르면 텍스트 선택·콜아웃을 시작해 그 탭을 삼킨다(아이패드 사파리).
+ * 행 버튼은 손가락 탭 전용이므로 선택 대상에서 뺀다. */
+html.touch-ui .db-item .row-actions .btn,
+html.touch-ui .db-item .card-actions .btn {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 #itemTable th.col-filler,
@@ -1364,6 +1380,77 @@ body.db-view .app {
   background: var(--danger-soft-faint, rgba(239, 68, 68, 0.1));
 }
 
+/* 감사(post_audit)가 감지한 "원격 소실" 배지·목록 */
+.status-missing {
+  margin-left: var(--sp-6);
+  cursor: pointer;
+  color: var(--warn);
+  border-color: var(--warn-border, rgba(234, 179, 8, 0.5));
+  background: var(--warn-soft, rgba(234, 179, 8, 0.1));
+}
+
+.audit-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-16, 16px);
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.audit-panel {
+  width: min(640px, 100%);
+  max-height: 80vh;
+  overflow: auto;
+  padding: var(--sp-16, 16px);
+  border: var(--bw-thin) solid var(--border);
+  border-radius: var(--radius-md, 10px);
+  background: var(--panel, var(--bg));
+  color: var(--text);
+}
+
+.audit-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8, 8px);
+  margin-bottom: var(--sp-8, 8px);
+}
+
+.audit-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.audit-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8, 8px);
+  padding: var(--sp-6, 6px) 0;
+  border-top: var(--bw-thin) solid var(--border);
+}
+
+.audit-list .audit-post {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audit-list .link-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link, var(--accent));
+  cursor: pointer;
+  font-size: var(--fs-xs);
+  text-decoration: underline;
+}
+
 /* 필수 쿠키 누락(재로그인 필요) 배지 */
 .cookie-badge {
   flex: none;
@@ -1376,6 +1463,25 @@ body.db-view .app {
   color: var(--danger-soft-text, #fecaca);
   background: var(--danger-soft-strong, rgba(239, 68, 68, 0.18));
   border: var(--bw-thin) solid var(--danger-border-strong, rgba(239, 68, 68, 0.55));
+}
+
+.session-badge {
+  flex: none;
+  display: inline-block;
+  padding: var(--sp-2) var(--sp-8);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  white-space: nowrap;
+  color: var(--accent, #7dd3fc);
+  background: var(--panel-2);
+  border: var(--bw-thin) solid var(--accent, #7dd3fc);
+}
+
+.session-hint {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-xs);
+  line-height: 1.4;
 }
 
 .count-badge {
@@ -1514,6 +1620,15 @@ body.drag-active {
   margin: 0;
 }
 
+/* 메뉴 아래를 덮는 입력 흡수 레이어.
+ * 화면은 그대로 두되(투명) 바깥 입력을 여기서 받아, 메뉴 뒤의 행·버튼이 클릭되지 않게 한다. */
+.context-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-2400);
+  background: transparent;
+}
+
 .context-menu {
   position: fixed;
   z-index: var(--z-2500);
@@ -1527,6 +1642,28 @@ body.drag-active {
   border-radius: var(--radius-2xl);
   box-shadow: var(--shadow-menu, 0 16px 40px rgba(0, 0, 0, 0.65));
   backdrop-filter: blur(var(--blur-lg));
+}
+
+/* 메뉴를 띄운 제스처의 잔여 입력이 항목에 닿지 않게 잠깐 항목 입력만 막는다.
+ * 바깥 입력은 배경 레이어가 흡수하므로, 잔여 탭이 아래 행으로 통과해 다른 항목을 여는 일도 없다. */
+.context-menu.is-fresh .context-item {
+  pointer-events: none;
+}
+
+/* 좁은 터치 화면: 손가락이 닿는 하단 시트 */
+.context-menu.sheet {
+  left: var(--pos-8);
+  right: var(--pos-8);
+  top: auto;
+  bottom: calc(var(--pos-8) + var(--safe-bottom));
+  max-height: 62vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.context-menu.sheet .context-item {
+  padding: var(--sp-12) var(--sp-14);
+  font-size: var(--fs-lg);
 }
 
 .context-item {
@@ -1552,6 +1689,16 @@ body.drag-active {
 
 .context-item.danger:hover {
   background: var(--danger-soft-strong, rgba(239, 68, 68, 0.18));
+}
+
+/* 터치에서는 손가락이 마지막으로 스친 항목에 hover 가 눌린 것처럼 남는다. 눌림은 :active 로만 보여준다. */
+html.touch-ui .context-item:hover,
+html.touch-ui .context-item.danger:hover {
+  background: transparent;
+}
+
+html.touch-ui .context-item:active {
+  background: var(--panel-2);
 }
 
 .db-item.locate-flash,
@@ -1603,6 +1750,55 @@ body.drag-multiple .db-item.drag-source {
   color: var(--text);
   border-radius: var(--radius-xl);
   padding: var(--sp-8) var(--sp-10);
+}
+
+/* 사이트별 동시 실행 슬롯 편집기 */
+.setting-row-stack {
+  flex-direction: column;
+  align-items: stretch;
+  grid-column: 1 / -1;
+}
+
+.site-concurrency-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+
+.site-concurrency-list:empty {
+  display: none;
+}
+
+.site-concurrency-row,
+.site-concurrency-add {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+}
+
+.site-concurrency-row .site-concurrency-name {
+  flex: 1;
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+
+.site-concurrency-row input[type="number"],
+.site-concurrency-add input[type="number"],
+.site-concurrency-add select {
+  background: var(--panel-2);
+  border: var(--bw-thin) solid var(--border);
+  color: var(--text);
+  border-radius: var(--radius-xl);
+  padding: var(--sp-8) var(--sp-10);
+}
+
+.site-concurrency-row input[type="number"],
+.site-concurrency-add input[type="number"] {
+  width: 84px;
+}
+
+.site-concurrency-add select {
+  flex: 1;
 }
 
 .theme-swatches {
@@ -1962,14 +2158,6 @@ body.drag-multiple .db-item.drag-source {
     justify-content: flex-start;
     text-align: left;
     width: 100%;
-  }
-
-  .db-status-bar .db-status-path {
-    display: none;
-  }
-
-  .db-status-bar .db-status-counts {
-    margin-left: auto;
   }
 
   .batch-actions-bar {

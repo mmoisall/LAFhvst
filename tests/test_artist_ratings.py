@@ -6,12 +6,13 @@
 3) 작가 태그는 단일값, auto 는 사람 확정을 덮지 않는다
 4) 계정 단위 등급 + 계정 최고 등급의 작가 집계
 5) sources → 작가·계정 임포트(멱등·dry-run)
+6) 지역 제안(auto) — 워커는 확정하지 않고 제안만 쌓는다
 """
 
 import pytest
 from sqlalchemy import delete, select
 
-from core import artists, database
+from core import artists, database, utils
 from core.models import Artist, ArtistAccount, ArtistTag, PostIndex, Source
 
 
@@ -456,3 +457,205 @@ def test_indexed_post_gets_rating_from_tags(tmp_path):
     assert posts["twitter - 123 - artist - title - 20260101.jpg"]["rating"] is None
     assert posts["twitter - 124 - artist - title2 - 20260102.jpg"]["rating"] == "explicit"
 
+
+
+# 10) 등급은 소스 태그로 ------------------------------------------------------
+def test_rating_tag_lives_in_source_tag_list(session):
+    from core import models
+
+    source = _source(session, "태그작가", site="twitter", key="tag_acct", tag_list="hello,world")
+    session.commit()
+    artists.import_source_ratings(session)
+    artist = artists.get_artist(session, "태그작가")
+    assert artist is not None
+    artists.set_rating(session, artist, "explicit", commit=True)
+    session.refresh(source)
+    assert source.tag_list == "hello,world,rating:explicit"
+
+    artists.set_rating(session, artist, "safe", commit=True)
+    session.refresh(source)
+    assert source.tag_list == "hello,world,rating:safe"
+
+    # 탐색기는 소스 태그 그대로 한 경로로 그린다 — 병합 단계가 없다.
+    _folders, rows = models.list_explorer(session, None)
+    row = next(item for item in rows if item["id"] == source.id)
+    assert row["effective_tag_list"] == ["hello", "world", "rating:safe"]
+    assert {"name": "rating:safe", "inherited": False, "scope": "self"} in row["effective_tags"]
+
+
+def test_clear_rating_removes_source_tag(session):
+    source = _source(session, "해제작가", site="twitter", key="clear_acct")
+    session.commit()
+    artists.import_source_ratings(session)
+    artists.set_source_rating(session, source.id, "e", commit=True)
+    session.refresh(source)
+    assert source.tag_list == "rating:explicit"
+
+    artists.clear_source_rating(session, source.id)
+    session.refresh(source)
+    assert source.tag_list == ""
+
+
+def test_source_rating_ignores_copied_rating_tag(session):
+    # 태그로 복사해 둔 등급을 판정 근거로 다시 읽으면 자기 확인이 된다 — 입력에서 뺀다
+    _source(session, "평범작가", site="twitter", key="plain_acct", tag_list="rating:nsfw")
+    session.commit()
+    _by_id, by_account = artists.source_ratings(session)
+    assert by_account[("twitter", "plain_acct")][0] is None
+
+
+def test_rating_tag_matches_x_key_forms(session):
+    # 계정은 숫자 id, 소스는 handle(id) 로 저장돼 있다 — 표기가 달라도 같은 계정으로 본다.
+    source = _source(session, "표기작가", site="twitter", key="tagartist(1234567890)")
+    session.commit()
+    artist = artists.ensure_artist(session, "다른이름")
+    artists.add_account(session, artist, "x", "1234567890")
+    artists.set_rating(session, artist, "explicit", commit=True)
+    session.refresh(source)
+    assert source.tag_list == "rating:explicit"
+
+
+def test_source_sync_finds_artist_by_account(session):
+    # 표시 이름이 작가 이름과 달라도 계정 표기가 겹치면 등급을 붙인다.
+    source = _source(session, "다른표시명", site="twitter", key="acct_x(999)")
+    session.commit()
+    artist = artists.ensure_artist(session, "계정주인")
+    artists.add_account(session, artist, "twitter", "acct_x")
+    artists.set_rating(session, artist, "questionable", commit=True)
+    source.tag_list = ""
+    session.flush()
+    assert artists.sync_source_tags(session, source) is True
+    assert source.tag_list == "rating:questionable"
+
+
+# 11) 태그 중복 방지 --------------------------------------------------------
+def test_manual_rating_tag_is_kept_and_canonical(session):
+    # 작가 등급이 없으면 태그 칸에 직접 넣은 등급을 그대로 둔다(표기만 고정).
+    from core import models
+
+    source = _source(session, "수동작가", site="twitter", key="manual_only")
+    session.commit()
+    row = models.update_source(session, source.id, {"tag_list": ["rating:Q", "hello"]})
+    assert row["tag_list"] == ["hello", "rating:questionable"]
+
+
+def test_artist_rating_wins_over_manual_tag(session):
+    from core import models
+
+    source = _source(session, "우선작가", site="twitter", key="priority_acct")
+    session.commit()
+    artists.import_source_ratings(session)
+    artist = artists.get_artist(session, "우선작가")
+    artists.set_rating(session, artist, "explicit", commit=True)
+    row = models.update_source(session, source.id, {"tag_list": ["rating:safe"]})
+    assert row["tag_list"] == ["rating:explicit"]
+
+
+def test_duplicate_rating_tokens_collapse_to_one(session):
+    from core import models
+
+    source = _source(session, "중복작가", site="twitter", key="dup_acct")
+    session.commit()
+    row = models.update_source(
+        session, source.id, {"tag_list": ["rating:safe", "rating:explicit", "rating:Safe"]}
+    )
+    assert row["tag_list"] == ["rating:safe"]
+
+
+def test_tag_normalization_handles_full_width_comma_and_case(session):
+    from core import models
+
+    source = _source(session, "정규화작가", site="twitter", key="norm_acct")
+    session.commit()
+    row = models.update_source(session, source.id, {"tag_list": ["a，b", " A ", "b", "  "]})
+    assert row["tag_list"] == ["a", "b"]
+
+
+def test_folder_rating_tag_is_inherited_unless_source_has_one(session):
+    from core import models
+
+    folder = models.create_folder(session, {"name": "등급폴더", "tag_list": ["rating:safe.ih"]})
+    own = _source(session, "자기등급", folder_id=folder["id"], tag_list="rating:explicit")
+    inherited = _source(session, "상속등급", folder_id=folder["id"])
+    session.commit()
+    _folders, rows = models.list_explorer(session, folder["id"])
+    by_id = {item["id"]: item for item in rows}
+    assert [
+        name for name in by_id[own.id]["effective_tag_list"] if name.startswith("rating:")
+    ] == ["rating:explicit"]
+    assert [
+        name for name in by_id[inherited.id]["effective_tag_list"] if name.startswith("rating:")
+    ] == ["rating:safe"]
+
+
+def test_clear_source_rating_drops_manual_tag_without_artist(session):
+    source = _source(session, "무작가", site="twitter", key="lonely_acct", tag_list="rating:safe")
+    session.commit()
+    artists.clear_source_rating(session, source.id)
+    session.refresh(source)
+    assert source.tag_list == ""
+
+
+def test_bulk_sync_normalizes_without_dropping_manual_tags(session):
+    source = _source(
+        session, "수동유지", site="twitter", key="keep_acct", tag_list="rating:explicit,dup,dup"
+    )
+    session.commit()
+    # 정규화는 등급 토큰을 목록 끝으로 옮긴다(작가 등급을 붙이는 자리와 같다).
+    assert artists.sync_rating_tags(session) == 1
+    session.refresh(source)
+    assert source.tag_list == "dup,rating:explicit"
+
+
+def test_source_save_is_idempotent(session):
+    from core import models
+
+    source = _source(session, "반복작가", site="twitter", key="repeat_acct")
+    session.commit()
+    first = models.update_source(session, source.id, {"tag_list": ["b", "a", "rating:safe"]})
+    second = models.update_source(session, source.id, {"tag_list": first["tag_list"]})
+    assert second["tag_list"] == first["tag_list"]
+
+
+# 12) 지역 제안(auto) — 워커는 확정하지 않는다 -------------------------------
+def test_detect_region_guess_uses_name_script_only():
+    assert artists.detect_region_guess("さくら") == "jp"
+    assert artists.detect_region_guess("日本屋") == "jp"
+    assert artists.detect_region_guess("김가") == "kr"
+    # 이름 신호가 상충하면 제안하지 않는다(한글 + 가나)
+    assert artists.detect_region_guess("김さくら") is None
+    # 한글 음차는 가나가 아니다 — 이름만으로는 한국 신호 하나뿐이다
+    assert artists.detect_region_guess("김사쿠라") == "kr"
+    # 플랫폼은 국적 근거가 아니다 — 이름만으로는 제안 없음
+    assert artists.detect_region_guess("Alice Art") is None
+    assert artists.detect_region_guess("999") is None
+    # 모르는 것을 자리표시(asia-etc)로 추측하지 않는다
+    assert artists.detect_region_guess("Alice Art") != "asia-etc"
+
+
+def test_import_proposes_region_but_never_confirms(session):
+    _source(session, "さくら", site="pixiv", key="1001")
+    _source(session, "김가", site="twitter", key="kim_ga")
+    _source(session, "Alice", site="twitter", key="alice_art")
+    session.commit()
+
+    report = artists.import_source_ratings(session)
+    assert report["region_proposals"] == {"jp": 1, "kr": 1}
+
+    jp = artists.get_artist(session, "さくら")
+    assert artists.region_values(session, jp) == []  # 확정 아님
+    assert artists.region_values(session, jp, source="auto") == ["jp"]
+    assert [tag.value for tag in artists.pending_tags(session)] == ["jp", "kr"]
+    # 근거 없는 이름(Alice)은 제안도 만들지 않는다
+    assert artists.region_values(session, artists.get_artist(session, "Alice")) == []
+
+    # 제안은 승인 전까지 소스 태그(탐색기 노출)에 나가지 않는다
+    pixiv = session.execute(select(Source).where(Source.key == "1001")).scalars().one()
+    assert not [token for token in utils.split_tags(pixiv.tag_list) if utils.is_region_tag(token)]
+
+    # 사람이 확정하면 그 값은 유지되고 재실행은 멱등(제안 없음)
+    artists.set_region(session, jp, "jp", source="human", commit=True)
+    second = artists.import_source_ratings(session)
+    assert second["region_proposals"] == {}
+    assert artists.region_values(session, jp) == ["jp"]
+    assert len(artists.pending_tags(session)) == 1  # 김가의 kr 제안만 남는다

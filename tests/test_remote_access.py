@@ -45,6 +45,20 @@ def test_public_paths_need_no_token(remote_client):
     assert remote_client.get("/").status_code == 200
 
 
+def test_favicon_image_falls_back_to_bundled_icon(local_client, remote_client):
+    """`<img>` 는 Bearer 를 못 붙인다 — 401 대신 번들 아이콘으로 응답해야 글자 배지로 안 떨어진다."""
+    enable_remote(local_client)
+    for url in ("https://x.com/gamou131", "https://www.pixiv.net/users/10502306"):
+        response = remote_client.get("/api/favicon", params={"url": url})
+        assert response.status_code == 200, url
+        assert response.headers["content-type"] == "image/png"
+        assert response.content[:8] == b"\x89PNG\r\n\x1a\n"
+    # 번들 아이콘이 없는 호스트는 기존대로 401(인증 없음) 이다.
+    assert remote_client.get("/api/favicon", params={"url": "https://example.org/x"}).status_code == 401
+    # 이미지가 아닌 API 는 영향받지 않는다.
+    assert remote_client.get("/api/settings").status_code == 401
+
+
 # --- 페어링 ---------------------------------------------------------------
 def test_pair_claim_grants_access(local_client, remote_client):
     payload = enable_remote(local_client)

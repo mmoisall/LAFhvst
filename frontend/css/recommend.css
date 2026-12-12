@@ -886,6 +886,11 @@
   transform: scale(1.03);
 }
 
+/* 로드에 실패한 미디어는 대체 그림을 그리지 않는다 — 타일 배경만 남는다. */
+img.is-missing {
+  visibility: hidden;
+}
+
 .rec-rank {
   position: absolute;
   top: 8px;

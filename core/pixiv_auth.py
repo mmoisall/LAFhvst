@@ -161,7 +161,7 @@ async def issue_refresh_token(profile_id: int, timeout: float = LOGIN_TIMEOUT) -
     context_dir = profile.get("context_dir")
     verifier = _code_verifier()
     code = None
-    async with async_playwright() as playwright:
+    async with browser_manager.context_lock(context_dir), async_playwright() as playwright:
         context = await browser_manager.launch_context(
             playwright, context_dir, headless=False, proxy_url=profile.get("proxy_url")
         )

@@ -26,6 +26,11 @@ URL_TEMPLATES: dict[str, list[str]] = {
     ],
     "artstation": ["https://www.artstation.com/{key}"],
     "furaffinity": ["https://www.furaffinity.net/user/{key}/"],
+    "inkbunny": [
+        "https://inkbunny.net/{key}",
+        "https://inkbunny.net/gallery/{key}",
+        "https://inkbunny.net/scraps/{key}",
+    ],
     "e621": ["https://e621.net/posts?tags={key}"],
     "gelbooru": ["https://gelbooru.com/index.php?page=post&s=list&tags={key}"],
     "danbooru": ["https://danbooru.donmai.us/posts?tags={key}"],
@@ -49,6 +54,7 @@ SITE_PATTERNS: dict[str, list[str]] = {
     "naver": ["blog.naver"],
     "artstation": ["artstation.com"],
     "furaffinity": ["furaffinity.net"],
+    "inkbunny": ["inkbunny.net"],
     "e621": ["e621.net", "e926.net"],
     "gelbooru": ["gelbooru.com"],
     "danbooru": ["danbooru.donmai.us"],
@@ -72,6 +78,7 @@ SITE_HOME_URLS: dict[str, str] = {
     "naverwebtoon": "https://comic.naver.com",
     "artstation": "https://www.artstation.com",
     "furaffinity": "https://www.furaffinity.net",
+    "inkbunny": "https://inkbunny.net",
     "e621": "https://e621.net",
     "gelbooru": "https://gelbooru.com",
     "danbooru": "https://danbooru.donmai.us",
@@ -178,6 +185,12 @@ def _extract_key(site: str, url: str) -> str | None:
         pattern = pattern.replace(r"\{any\}", r"[^/]+")
         if site == "kemono":
             pattern = pattern.replace(r"\{key\}", r"(?P<key>.+)")
+        elif site == "inkbunny":
+            # 사용자 URL은 inkbunny.net/<user>. gallery/scraps 서브 경로는 전용
+            # 템플릿이 처리하므로 여기서 키로 읽지 않는다.
+            pattern = pattern.replace(
+                r"\{key\}", r"(?P<key>(?!(?:gallery|scraps)/)[^/?#]+)"
+            )
         else:
             pattern = pattern.replace(r"\{key\}", r"(?P<key>[^/?#]+)")
         match = re.search(pattern, url)

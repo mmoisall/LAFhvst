@@ -28,6 +28,7 @@ SITE_DOMAINS = {
     "furaffinity": "www.furaffinity.net",
     "gelbooru": "gelbooru.com",
     "instagram": "www.instagram.com",
+    "inkbunny": "inkbunny.net",
     "kemono": "kemono.cr",
     "naver": "blog.naver.com",
     "naverwebtoon": "comic.naver.com",

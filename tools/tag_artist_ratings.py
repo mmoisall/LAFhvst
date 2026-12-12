@@ -4,6 +4,7 @@
     .venv\\Scripts\\python.exe tools\\tag_artist_ratings.py            # 기본 dry-run(변경 없음)
     .venv\\Scripts\\python.exe tools\\tag_artist_ratings.py --apply    # 실제 DB 반영
     .venv\\Scripts\\python.exe tools\\tag_artist_ratings.py --apply --report out.json
+    .venv\\Scripts\\python.exe tools\\tag_artist_ratings.py --sync-tags --apply  # 소스 태그 정규화(등급·지역)
 
 동작(core.artists.import_source_ratings):
 - 소스를 작가·계정으로 옮긴다(이름이 URL 이면 계정 키를 작가 이름으로 쓴다).
@@ -11,6 +12,10 @@
 - 등급은 저장하지 않고 근거에서 계산한다. 저장은 ``artist_tags``(namespace='rating')
   태그 하나뿐이며, 계정 중 최고 등급을 auto 로 올린다. 근거가 없는 계정은
   미분류(등급 없음)로 남긴다.
+- 지역은 확정하지 않고 **제안**만 만든다(이름 표기의 가나/한글 신호, confidence 0.4).
+  확정 값은 지우지 않고, 승인 전에는 소스 태그에도 나가지 않는다.
+- 수집 폴더 접두사(``[K]``/``[A]``/``[W]``)로 나눈 작가는 이름 추측 대신 폴더 값을
+  사람 확정으로 쓴다(``region_applied``). 이미 확정된 값은 건드리지 않는다(``region_kept``).
 - 재실행은 멱등: 작가 dedupe_key, 계정 (site, account_key) 기준.
 """
 
@@ -26,8 +31,59 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core import artists  # noqa: E402
+from core import artists, utils  # noqa: E402
 from core.database import get_session, init_db  # noqa: E402
+from core.models import Source  # noqa: E402
+
+
+def _tag_stats(session) -> dict:
+    """소스 태그의 분류 토큰(등급·지역) 분포 — 접두사별 보유/토큰 수 점검.
+
+    등급은 단일값이라 중복이 곧 오류다. 지역은 다중값(국가 + 파생 대륙)이 정상이므로
+    중복 대신 토큰 수만 센다.
+    """
+    rows = session.query(Source).all()
+    stats = {"sources": len(rows)}
+    for prefix in utils.CLASSIFICATION_PREFIXES:
+        tagged = 0
+        total = 0
+        duplicated = 0
+        for row in rows:
+            tokens = [
+                token
+                for token in utils.split_tags(row.tag_list)
+                if utils.tag_prefix(token) == prefix
+            ]
+            if tokens:
+                tagged += 1
+            total += len(tokens)
+            if prefix in utils.SINGLE_VALUE_PREFIXES and len(tokens) > 1:
+                duplicated += 1
+        entry = {"tagged": tagged, "tokens": total}
+        if prefix in utils.SINGLE_VALUE_PREFIXES:
+            entry["duplicated"] = duplicated
+        stats[prefix.rstrip(":")] = entry
+    return stats
+
+
+def _sync_tags(session, apply_changes: bool) -> dict:
+    """소스 태그를 정규화하고 작가 등급·지역 토큰을 반영한다(멱등)."""
+    before = _tag_stats(session)
+    changed = {
+        "rating": artists.sync_rating_tags(session, commit=False),
+        "region": artists.sync_region_tags(session, commit=False),
+    }
+    after = _tag_stats(session)
+    if apply_changes:
+        session.commit()
+    else:
+        session.rollback()
+    return {
+        "mode": "apply" if apply_changes else "dry-run",
+        "changed": changed,
+        "before": before,
+        "after": after,
+    }
 
 
 def _ids_arg(argv):
@@ -70,6 +126,17 @@ def main() -> int:
         print(json.dumps({"mode": "set", "rating": rating, "changed": changed}, ensure_ascii=False, indent=2))
         return 0
 
+    if "--sync-tags" in argv:
+        # 소스 태그를 정규화하고 작가 등급·지역 토큰을 각각 하나로 맞춘다(멱등).
+        try:
+            summary = _sync_tags(session, apply_changes)
+        finally:
+            session.close()
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        if not apply_changes:
+            print("dry-run: 롤백했습니다(변경 없음). --apply 로 반영하세요.")
+        return 0
+
     try:
         report = artists.import_source_ratings(session, dry_run=not apply_changes)
     finally:
@@ -83,6 +150,10 @@ def main() -> int:
         "accounts": report["accounts"],
         "account_ratings": report["ratings"],
         "artist_ratings": report["artist_ratings"],
+        "region_proposals": report["region_proposals"],
+        "region_from_folder": report["region_from_folder"],
+        "region_applied": report["region_applied"],
+        "region_kept": report["region_kept"],
         "unrated": report["unrated"],
         "explicit_accounts": report["explicit_accounts"],
         "questionable_accounts": report["questionable_accounts"],

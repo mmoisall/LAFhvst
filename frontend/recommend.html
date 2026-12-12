@@ -6,8 +6,8 @@
   <title>아카이브 큐레이션 &amp; 추천 · LAFhvst</title>
   <link rel="icon" href="data:,">
   <script>/* 테마 FOUC 방지: 첫 페인트 전에 data-theme 적용 (js/theme.js 참조) */try{var __lafTheme=localStorage.getItem("lafhvst-theme");if(__lafTheme){document.documentElement.setAttribute("data-theme",__lafTheme);}}catch(e){}</script>
-  <link rel="stylesheet" href="css/style.css?v=52">
-  <link rel="stylesheet" href="css/recommend.css?v=50">
+  <link rel="stylesheet" href="css/style.css?v=53">
+  <link rel="stylesheet" href="css/recommend.css?v=51">
   <link rel="stylesheet" href="css/themes.css?v=48">
 </head>
 <body class="rec-body">
@@ -21,7 +21,9 @@
           <span id="recIssueDate">ARCHIVE DISCOVERY &amp; WORKBENCH</span>
         </div>
         <div class="masthead-actions">
-          <a href="/" class="btn back-link" title="LAFhvst 메인 대시보드로 이동">← 홈 대시보드</a>
+          <!-- 링크는 앱 상대(./)로 쓴다. 원격(릴레이 `/h/<host_id>/`)처럼 서브패스에
+               마운트돼도 같은 배포 안에 머물러야 기기 토큰(페어링)이 유지된다. -->
+          <a href="./" class="btn back-link" title="LAFhvst 메인 대시보드로 이동">← 홈 대시보드</a>
           <button class="btn" id="recReload" type="button" title="추천 데이터 다시 불러오기">↻ 새로고침</button>
           <button class="btn primary" id="recIndex" type="button" title="로컬 미디어 및 .metadata JSON 색인 갱신">⚡ 색인 갱신</button>
         </div>
@@ -133,7 +135,7 @@
               <span class="ed-kicker">MY SOURCES · NEW ARRIVALS</span>
               <h3 id="freshPanelTitle">내 소스 새 글</h3>
             </div>
-            <a href="/#db" class="rec-text-link">DB 소스 관리 →</a>
+            <a href="./#db" class="rec-text-link">DB 소스 관리 →</a>
           </div>
           <div class="fresh-list" id="freshGrid"></div>
         </aside>
@@ -154,7 +156,7 @@
           <button type="button" class="btn btn-sm" id="btnToggleWorkbench" aria-expanded="false">
             🛠️ 백필·수집 유틸리티 안내
           </button>
-          <a href="/#settings" class="btn btn-sm" title="설정에서 추천 가중치 및 자동 색인 관리">⚙️ 가중치·색인 설정</a>
+          <a href="./#settings" class="btn btn-sm" title="설정에서 추천 가중치 및 자동 색인 관리">⚙️ 가중치·색인 설정</a>
         </div>
       </div>
 
@@ -170,7 +172,7 @@
             </p>
             <div class="wb-util-actions">
               <button type="button" class="btn btn-sm primary" id="wbBtnReindexAll">⚡ 전체 소스 재색인 실행</button>
-              <a href="/#settings" class="btn btn-sm">📂 메인 설정에서 메타데이터 격리 실행</a>
+              <a href="./#settings" class="btn btn-sm">📂 메인 설정에서 메타데이터 격리 실행</a>
             </div>
           </div>
           <div class="wb-util-card">
@@ -252,16 +254,20 @@
   <!-- App Navigation Bridge -->
   <nav class="rec-bottom-nav" aria-label="LAFhvst 주요 화면 이동">
     <div class="rec-nav-track">
-      <a class="rec-nav-item" href="/">Home</a>
-      <a class="rec-nav-item" href="/#db">DB</a>
-      <a class="rec-nav-item active" href="/recommend" aria-current="page">Recommend</a>
-      <a class="rec-nav-item" href="/#profiles">Profiles</a>
-      <a class="rec-nav-item" href="/#log">Log</a>
-      <a class="rec-nav-item" href="/#settings">Settings</a>
+      <a class="rec-nav-item" href="./">Home</a>
+      <a class="rec-nav-item" href="./#db">DB</a>
+      <a class="rec-nav-item active" href="recommend" aria-current="page">Recommend</a>
+      <a class="rec-nav-item" href="./#profiles">Profiles</a>
+      <a class="rec-nav-item" href="./#log">Log</a>
+      <a class="rec-nav-item" href="./#settings">Settings</a>
     </div>
   </nav>
 
+  <script src="js/e2e.js?v=84"></script>
   <script src="js/theme.js?v=48"></script>
-  <script src="js/recommend.js?v=49"></script>
+  <!-- 기기 토큰(Bearer)·E2E 봉투·401 시 페어링 화면 이동을 담당하는 공용 클라이언트.
+       이 페이지는 독립 문서라 index.html 의 스크립트를 물려받지 못한다. -->
+  <script src="js/api.js?v=93"></script>
+  <script src="js/recommend.js?v=52"></script>
 </body>
 </html>

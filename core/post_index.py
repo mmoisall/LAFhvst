@@ -94,6 +94,17 @@ _URL_TEMPLATES = {
     "twitter": "https://x.com/{author}/status/{post}",
     "pixiv": "https://www.pixiv.net/artworks/{post}",
     "bluesky": "https://bsky.app/profile/{author}",
+    # 아래는 과거 재조회 감사(post_audit.verify)가 게시물 단건을 다시 확인할 때 쓴다.
+    # 게시물 ID 만으로 열리는 URL 이어야 하므로 author 를 쓰지 않는다.
+    "e621": "https://e621.net/posts/{post}",
+    "furaffinity": "https://www.furaffinity.net/view/{post}/",
+    "danbooru": "https://danbooru.donmai.us/posts/{post}",
+    "gelbooru": "https://gelbooru.com/index.php?page=post&s=view&id={post}",
+    "sankaku": "https://sankaku.app/post/show/{post}",
+    "sankakucomplex": "https://www.sankakucomplex.com/post/show/{post}",
+    "rule34.paheal": "https://rule34.paheal.net/post/view/{post}",
+    "artstation": "https://www.artstation.com/artwork/{post}",
+    "instagram": "https://www.instagram.com/p/{post}/",
 }
 
 
@@ -124,7 +135,11 @@ def _as_text(value):
 
 
 def _parse_dt(raw):
-    """gallery-dl info 의 날짜 필드를 naive datetime 으로."""
+    """gallery-dl info 의 날짜 필드를 **로컬 naive** datetime 으로.
+
+    타임존이 붙은 값(`...Z`, `+00:00`)을 naive 로 그대로 읽으면 로컬(KST +9)과 9시간
+    어긋난다. mtime 폴백은 로컬이므로, 색인 안의 날짜를 한 기준(로컬)으로 맞춘다.
+    """
     if raw is None:
         return None
     if isinstance(raw, (int, float)):
@@ -140,6 +155,12 @@ def _parse_dt(raw):
         return None
     if text.isdigit():
         return _parse_dt(int(text))
+    try:
+        aware = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        aware = None
+    if aware is not None and aware.tzinfo is not None:
+        return aware.astimezone().replace(tzinfo=None)
     normalized = text.replace("Z", "").replace("T", " ").split("+")[0].strip()
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%Y/%m/%d %H:%M:%S"):
         try:
@@ -282,6 +303,11 @@ def _post_url(site, author, post_id):
         return None
 
 
+def post_url(site, author, post_id):
+    """게시물 상세 URL. 과거 재조회 감사(post_audit)의 verify 단계가 쓴다."""
+    return _post_url(site, author, post_id)
+
+
 def _clean_post_url(url, site=None, author=None, post_id=None):
     text = _as_text(url)
     if not text:
@@ -395,6 +421,9 @@ def _post_from_media(path, rel, name, info, source):
         "sensitive": sensitive,
         "rating": infer_post_rating(tags),
         "media_rel": rel,
+        # 한 게시물의 모든 미디어(다중 이미지). 색인은 media_rel(첫 파일)만 저장하지만
+        # 감사(post_audit)는 소실 게시물의 파일을 전부 [DELETED] 로 옮겨야 한다.
+        "media_rels": [rel],
         "origin": origin,
     }
 
@@ -420,11 +449,13 @@ def iter_source_posts(directory, source):
             existing = posts.get(key)
             if existing is not None:
                 existing["media_count"] += 1
+                existing["media_rels"].append(rel)
                 if not existing.get("media_rel"):
                     existing["media_rel"] = rel
                 if existing["origin"] != "metadata" and entry["origin"] == "metadata":
                     posts[key] = entry
                     entry["media_count"] = existing["media_count"]
+                    entry["media_rels"] = existing["media_rels"]
                 continue
             posts[key] = entry
     return list(posts.values())
@@ -468,6 +499,11 @@ def refresh_source(session, source, prune=True, posts=None):
     directory = source.get("download_directory")
     if posts is None:
         posts = scan_source(source)
+    # 디렉터리가 없으면 "게시물이 0개"가 아니라 "아직 못 봤다"이다. 드라이브 문자 변경·
+    # 폴더 이름 변경·일시적 경로 불일치로 색인이 통째로 지워지면 안 되므로 prune 을 건너뛴다.
+    directory_missing = not directory or not os.path.isdir(directory)
+    if directory_missing:
+        prune = False
 
     def _key(post):
         site = post["site"]
@@ -541,6 +577,8 @@ def refresh_source(session, source, prune=True, posts=None):
         "updated": updated,
         "skipped": skipped,
         "removed": removed,
+        # 디렉터리를 못 봐서 정리를 건너뛴 경우 호출측이 경고를 남길 수 있게 알린다.
+        "prune_skipped": "directory_missing" if directory_missing else None,
     }
 
 
