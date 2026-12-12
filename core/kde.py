@@ -5,6 +5,7 @@
   시간대) 다음 대기 시간을 짧게, 낮으면(휴면 시간대) 길게 만든다.
 """
 
+import functools
 import json
 import math
 
@@ -81,6 +82,11 @@ def density_at(points, x, bandwidth: float = DEFAULT_BANDWIDTH_HOURS) -> float:
     return norm * total
 
 
+PEAK_CACHE_SIZE = 256
+# 이 길이를 넘는 이력은 캐시 키(튜플)를 만드는 비용이 커서 그냥 계산한다.
+PEAK_CACHE_MAX_POINTS = 4096
+
+
 def max_density(points, bandwidth: float = DEFAULT_BANDWIDTH_HOURS, step: float = 1.0) -> float:
     if not points:
         return 0.0
@@ -92,6 +98,28 @@ def max_density(points, bandwidth: float = DEFAULT_BANDWIDTH_HOURS, step: float 
             best = value
         x += step
     return best
+
+
+def _max_density_grid(points: tuple, bandwidth: float) -> float:
+    return max_density(points, bandwidth, step=1.0)
+
+
+_peak_cache = functools.lru_cache(maxsize=PEAK_CACHE_SIZE)(_max_density_grid)
+
+
+def peak_density(points, bandwidth: float = DEFAULT_BANDWIDTH_HOURS) -> float:
+    """주간 최대 밀도(``step=1.0`` 그리드 168회 평가).
+
+    이 값은 (이력, 대역폭)만의 함수인데 목록 조회가 소스마다 매번 다시 계산해
+    220소스 기준 168×N 회의 커널 평가를 반복했다(프로파일에서 예측 1.4초 중 1.3초).
+    같은 이력이면 재사용한다.
+    """
+    if not points:
+        return 0.0
+    if len(points) > PEAK_CACHE_MAX_POINTS:
+        return max_density(points, bandwidth, step=1.0)
+    return _peak_cache(tuple(points), float(bandwidth))
+
 
 
 def upcoming_mean_density(
@@ -156,7 +184,7 @@ def predict(history_entries, base_cycle, now, bandwidth: float = DEFAULT_BANDWID
     start = weektime(now.weekday(), now.hour + now.minute / 60.0 + now.second / 3600.0)
     window_hours = base / 60.0
     if points:
-        peak = max_density(points, bandwidth, step=1.0)
+        peak = peak_density(points, bandwidth)
         mean = upcoming_mean_density(points, start, window_hours, bandwidth)
         relative = clamp((mean / peak) if peak > 0 else 0.0, 0.0, 1.0)
     else:
@@ -178,7 +206,7 @@ def predict(history_entries, base_cycle, now, bandwidth: float = DEFAULT_BANDWID
 
 def density_grid(history_entries, bandwidth: float = DEFAULT_BANDWIDTH_HOURS) -> list[list[float]]:
     points = history_points(history_entries)
-    peak = max_density(points, bandwidth, step=1.0)
+    peak = peak_density(points, bandwidth)
     grid: list[list[float]] = []
     for day in range(7):
         row: list[float] = []

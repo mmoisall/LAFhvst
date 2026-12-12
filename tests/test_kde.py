@@ -60,6 +60,18 @@ def test_max_density_nonempty():
     assert kde.max_density([]) == 0.0
 
 
+def test_peak_density_matches_grid_and_is_reused():
+    """최대 밀도는 그리드 값과 같고, 같은 이력이면 다시 계산하지 않는다."""
+    points = kde.history_points([{"day": 1, "hour": 9}, {"day": 4, "hour": 21}])
+    expected = kde.max_density(points, step=1.0)
+    kde._peak_cache.cache_clear()
+    assert kde.peak_density(points) == pytest.approx(expected)
+    assert kde.peak_density(list(points)) == pytest.approx(expected)
+    hits = kde._peak_cache.cache_info().hits
+    assert hits >= 1, "같은 이력인데 캐시를 쓰지 않았다"
+    assert kde.peak_density([]) == 0.0
+
+
 def test_upcoming_mean_density_prefers_near_peak():
     points = kde.history_points([{"day": 0, "hour": 12}])
     near = kde.upcoming_mean_density(points, start_weektime=11.5, window_hours=1.0)

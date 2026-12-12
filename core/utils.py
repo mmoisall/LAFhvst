@@ -137,6 +137,7 @@ IMAGE_EXTENSIONS = {
 }
 
 _IMAGE_CACHE: dict[str, tuple[float, list[dict]]] = {}
+_HAS_IMAGE_CACHE: dict[str, tuple[float, bool]] = {}
 _IMAGE_CACHE_LOCK = threading.Lock()
 _IMAGE_CACHE_TTL = 10.0
 
@@ -190,6 +191,37 @@ def list_image_files(directory: str, limit: int | None = None) -> list[dict]:
     with _IMAGE_CACHE_LOCK:
         _IMAGE_CACHE[directory] = (now, entries)
     return entries[:limit] if limit else list(entries)
+
+
+def directory_has_image(directory: str) -> bool:
+    """이미지가 하나라도 있는지만 확인한다(첫 파일에서 멈춘다).
+
+    ``list_image_files`` 는 폴더의 모든 이미지를 stat 한 뒤 mtime 으로 정렬한다 —
+    대시보드 핫픽스는 "썸네일을 만들 수 있는가"만 알면 되는데, 220개 폴더를 그렇게
+    훑어 한 번에 8.5초가 들었다. 결과는 10초 TTL 로 캐시한다.
+    """
+    if not directory or not os.path.isdir(directory):
+        return False
+    now = time.time()
+    with _IMAGE_CACHE_LOCK:
+        cached = _HAS_IMAGE_CACHE.get(directory)
+        if cached is not None and (now - cached[0]) < _IMAGE_CACHE_TTL:
+            return cached[1]
+    found = False
+    for root, dirs, files in os.walk(directory):
+        dirs[:] = [d for d in dirs if d != METADATA_DIRNAME]
+        for name in files:
+            lowered = name.lower()
+            if lowered.endswith(".part") or lowered.endswith(".json.tmp"):
+                continue
+            if is_image_file(name):
+                found = True
+                break
+        if found:
+            break
+    with _IMAGE_CACHE_LOCK:
+        _HAS_IMAGE_CACHE[directory] = (now, found)
+    return found
 
 
 _DIR_COUNT_CACHE: dict[str, tuple[float, int]] = {}

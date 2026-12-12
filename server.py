@@ -2346,13 +2346,14 @@ def _build_dashboard() -> dict:
     try:
         agg = models.dashboard_stats(session, days=30)
         hot = models.dashboard_hot_picks(session, limit=12)
-        sources = models.list_all_sources(session)
+        # 큐·순번 표시에 필요한 건 소스 이름뿐이다. 전체 source_to_dict 는 폴더 컨텍스트와
+        # KDE 예측까지 계산해 220소스에서 400ms 가 넘고, 이 함수는 SSE 틱마다 돈다.
+        name_by_id = models.source_name_map(session)
     finally:
         session.close()
 
     running_ids = sorted(_running)
     active_set = set(_active)
-    name_by_id = {row["id"]: row.get("name") for row in sources}
 
     # 작업 큐: 실행 중(세마포어 보유) + 대기(_running 이지만 아직 시작 전)
     queue = []
