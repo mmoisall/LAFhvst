@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>홈 재구성안 01 · 관제 콘솔</title>
+<link rel="stylesheet" href="mock.css?v=1">
+<style>
+  .status-strip {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 10px 14px; border-radius: var(--radius);
+    background: linear-gradient(90deg, rgba(249,115,22,.09), rgba(148,163,184,.04));
+    border: 1px solid var(--border);
+  }
+  .status-strip .spacer { flex: 1 1 auto; }
+  .switch-pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 4px 10px 4px 9px; border-radius: var(--radius-pill);
+    border: 1px solid var(--border); background: rgba(15,22,35,.9);
+    font-size: 11px; color: var(--muted); cursor: pointer;
+  }
+  .switch-pill b { color: var(--text); font-weight: 600; }
+  .switch-pill .track { width: 26px; height: 13px; border-radius: 99px; background: #334155; position: relative; }
+  .switch-pill .track::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 9px; height: 9px;
+    border-radius: 50%; background: #cbd5e1; transition: left .15s ease;
+  }
+  .switch-pill.is-on .track { background: rgba(249,115,22,.55); }
+  .switch-pill.is-on .track::after { left: 15px; background: #fff; }
+
+  .deck { display: grid; grid-template-columns: minmax(0, 2.05fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+  .deck-main, .deck-rail { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+
+  .run-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; }
+  .run-card {
+    position: relative; padding: 11px 12px 11px 16px; border-radius: 12px;
+    background: rgba(31,41,55,.55); border: 1px solid var(--border-soft); min-width: 0;
+  }
+  .run-card::before {
+    content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px;
+    border-radius: 3px; background: var(--site, var(--accent));
+  }
+  .run-top { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; }
+  .run-top .name { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .run-top .btn { margin-left: auto; }
+  .run-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 7px; font-size: 10.5px; color: var(--muted); }
+
+  .pulse-bar { position: relative; height: 4px; border-radius: 99px; background: rgba(148,163,184,.16); overflow: hidden; }
+  .pulse-bar > span {
+    position: absolute; top: 0; bottom: 0; width: 32%; border-radius: 99px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    animation: sweep 1.8s ease-in-out infinite;
+  }
+  @keyframes sweep { 0% { left: -32%; } 100% { left: 100%; } }
+
+  .next-row { display: grid; grid-template-columns: 22px minmax(0,1fr) 74px 96px; gap: 10px; align-items: center;
+    padding: 6px 0; border-bottom: 1px solid var(--border-soft); }
+  .next-row:last-child { border-bottom: 0; }
+  .next-row .rank { font-family: var(--mono); font-size: 10px; color: var(--muted-dim); text-align: right; }
+  .next-row .who { min-width: 0; display: flex; align-items: center; gap: 8px; }
+  .next-row .who .name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .next-row .due { text-align: right; font-family: var(--mono); font-size: 11.5px; }
+  .next-row .label { font-size: 10px; color: var(--muted-dim); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .slot-row { display: flex; align-items: center; gap: 9px; padding: 6px 0; }
+  .slot-row .who { flex: 0 0 92px; font-size: 12px; }
+  .slot-row .meter { flex: 1 1 auto; }
+  .slot-row .count { font-family: var(--mono); font-size: 11px; color: var(--muted); min-width: 34px; text-align: right; }
+
+  .block { display: flex; gap: 9px; padding: 8px 0; border-bottom: 1px solid var(--border-soft); }
+  .block:last-child { border-bottom: 0; }
+  .block .grow { flex: 1 1 auto; min-width: 0; }
+  .block .title { font-size: 12px; }
+  .block .sub { font-size: 10.5px; color: var(--muted-dim); }
+
+  .mini-gallery { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }  .mini-gallery .thumb { aspect-ratio: 1 / 1; }
+  .mini-gallery .thumb::after {
+    content: attr(data-count); position: absolute; right: 4px; bottom: 4px;
+    font-family: var(--mono); font-size: 9px; padding: 1px 4px; border-radius: 4px;
+    background: rgba(0,0,0,.65); color: var(--muted);
+  }
+
+  .news-row {
+    display: grid; grid-template-columns: 74px minmax(0, 1fr) auto; gap: 10px; align-items: baseline;
+    padding: 6px 0; border-bottom: 1px solid var(--border-soft);
+  }
+  .news-row:last-child { border-bottom: 0; }
+  .news-row .when { font-family: var(--mono); font-size: 10.5px; color: var(--muted-dim); }
+  .news-row .what { min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .news-row .what b { font-weight: 600; }
+  .news-row .what span { color: var(--muted-dim); }
+
+  @media (max-width: 1080px) {
+    .deck { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+</head>
+<body>
+<div id="mockTopbar"></div>
+
+<main class="mock-canvas">
+  <div class="page-title">
+    <div>
+      <h1>관제 콘솔 <span class="dim" style="font-size:12px;font-weight:400">Command Deck</span></h1>
+      <p>“지금 무엇이 돌고, 다음에 무엇이 돌고, 무엇이 막혀 있는가”에만 답하는 홈. 요약 지표는 상단 한 줄로 압축하고,
+         본문은 실행 큐와 다음 순번이 차지한다. 수집물 감상과 관리 화면은 각자의 탭으로 넘긴다.</p>
+    </div>
+    <div class="stamp" id="stamp"></div>
+  </div>
+
+  <section class="status-strip" id="statusStrip"></section>
+
+  <div class="deck">
+    <div class="deck-main">
+      <section class="panel">
+        <div class="panel-head">
+          <h2>실행 중 <span class="panel-sub" id="runSub"></span></h2>
+          <span class="chip is-mute" id="runHint">세마포어 보유 = 실제 수집 중</span>
+        </div>
+        <div class="run-grid" id="runGrid"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>다음 순번 <span class="panel-sub" id="nextSub">스케줄러 예약</span></h2>
+          <span class="chip is-mute" id="nextHint"></span>
+        </div>
+        <div id="nextList"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>최근 소식 <span class="panel-sub">원격 소실 · 감사</span></h2>
+          <span class="chip is-mute" id="newsHint"></span>
+        </div>
+        <div id="newsList"></div>
+      </section>
+    </div>
+
+    <aside class="deck-rail">
+      <section class="panel">
+        <div class="panel-head"><h2>사이트 슬롯</h2><span class="chip is-mute">전체 8</span></div>
+        <div id="slotList"></div>
+        <p class="tiny dim" style="margin:10px 0 0">사이트 한도를 걸지 않은 사이트는 전체 한도만 받는다.</p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>막힌 것</h2><span class="chip is-warn" id="blockedChip"></span></div>
+        <div id="blockedList"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>쿼터</h2><span class="panel-sub" id="quotaHint"></span></div>
+        <div id="quotaList"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>최근 수집</h2><span class="chip is-mute" id="thumbsChip">—</span></div>
+        <div class="mini-gallery" id="miniGallery"></div>
+      </section>
+    </aside>
+  </div>
+
+  <details class="mock-notes">
+    <summary>설계 메모 · 01 관제 콘솔</summary>
+    <div class="notes-grid">
+      <div>
+        <h3>왜 이렇게</h3>
+        <ul>
+          <li>현재 홈에서 실제로 값이 있는 위젯은 큐·다음 순번·소스 수뿐이다. 추이·프로파일·알림은 대부분 비어 있다.</li>
+          <li>그래서 “지금 상태”를 한 줄 스트립으로 압축하고, 남는 면적을 실행 큐에 준다.</li>
+          <li>사이트별 슬롯은 사이드 레일에 고정 — 트위터 병목이 생기면 홈에서 바로 보인다.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>필요 데이터</h3>
+        <ul>
+          <li><code>/api/dashboard/live</code> — queue, deferred, next, hot_picks</li>
+          <li><code>/api/scheduler/status</code> — siteConcurrency, siteRunning, running/queued</li>
+          <li><code>/api/egress-quotas</code> — 사이트별 잔여 쿼터</li>
+        </ul>
+      </div>
+      <div>
+        <h3>트레이드오프</h3>
+        <ul>
+          <li>+ 운영 판단이 1초 안에 끝난다. 구현 난이도 낮음(현 위젯 재배치 중심).</li>
+          <li>− 수집물 감상·탐색 동기는 사라진다. 추천 탭 의존도가 올라간다.</li>
+          <li>− 하단 KDE 히트맵은 이 화면에서 제외했다(소스 상세로 이동 권장).</li>
+        </ul>
+      </div>
+    </div>
+  </details>
+</main>
+
+<script src="mock.js?v=1"></script>
+<script>
+MOCK.ready("01", function (data) {
+  var dash = data.dashboard || {};
+  var sched = data.scheduler || {};
+  var queue = dash.queue || [];
+  var deferred = dash.deferred || [];
+  var next = dash.next || [];
+  var byId = MOCK.byId(data);
+  var sites = sched.siteConcurrency || {};
+  var siteRunning = sched.siteRunning || {};
+
+  document.getElementById("stamp").innerHTML = MOCK.stamp(data);
+
+  // ---------------------------------------------------------- status strip
+  var schedulerOn = dash.scheduler && dash.scheduler.enabled;
+  var watcher = dash.watcher || {};
+  var siteText = Object.keys(sites).length
+    ? Object.keys(sites).map(function (site) {
+        return site + " " + (siteRunning[site] || 0) + "/" + sites[site];
+      }).join(", ")
+    : "설정 없음";
+  var cooling = (dash.profiles || []).filter(function (profile) { return profile.in_cooldown; }).length;
+
+  document.getElementById("statusStrip").innerHTML =
+    '<span class="chip ' + (schedulerOn ? "is-accent" : "is-mute") + '">' +
+      '<i class="dot ' + (schedulerOn ? "live" : "") + '"></i>스케줄러 <b>' + (schedulerOn ? "ON" : "OFF") + '</b></span>' +
+    '<span class="chip">동시 <b>' + (dash.scheduler ? dash.scheduler.running : 0) + ' / ' +
+      (dash.scheduler ? dash.scheduler.maxConcurrency : 0) + '</b></span>' +
+    '<span class="chip">사이트 슬롯 <b>' + MOCK.esc(siteText) + '</b></span>' +
+    '<span class="chip ' + (watcher.running ? "is-ok" : "is-mute") + '">감시자 <b>' +
+      (watcher.running ? "ON" : "OFF") + '</b>' + (watcher.sites ? " · " + MOCK.esc(watcher.sites.join("/")) : "") + '</span>' +
+    '<span class="chip ' + (dash.unresolved_errors ? "is-danger" : "is-ok") + '">미해결 에러 <b>' +
+      (dash.unresolved_errors || 0) + '</b></span>' +
+    '<span class="chip ' + (cooling ? "is-warn" : "") + '">쿨다운 <b>' + cooling + ' / ' +
+      (data.profile_count || 0) + '</b></span>' +
+    '<span class="spacer"></span>' +
+    '<span class="switch-pill ' + (schedulerOn ? "is-on" : "") + '"><span class="track"></span>AI 스케줄러 <b>' +
+      (schedulerOn ? "ON" : "OFF") + '</b></span>' +
+    '<span class="switch-pill ' + (watcher.running ? "is-on" : "") + '"><span class="track"></span>감시자 <b>' +
+      (watcher.running ? "ON" : "OFF") + '</b></span>';
+
+  // ------------------------------------------------------------- run cards
+  document.getElementById("runSub").textContent = queue.length + "건 · 지연 " + deferred.length + "건";
+
+  var runs = queue.map(function (item) {
+    var source = byId[item.id] || {};
+    var site = source.site || "";
+    var percent = item.percent;
+    var bar = percent == null
+      ? '<div class="pulse-bar"><span></span></div>'
+      : '<div class="meter"><i style="width:' + percent + '%"></i></div>';
+    var countText = percent == null
+      ? "↓ " + (item.downloaded || 0) + "개 · 진행률 미보고"
+      : "↓ " + (item.downloaded || 0) + "개 · " + percent + "%";
+    return '<article class="run-card" style="--site:' + MOCK.siteColor(site) + '">' +
+      '<div class="run-top">' + MOCK.siteChip(site) +
+        '<span class="name">' + MOCK.esc(item.name) + '</span>' +
+        '<button class="btn is-sm is-ghost" type="button">■ 정지</button>' +
+      '</div>' + bar +
+      '<div class="run-meta"><span>' + MOCK.num(source.file_count || 0) + '개 보관</span><span>' +
+        MOCK.esc(countText) + '</span></div>' +
+      '</article>';
+  }).join("");
+
+  if (!queue.length) {
+    runs = '<div class="empty">지금 실행 중인 소스가 없습니다. 다음 틱에서 ' +
+      next.length + '건이 예약되어 있습니다.</div>';
+  }
+  document.getElementById("runGrid").innerHTML = runs;
+
+  // ------------------------------------------------------------ next list
+  var nextRows = next.map(function (item, index) {
+    var source = byId[item.id] || {};
+    return '<div class="next-row">' +
+      '<span class="rank">' + (index + 1) + '</span>' +
+      '<span class="who"><span class="name">' + MOCK.esc(item.name) + '</span>' +
+        MOCK.siteChip(source.site || "") + '</span>' +
+      '<span class="due">' + MOCK.dur(item.due_in) + '</span>' +
+      '<span class="label">' + MOCK.esc(item.label || "고정 주기") + '</span>' +
+      '</div>';
+  }).join("");
+  document.getElementById("nextList").innerHTML = nextRows ||
+    '<div class="empty">예약된 소스가 없습니다.</div>';
+  document.getElementById("nextHint").textContent = next.length ? "가장 임박 " + MOCK.dur(next[0].due_in) : "";
+  document.getElementById("nextSub").textContent = "스케줄러 예약 " + next.length + "건";
+
+  // ------------------------------------------------------------ news feed
+  var events = ((data.notify || {}).events || []).slice(0, 6);
+  var auditLast = (sched.audit || {}).last || {};
+  var news = events.map(function (event) {
+    return '<div class="news-row">' +
+      '<span class="when">' + MOCK.esc(MOCK.goalClock(event.at)) + '</span>' +
+      '<span class="what"><b>' + MOCK.esc(event.title || event.event) + '</b> ' +
+        '<span>' + MOCK.esc(String(event.message || "").slice(0, 92)) + '</span></span>' +
+      '<span class="tag">' + MOCK.esc(event.event) + '</span>' +
+      '</div>';
+  });
+  if (auditLast.at) {
+    news.push(
+      '<div class="news-row">' +
+      '<span class="when">' + MOCK.esc(MOCK.goalClock(auditLast.at)) + '</span>' +
+      '<span class="what"><b>감사 ' + MOCK.esc(auditLast.pass) + '</b> <span>소스 ' +
+        MOCK.esc(auditLast.source_id) + " · 요청 " + (auditLast.requests || 0) + "회 · 소실 " +
+        (auditLast.missing || 0) + "건 판정 · " + (auditLast.seconds || 0) + '초</span></span>' +
+      '<span class="tag">audit</span>' +
+      '</div>'
+    );
+  }
+  document.getElementById("newsList").innerHTML = news.join("") ||
+    '<div class="empty">최근 소식이 없습니다.</div>';
+  document.getElementById("newsHint").textContent = events.length + "건 · 감사 1회";
+
+  // ------------------------------------------------------------ site slots
+  var slotSites = Object.keys(sites);
+  var slotHtml = slotSites.map(function (site) {
+    var limit = Number(sites[site]) || 0;
+    var used = Number(siteRunning[site]) || 0;
+    return '<div class="slot-row">' +
+      '<span class="who">' + MOCK.siteChip(site) + '</span>' +
+      '<span class="meter' + (used >= limit ? " is-warn" : " is-ok") + '"><i style="width:' +
+        MOCK.percent(used, limit || 1) + '%"></i></span>' +
+      '<span class="count">' + used + "/" + limit + '</span>' +
+      '</div>';
+  }).join("");
+  var overall = '<div class="slot-row">' +
+    '<span class="who">전체</span>' +
+    '<span class="meter"><i style="width:' + MOCK.percent((dash.scheduler || {}).running, (dash.scheduler || {}).maxConcurrency) + '%"></i></span>' +
+    '<span class="count">' + ((dash.scheduler || {}).running || 0) + "/" + ((dash.scheduler || {}).maxConcurrency || 0) + '</span>' +
+    '</div>';
+  document.getElementById("slotList").innerHTML = overall + (slotHtml || '<p class="tiny dim" style="margin:8px 0 0">사이트 한도를 설정한 사이트가 없습니다.</p>');
+
+  // --------------------------------------------------------------- blocked
+  var alerts = dash.recent_alerts || [];
+  var alertGroups = {};
+  alerts.forEach(function (alert) {
+    var key = alert.level === "ERROR" ? "에러" : "경고";
+    var bucket = alertGroups[key] || (alertGroups[key] = []);
+    bucket.push(alert);
+  });
+  var blockedItems = [];
+  if (dash.unresolved_errors) {
+    blockedItems.push(
+      '<div class="block"><i class="dot danger"></i><div class="grow">' +
+      '<div class="title">미해결 에러 <b>' + dash.unresolved_errors + '</b>건</div>' +
+      '<div class="sub">로그 통계 ERROR ' + ((data.logs_stats || {}).errors || 0) + '건 · 열린 항목 ' +
+      ((data.logs_stats || {}).open || 0) + '건</div></div></div>'
+    );
+  }
+  if (alerts.length) {
+    var first = alerts[0];
+    var context = first.context || {};
+    blockedItems.push(
+      '<div class="block"><i class="dot warn"></i><div class="grow">' +
+      '<div class="title">소스 중지 경고 <b>' + alerts.length + '</b>건</div>' +
+      '<div class="sub">' + MOCK.esc((context.name || "") + " · " + (first.message || "").slice(0, 56)) + '…</div>' +
+      '</div></div>'
+    );
+  }
+  (dash.deferred || []).slice(0, 2).forEach(function (item) {
+    blockedItems.push(
+      '<div class="block"><i class="dot accent"></i><div class="grow">' +
+      '<div class="title">' + MOCK.esc(item.name) + ' 지연</div>' +
+      '<div class="sub">' + MOCK.esc(MOCK.time(item.resume_at)) + ' 해제 · ' + MOCK.dur(item.wait_seconds || 0) + ' 대기</div>' +
+      '</div></div>'
+    );
+  });
+  (dash.profiles || []).filter(function (p) { return p.in_cooldown; }).slice(0, 2).forEach(function (profile) {
+    blockedItems.push(
+      '<div class="block"><i class="dot warn"></i><div class="grow">' +
+      '<div class="title">프로파일 쿨다운 · ' + MOCK.esc(profile.name) + '</div>' +
+      '<div class="sub">' + MOCK.esc(profile.site) + ' · ' + MOCK.dur(profile.cooldown_seconds) +
+      ' 남음' + (profile.last_error_kind ? " · " + MOCK.esc(profile.last_error_kind) : "") + '</div>' +
+      '</div></div>'
+    );
+  });
+  document.getElementById("blockedList").innerHTML = blockedItems.join("") ||
+    '<div class="empty">막힌 항목 없음</div>';
+  document.getElementById("blockedChip").textContent = blockedItems.length + "건";
+
+  // ----------------------------------------------------------------- quota
+  var quotas = (data.egress || []).slice().sort(function (a, b) {
+    return (b.usage_ratio || 0) - (a.usage_ratio || 0);
+  });
+  document.getElementById("quotaHint").textContent =
+    quotas.length + "개 사이트 · 창 " + MOCK.dur((quotas[0] || {}).window_remaining_seconds || 0) + " 후 리셋";
+  document.getElementById("quotaList").innerHTML = quotas.slice(0, 5).map(function (quota) {
+    var used = Math.round((quota.usage_ratio || 0) * 100);
+    return '<div class="slot-row">' +
+      '<span class="who">' + MOCK.siteChip(quota.site) + '</span>' +
+      '<span class="meter is-thin ' + (quota.blocked ? "is-danger" : quota.in_cooldown ? "is-warn" : "is-cool") +
+      '"><i style="width:' + Math.max(2, used) + '%"></i></span>' +
+      '<span class="count">' + (quota.usage || 0) + "/" + (quota.capacity || 0) + '</span>' +
+      '</div>';
+  }).join("");
+
+  // ---------------------------------------------------------- mini gallery
+  var picks = (dash.hot_picks || []).slice(0, 6);
+  document.getElementById("thumbsChip").textContent = (dash.hot_picks || []).length + "개 중 6";
+  document.getElementById("miniGallery").innerHTML = picks.map(function (pick) {
+    return '<a class="thumb" href="#" data-count="' + MOCK.num(pick.image_count || 0) + '">' +
+      MOCK.thumb(pick.source_id, pick.name) + '</a>';
+  }).join("") || '<div class="empty">최근 수집 없음</div>';
+});
+</script>
+</body>
+</html>

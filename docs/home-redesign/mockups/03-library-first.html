@@ -1,0 +1,392 @@
+﻿<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>홈 재구성안 03 · 보관함 우선</title>
+<link rel="stylesheet" href="assets/mock.css">
+<style>
+  /* ---- proposal 03: library first -------------------------------------- */
+  .hero {
+    background: linear-gradient(160deg, #131c2e 0%, #0b1220 62%, #0b1220 100%);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 22px 24px 18px;
+    margin-bottom: 16px;
+  }
+
+  .hero .top {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 20px;
+    flex-wrap: wrap;
+  }
+
+  .hero .label {
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted-dim);
+  }
+
+  .hero .total {
+    font-family: var(--font-mono);
+    font-size: 46px;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    line-height: 1;
+    margin-top: 4px;
+  }
+
+  .hero .total small { font-size: 16px; color: var(--muted); font-weight: 500; margin-left: 6px; }
+
+  .hero .sub { color: var(--muted); font-size: 12px; margin-top: 8px; }
+
+  .hero .facts {
+    display: grid;
+    grid-template-columns: repeat(4, auto);
+    gap: 22px;
+  }
+
+  .hero .facts .f { display: grid; gap: 2px; }
+  .hero .facts .k { font-size: 10px; color: var(--muted-dim); }
+  .hero .facts .v { font-family: var(--font-mono); font-size: 17px; font-weight: 650; }
+
+  .stack {
+    display: flex;
+    height: 12px;
+    border-radius: var(--radius-pill);
+    overflow: hidden;
+    margin-top: 18px;
+    background: var(--panel-2);
+  }
+
+  .stack i { height: 100%; }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 10px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .legend em { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+
+  .lib-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+    margin-bottom: 16px;
+  }
+
+  .site-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+    gap: 8px;
+  }
+
+  .site-card {
+    display: grid;
+    gap: 5px;
+    padding: 10px 11px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-soft);
+    background: var(--panel-3);
+  }
+
+  .site-card:hover { border-color: var(--border); }
+
+  .site-card .row1 {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+
+  .site-card .row1 .site {
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .site-card .row1 .site img { width: 18px; height: 18px; }
+
+  .site-card .row2 {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .site-card .v { font-family: var(--font-mono); font-size: 15px; font-weight: 650; }
+  .site-card .meta { font-size: 10px; color: var(--muted-dim); display: flex; justify-content: space-between; gap: 6px; }
+  .site-card .bar { height: 3px; }
+
+  .folder-list { display: grid; gap: 7px; }
+
+  .folder-row {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .folder-row .ico { color: var(--muted-dim); font-size: 11px; }
+  .folder-row .wrap { display: grid; gap: 4px; min-width: 0; }
+  .folder-row .n {
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .folder-row .c { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+  .folder-row .sub { font-size: 10px; color: var(--muted-dim); }
+
+  .recent-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 8px;
+  }
+
+  .recent-card {
+    display: grid;
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+    gap: 9px;
+    align-items: center;
+    padding: 9px 11px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-soft);
+    background: var(--panel-3);
+    min-width: 0;
+  }
+
+  .recent-card img, .recent-card .fallback {
+    width: 30px !important;
+    height: 30px !important;
+    border-radius: 8px !important;
+  }
+
+  .recent-card .txt { display: grid; min-width: 0; }
+
+  .recent-card .n {
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .recent-card .m { font-size: 10px; color: var(--muted-dim); font-family: var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .recent-card .t { font-size: 10px; color: var(--muted); text-align: right; }
+
+  .ops-strip {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding: 10px 16px;
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-md);
+    background: var(--panel);
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 16px;
+  }
+
+  .ops-strip .sep { flex: 1; }
+  .ops-strip b { color: var(--text); font-family: var(--font-mono); font-weight: 600; }
+
+  @media (max-width: 1080px) {
+    .lib-grid { grid-template-columns: minmax(0, 1fr); }
+    .hero .facts { grid-template-columns: repeat(2, auto); }
+  }
+
+  @media (max-width: 640px) {
+    .hero .total { font-size: 34px; }
+    .hero { padding: 16px; }
+  }
+</style>
+</head>
+<body>
+<header class="chrome">
+  <span class="brand">LAFhvst</span>
+  <nav>
+    <span class="on">Home</span><span>DB</span><span>Profiles</span><span>Rules</span>
+    <span>Log</span><span>Friend</span><span>Settings</span>
+  </nav>
+  <span class="proposal-tag"><span class="idx">03</span><b>보관함 우선</b> · 수집 결과 중심</span>
+</header>
+
+<main class="page">
+  <div class="page-head">
+    <div>
+      <h1>보관함 우선</h1>
+      <p class="thesis">
+        홈의 주인공을 "돌아가는 작업"이 아니라 "모은 것"으로 바꾼다. 사이트·폴더·최근 수집으로
+        컬렉션 현황을 먼저 보여주고, 운영 상태는 하단 얇은 띠로 내린다.
+        스케줄러는 켜두고 잊는 사용자, 보관량과 정리에 관심이 큰 사용자에게 맞는 구조.
+      </p>
+    </div>
+    <span class="stamp" id="stamp"></span>
+  </div>
+
+  <section class="hero">
+    <div class="top">
+      <div>
+        <div class="label">보관된 미디어</div>
+        <div class="total" id="heroTotal"></div>
+        <div class="sub" id="heroSub"></div>
+      </div>
+      <div class="facts" id="heroFacts"></div>
+    </div>
+    <div class="stack" id="heroStack"></div>
+    <div class="legend" id="heroLegend"></div>
+  </section>
+
+  <div class="lib-grid">
+    <section class="panel">
+      <div class="panel-head">
+        <h2>사이트별 보관량</h2>
+        <span class="aside" id="siteMeta"></span>
+      </div>
+      <div class="site-cards" id="siteCards"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>폴더</h2>
+        <span class="aside" id="folderMeta"></span>
+      </div>
+      <div class="folder-list" id="folders"></div>
+    </section>
+  </div>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>최근 수집</h2>
+      <span class="aside">마지막 성공 순</span>
+    </div>
+    <div class="recent-grid" id="recent"></div>
+  </section>
+
+  <div class="ops-strip" id="opsStrip"></div>
+
+  <p class="mock-note">
+    <span><b>데이터</b> 실행 중인 앱에서 캡처한 실측값</span>
+    <span><b>재구성 축</b> 총량 히어로 · 사이트/폴더 분포 · 최근 수집 카드 · 운영은 하단 띠</span>
+    <span><b>포기한 것</b> 큐 상세 · 순번 · 히트맵 (Log·DB로 이동)</span>
+  </p>
+</main>
+
+<script src="assets/snapshot.js"></script>
+<script src="assets/common.js"></script>
+<script>
+(function () {
+  "use strict";
+  var S = window.Mock.S;
+  var M = window.Mock;
+  var lib = S.library;
+  var sched = S.scheduler || {};
+  var watcher = S.watcher || {};
+  var sites = S.sites || [];
+  var totalFiles = sites.reduce(function (acc, row) { return acc + row.files; }, 0) || 1;
+
+  document.getElementById("stamp").textContent =
+    "snapshot " + S.generatedAt.replace("T", " ").slice(0, 16);
+
+  // ---- hero --------------------------------------------------------------
+  document.getElementById("heroTotal").innerHTML =
+    M.num(lib.files) + "<small>개 파일</small>";
+  var newest = (S.recent || [])[0];
+  document.getElementById("heroSub").textContent =
+    lib.sites + "개 사이트 · " + M.num(lib.sources) + "개 소스 · 최근 수집 " +
+    (newest ? M.rel(newest.last) + " (" + newest.label + " · " + newest.name + ")" : "-");
+
+  M.mount("#heroFacts", [
+    { k: "자동 수집", v: lib.active },
+    { k: "수동 소스", v: lib.manual },
+    { k: "폴더", v: lib.foldersUsed + "/" + lib.folders },
+    { k: "색인 게시물", v: M.short(lib.postsIndexed) }
+  ].map(function (cell) {
+    return '<div class="f"><span class="k">' + cell.k + '</span><span class="v">' + cell.v + "</span></div>";
+  }).join(""));
+
+  var palette = ["#f97316", "#38bdf8", "#a78bfa", "#34d399", "#f472b6", "#fbbf24", "#22d3ee", "#84cc16", "#e879f9"];
+  var head = sites.slice(0, 9);
+  var rest = sites.slice(9).reduce(function (acc, row) { return acc + row.files; }, 0);
+  var segments = head.map(function (row, index) {
+    return { label: row.label, value: row.files, color: palette[index % palette.length], site: row.site };
+  });
+  if (rest) {
+    segments.push({ label: "그 외 " + (sites.length - 9) + "개", value: rest, color: "#334155", site: "" });
+  }
+  M.mount("#heroStack", segments.map(function (seg) {
+    var width = seg.value / totalFiles * 100;
+    return '<i style="width:' + width.toFixed(2) + "%;background:" + seg.color + '" title="' +
+      M.esc(seg.label) + " · " + M.num(seg.value) + '개"></i>';
+  }).join(""));
+  M.mount("#heroLegend", segments.map(function (seg) {
+    return '<span><em style="background:' + seg.color + '"></em>' + M.esc(seg.label) +
+      ' <b class="mono" style="font-weight:500;color:var(--muted-dim)">' +
+      Math.round(seg.value / totalFiles * 100) + "%</b></span>";
+  }).join(""));
+
+  // ---- site cards ---------------------------------------------------------
+  document.getElementById("siteMeta").textContent = sites.length + "개 사이트 · " +
+    M.num(sites.reduce(function (acc, row) { return acc + row.sources; }, 0)) + "개 소스";
+
+  var maxFiles = sites.length ? sites[0].files : 1;
+  M.mount("#siteCards", sites.map(function (row) {
+    var share = Math.round(row.files / maxFiles * 100);
+    return '<div class="site-card">' +
+      '<div class="row1">' + M.siteChip(row.site, row.label, true) + "</div>" +
+      '<div class="row2"><span class="v">' + M.short(row.files) + "</span>" +
+      "<span class=\"dim\" style=\"font-size:10px\">소스 " + row.sources + "</span></div>" +
+      '<div class="bar"><i style="width:' + share + '%"></i></div>' +
+      '<div class="meta"><span>' + Math.round(row.files / totalFiles * 100) + "%</span>" +
+      "<span>" + (row.last ? M.rel(row.last) : "미수집") + "</span></div>" +
+      "</div>";
+  }).join(""));
+
+  // ---- folders ------------------------------------------------------------
+  var folders = (S.folders || []).slice(0, 9);
+  document.getElementById("folderMeta").textContent = "상위 " + folders.length + " / " + lib.foldersUsed;
+  var maxFolder = folders.length ? folders[0].files : 1;
+  M.mount("#folders", folders.map(function (row) {
+    var name = row.name.replace(/\\/g, "/").split("/").filter(Boolean).pop() || row.name;
+    return '<div class="folder-row">' +
+      '<span class="ico">▸</span>' +
+      '<span class="wrap"><span class="n" title="' + M.esc(row.name) + '">' + M.esc(name) + "</span>" +
+      '<span class="bar" style="height:3px"><i class="info" style="width:' +
+      Math.round(row.files / maxFolder * 100) + '%"></i></span></span>' +
+      '<span class="c">' + M.short(row.files) + "</span>" +
+      "</div>";
+  }).join("") || '<div class="notice">폴더가 없습니다.</div>');
+
+  // ---- recent -------------------------------------------------------------
+  M.mount("#recent", (S.recent || []).map(function (row) {
+    return '<div class="recent-card">' + M.siteChip(row.site, null, false) +
+      '<span class="txt"><span class="n">' + M.esc(row.name) + "</span>" +
+      '<span class="m">' + M.num(row.files) + "개 · " + M.num(row.cycle) + '분</span></span>' +
+      '<span class="t">' + M.rel(row.last) + "</span>" +
+      "</div>";
+  }).join(""));
+
+  // ---- ops strip ----------------------------------------------------------
+  M.mount("#opsStrip", [
+    '<span><span class="dot ' + (sched.enabled ? "ok" : "err") + '"></span> 스케줄러 <b>' +
+      (sched.enabled ? "ON" : "OFF") + "</b></span>",
+    "<span>동시 실행 <b>" + (sched.running || 0) + "/" + (sched.maxConcurrency || 0) + "</b></span>",
+    "<span>지연 <b>" + (S.deferred || []).length + "</b></span>",
+    "<span>미해결 에러 <b>" + S.errors + "</b></span>",
+    "<span>감시자 <b>" + (watcher.running ? "ON" : "OFF") + "</b></span>",
+    '<span class="sep"></span>',
+    '<span class="dim">스케줄러·큐·알림은 Log 탭에서</span>'
+  ].join(""));
+})();
+</script>
+</body>
+</html>

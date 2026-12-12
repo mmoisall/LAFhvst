@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>홈 재구성안 02 · 활동 피드</title>
+<link rel="stylesheet" href="assets/mock.css">
+<style>
+  /* ---- proposal 02: activity feed ------------------------------------- */
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+
+  .kpi {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 10px 14px;
+  }
+
+  .kpi .k { font-size: 11px; color: var(--muted); }
+  .kpi .v { font-family: var(--font-mono); font-size: 20px; font-weight: 650; }
+  .kpi .v.bad { color: #fca5a5; }
+
+  .feed-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 2.05fr) minmax(280px, 0.95fr);
+    gap: 16px;
+    align-items: start;
+  }
+
+  .filters {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+
+  .filter {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--muted);
+    font-size: 11px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+
+  .filter .c { font-family: var(--font-mono); color: var(--muted-dim); }
+  .filter.on { background: var(--accent); border-color: var(--accent); color: #0b1220; font-weight: 600; }
+  .filter.on .c { color: rgba(11, 18, 32, 0.65); }
+
+  .feed { position: relative; }
+
+  .day-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 16px 0 8px;
+    font-size: 11px;
+    color: var(--muted-dim);
+    font-family: var(--font-mono);
+  }
+
+  .day-head:first-child { margin-top: 0; }
+  .day-head::after { content: ""; flex: 1; height: 1px; background: var(--border-soft); }
+
+  .fitem {
+    position: relative;
+    display: grid;
+    grid-template-columns: 46px 14px minmax(0, 1fr) auto;
+    gap: 10px;
+    padding: 9px 0;
+    align-items: start;
+  }
+
+  .fitem .t {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted-dim);
+    padding-top: 2px;
+    text-align: right;
+  }
+
+  .fitem .rail {
+    position: relative;
+    align-self: stretch;
+    display: grid;
+    justify-items: center;
+  }
+
+  .fitem .rail::before {
+    content: "";
+    position: absolute;
+    top: 14px;
+    bottom: -9px;
+    width: 1px;
+    background: var(--border-soft);
+  }
+
+  .fitem:last-child .rail::before { display: none; }
+
+  .fitem .rail .dot { margin-top: 5px; position: relative; z-index: 1; }
+
+  .fitem .body { min-width: 0; display: grid; gap: 2px; }
+
+  .fitem .title {
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .fitem .title .tx { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .fitem .detail {
+    font-size: 11px;
+    color: var(--muted-dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .fitem .meta { display: flex; gap: 6px; align-items: center; padding-top: 2px; }
+
+  .fitem:hover .title { color: var(--accent); }
+
+  /* right rail ----------------------------------------------------------- */
+  .rail-col { display: grid; gap: 12px; position: sticky; top: 66px; }
+
+  .state-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .state-cell {
+    background: var(--panel-3);
+    border-radius: var(--radius-md);
+    padding: 9px 11px;
+    display: grid;
+    gap: 2px;
+  }
+
+  .state-cell .k { font-size: 10px; color: var(--muted-dim); }
+  .state-cell .v { font-family: var(--font-mono); font-size: 15px; font-weight: 650; }
+  .state-cell .v .u { font-size: 10px; color: var(--muted-dim); font-weight: 400; }
+
+  .mini-up {
+    display: grid;
+    gap: 6px;
+  }
+
+  .mini-up .row {
+    display: grid;
+    grid-template-columns: 40px 1fr auto;
+    gap: 8px;
+    align-items: center;
+    font-size: 11px;
+    padding: 5px 0;
+    border-bottom: 1px solid rgba(38, 51, 73, 0.4);
+  }
+
+  .mini-up .row:last-child { border-bottom: 0; }
+  .mini-up .t { font-family: var(--font-mono); color: var(--accent); }
+  .mini-up .t.zero { color: var(--muted-dim); }
+  .mini-up .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .gauge { display: grid; gap: 8px; }
+
+  .gauge .head { display: flex; justify-content: space-between; font-size: 11px; }
+
+  .quick-row2 { display: flex; gap: 6px; }
+
+  @media (max-width: 1080px) {
+    .feed-layout { grid-template-columns: minmax(0, 1fr); }
+    .rail-col { position: static; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+
+  @media (max-width: 620px) {
+    .kpis { grid-template-columns: 1fr; }
+    .fitem { grid-template-columns: 40px 12px minmax(0, 1fr); }
+    .fitem .meta { display: none; }
+  }
+</style>
+</head>
+<body>
+<header class="chrome">
+  <span class="brand">LAFhvst</span>
+  <nav>
+    <span class="on">Home</span><span>DB</span><span>Profiles</span><span>Rules</span>
+    <span>Log</span><span>Friend</span><span>Settings</span>
+  </nav>
+  <span class="proposal-tag"><span class="idx">02</span><b>활동 피드</b> · 이력 우선</span>
+</header>
+
+<main class="page">
+  <div class="page-head">
+    <div>
+      <h1>활동 피드</h1>
+      <p class="thesis">
+        흩어져 있던 수집 완료 · 감사 · 알림 · 감시자 이벤트를 하나의 시간축으로 합친다.
+        "무슨 일이 있었나"를 스크롤 한 번으로 읽고, 운영 상태는 오른쪽 레일에 고정한다.
+        숫자 카드보다 사건의 순서가 중요한 사용자에게 맞는 구조.
+      </p>
+    </div>
+    <span class="stamp" id="stamp"></span>
+  </div>
+
+  <div class="kpis" id="kpis"></div>
+
+  <div class="feed-layout">
+    <section class="panel">
+      <div class="panel-head">
+        <h2>타임라인</h2>
+        <span class="aside" id="feedMeta"></span>
+      </div>
+      <div class="filters" id="filters"></div>
+      <div class="feed" id="feed"></div>
+    </section>
+
+    <div class="rail-col">
+      <section class="panel tight">
+        <div class="panel-head">
+          <h2>운영 상태</h2>
+          <span class="dot ok"></span>
+        </div>
+        <div class="state-grid" id="stateGrid"></div>
+      </section>
+
+      <section class="panel tight">
+        <div class="panel-head">
+          <h2>다음 순번</h2>
+          <span class="aside">3건</span>
+        </div>
+        <div class="mini-up" id="miniUp"></div>
+      </section>
+
+      <section class="panel tight">
+        <div class="panel-head">
+          <h2>빠른 수집</h2>
+          <span class="aside">DB 미등록</span>
+        </div>
+        <div class="quick-row2">
+          <div class="input" style="flex:1"><span class="ph">URL 붙여넣기</span></div>
+          <button class="btn primary" type="button">수집</button>
+        </div>
+      </section>
+
+      <section class="panel tight">
+        <div class="panel-head">
+          <h2>남은 여유</h2>
+          <span class="aside">프로파일 · 슬롯</span>
+        </div>
+        <div class="gauge" id="gauge"></div>
+      </section>
+    </div>
+  </div>
+
+  <p class="mock-note">
+    <span><b>데이터</b> 실행 중인 앱에서 캡처한 실측값 (수집 완료 · 감사 · 원격 소실 · 감시자)</span>
+    <span><b>재구성 축</b> 사건 시간축 통합 · 필터 칩 · 우측 고정 레일</span>
+    <span><b>포기한 것</b> 핫 갤러리 · 히트맵 · 사이트 표</span>
+  </p>
+</main>
+
+<script src="assets/snapshot.js"></script>
+<script src="assets/common.js"></script>
+<script>
+(function () {
+  "use strict";
+  var S = window.Mock.S;
+  var M = window.Mock;
+  var lib = S.library;
+  var sched = S.scheduler || {};
+  var watcher = S.watcher || {};
+
+  document.getElementById("stamp").textContent =
+    "snapshot " + S.generatedAt.replace("T", " ").slice(0, 16);
+
+  // ---- KPI ---------------------------------------------------------------
+  M.mount("#kpis", [
+    { k: "모니터링 소스", v: M.num(lib.sources), note: "자동 " + lib.active + " · 수동 " + lib.manual },
+    { k: "보관 파일", v: M.short(lib.files), note: lib.sites + "개 사이트 · 폴더 " + lib.foldersUsed },
+    { k: "색인 게시물", v: M.short(lib.postsIndexed), note: "기간 내 " + M.num(lib.windowPosts) + "건" },
+    {
+      k: "미해결 에러",
+      v: String(S.errors),
+      note: "알림 " + (S.alerts || []).length + "건 · 해결 " + S.logs.resolved,
+      cls: S.errors ? "bad" : ""
+    }
+  ].map(function (cell) {
+    return '<div class="kpi"><span class="k">' + cell.k + "</span>" +
+      '<span class="v ' + (cell.cls || "") + '" title="' + M.esc(cell.note) + '">' + cell.v + "</span></div>";
+  }).join(""));
+
+  // ---- feed --------------------------------------------------------------
+  var KIND = {
+    collect: { label: "수집", tone: "ok" },
+    alert: { label: "알림", tone: "err" },
+    audit: { label: "감사", tone: "warn" },
+    watch: { label: "감시", tone: "info" }
+  };
+
+  var feed = (S.feed || []).slice();
+  var active = "all";
+
+  function counts() {
+    var result = { all: feed.length };
+    feed.forEach(function (item) {
+      result[item.kind] = (result[item.kind] || 0) + 1;
+    });
+    return result;
+  }
+
+  function renderFilters() {
+    var c = counts();
+    var order = [["all", "전체"], ["collect", "수집"], ["alert", "알림"], ["audit", "감사"], ["watch", "감시"]];
+    M.mount("#filters", order.map(function (pair) {
+      return '<button class="filter' + (active === pair[0] ? " on" : "") + '" type="button" data-kind="' +
+        pair[0] + '">' + pair[1] + '<span class="c">' + (c[pair[0]] || 0) + "</span></button>";
+    }).join(""));
+    Array.prototype.forEach.call(document.querySelectorAll(".filter"), function (button) {
+      button.addEventListener("click", function () {
+        active = button.getAttribute("data-kind");
+        renderFilters();
+        renderFeed();
+      });
+    });
+  }
+
+  function renderFeed() {
+    var rows = feed.filter(function (item) { return active === "all" || item.kind === active; });
+    if (!rows.length) {
+      M.mount("#feed", '<div class="notice">해당 유형의 기록이 없습니다.</div>');
+      return;
+    }
+    var html = "";
+    var currentDay = "";
+    rows.forEach(function (item) {
+      var d = M.day(item.at);
+      if (d !== currentDay) {
+        currentDay = d;
+        var label = M.NOW && M.day(S.generatedAt) === d ? d + " · 오늘" : d;
+        html += '<div class="day-head">' + label + "</div>";
+      }
+      var kind = KIND[item.kind] || { label: item.kind, tone: "" };
+      html += '<div class="fitem">' +
+        '<span class="t">' + M.clock(item.at) + "</span>" +
+        '<span class="rail"><span class="dot ' + item.tone + '"></span></span>' +
+        '<span class="body">' +
+        '<span class="title">' +
+        (item.site ? M.siteChip(item.site, null, false) : "") +
+        '<span class="tx">' + M.esc(item.title) + "</span></span>" +
+        '<span class="detail">' + M.esc(item.detail || "") + "</span>" +
+        "</span>" +
+        '<span class="meta"><span class="badge ' + item.tone + '">' + kind.label + "</span></span>" +
+        "</div>";
+    });
+    M.mount("#feed", html);
+  }
+
+  document.getElementById("feedMeta").textContent =
+    feed.length + "건 · 최근 " + (feed.length ? M.rel(feed[feed.length - 1].at) : "-");
+  renderFilters();
+  renderFeed();
+
+  // ---- right rail --------------------------------------------------------
+  var running = (S.queue || []).filter(function (item) { return item.state === "running"; }).length;
+  M.mount("#stateGrid", [
+    { k: "스케줄러", v: sched.enabled ? "ON" : "OFF" },
+    { k: "동시 실행", v: (sched.running || 0) + "/" + (sched.maxConcurrency || 0), u: "전체" },
+    { k: "지연", v: String((S.deferred || []).length), u: "쿨다운" },
+    { k: "감시자", v: watcher.running ? "ON" : "OFF", u: (watcher.sites || []).length + "개 사이트" }
+  ].map(function (cell) {
+    return '<div class="state-cell"><span class="k">' + cell.k + '</span><span class="v">' +
+      cell.v + (cell.u ? ' <span class="u">' + cell.u + "</span>" : "") + "</span></div>";
+  }).join(""));
+
+  M.mount("#miniUp", (S.upcoming || []).slice(0, 4).map(function (item) {
+    return '<div class="row">' +
+      '<span class="t' + (item.due_in ? "" : " zero") + '">' + M.due(item.due_in) + "</span>" +
+      '<span class="n">' + M.esc(item.name) + "</span>" +
+      '<span class="dim" style="font-size:10px">' + M.esc((item.label || "").replace(/\(.*/, "")) + "</span>" +
+      "</div>";
+  }).join(""));
+
+  var profile = (S.profiles || [])[0];
+  var gauge = [];
+  if (profile) {
+    var used = Math.round((profile.usage_ratio || 0) * 100);
+    gauge.push('<div class="head"><span>' + M.esc(profile.name) + " " + M.siteChip(profile.site, null, true) +
+      '</span><span class="mono dim">' + M.duration(profile.cooldown_seconds) + " 후</span></div>" +
+      '<div class="bar"><i class="ok" style="width:' + used + '%"></i></div>' +
+      '<div class="dim" style="font-size:10px">한도 ' + M.num(profile.learned_capacity) +
+      " · 사용 " + (profile.recent_usage_count || 0) +
+      (profile.last_error_kind ? " · " + M.esc(profile.last_error_kind) : "") + "</div>");
+  }
+  var limits = S.siteConcurrency || {};
+  Object.keys(limits).forEach(function (name) {
+    gauge.push('<div class="head"><span>' + M.siteChip(name, null, true) +
+      '</span><span class="mono dim">0 / ' + limits[name] + ' 슬롯</span></div>' +
+      '<div class="bar"><i class="info" style="width:0%"></i></div>');
+  });
+  M.mount("#gauge", gauge.join(""));
+})();
+</script>
+</body>
+</html>

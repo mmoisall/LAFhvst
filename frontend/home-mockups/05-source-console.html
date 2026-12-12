@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>홈 재구성안 05 · 소스 콘솔</title>
+<link rel="stylesheet" href="mock.css?v=1">
+<style>
+  .toolbar {
+    display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+    padding: 10px 14px; border-radius: var(--radius);
+    border: 1px solid var(--border); background: var(--panel-3);
+  }
+  .toolbar input, .toolbar select {
+    padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: #0b1320; color: var(--text); font-size: 12px; font-family: inherit;
+  }
+  .toolbar input { width: 250px; }
+  .toolbar input::placeholder { color: var(--muted-dim); }
+  .toolbar .spacer { flex: 1 1 auto; }
+  .toolbar input, .toolbar select { cursor: pointer; }
+  .toolbar input { cursor: text; }
+
+  .count-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  .legend-line { display: flex; gap: 14px; flex-wrap: wrap; font-size: 10.5px; color: var(--muted-dim); margin-top: 9px; }
+  .legend-line span { display: inline-flex; align-items: center; gap: 5px; }
+
+  .detail {
+    display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 18px; align-items: start;
+  }
+  .detail .who-card { display: flex; gap: 11px; }
+  .detail .who-card .thumb { width: 74px; height: 74px; flex: 0 0 auto; }
+  .detail h3 { margin: 0; font-size: 14px; }
+  .detail .meta-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 18px; }
+  .detail .meta-grid .k { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted-dim); }
+  .detail .meta-grid .v { font-size: 12px; font-family: var(--mono); margin-top: 1px; word-break: break-all; }
+
+  .table-wrap {
+    max-height: 700px;
+    -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 24px), transparent);
+    mask-image: linear-gradient(180deg, #000 calc(100% - 24px), transparent);
+  }
+  table.grid td.cell-name { cursor: pointer; }
+
+  @media (max-width: 1080px) {
+    .detail { grid-template-columns: minmax(0, 1fr); }
+    .detail .meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .toolbar input { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<div id="mockTopbar"></div>
+
+<main class="mock-canvas">
+  <div class="page-title">
+    <div>
+      <h1>소스 콘솔 <span class="dim" style="font-size:12px;font-weight:400">Source Console</span></h1>
+      <p>220개 소스를 한 표에서 본다. “어느 소스가 언제 돌고, 무엇이 실패했는가”를 정렬·검색으로 즉답하는 홈.
+         카드 요약은 상단 칩으로 흡수하고, 화면 전체를 표에 내준다.</p>
+    </div>
+    <div class="stamp" id="stamp"></div>
+  </div>
+
+  <section class="toolbar">
+    <input type="search" id="search" placeholder="소스 이름 · 키 · 태그 검색">
+    <select id="sitePick"></select>
+    <select id="statusPick">
+      <option value="all">전체 상태</option>
+      <option value="error">에러만</option>
+      <option value="running">수집 중</option>
+      <option value="DELETED">종료 확인</option>
+      <option value="manual">수동 전용</option>
+    </select>
+    <select id="sortPick">
+      <option value="due">다음 수집 임박</option>
+      <option value="last">최근 성공</option>
+      <option value="files">파일 많은 순</option>
+      <option value="name">이름 순</option>
+    </select>
+    <span class="spacer"></span>
+    <div class="count-chips" id="countChips"></div>
+  </section>
+
+  <section class="panel is-flush">
+    <div class="table-wrap scrollbox">
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>사이트</th>
+            <th>이름</th>
+            <th>상태</th>
+            <th>AI 판단</th>
+            <th style="text-align:right">다음 수집</th>
+            <th style="text-align:right">최근 성공</th>
+            <th style="text-align:right">파일</th>
+            <th>주기</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+    <div class="legend-line" style="padding:10px 14px;border-top:1px solid var(--border-soft);margin:0">
+      <span id="tableFoot"></span>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>선택한 소스</h2>
+      <span class="chip is-mute" id="detailHint">행을 클릭하세요</span>
+    </div>
+    <div class="detail" id="detail"></div>
+  </section>
+
+  <details class="mock-notes">
+    <summary>설계 메모 · 05 소스 콘솔</summary>
+    <div class="notes-grid">
+      <div>
+        <h3>왜 이렇게</h3>
+        <ul>
+          <li>소스가 220개인데 홈에서 개별 소스는 보이지 않는다. 문제는 항상 “어느 소스”에서 시작한다.</li>
+          <li>카드형 요약은 상단 칩 6개로 충분히 대체된다(전체/활성/종료 확인/에러/자동/수동).</li>
+          <li>정렬 기본값을 “다음 수집 임박”으로 두면 홈이 곧 스케줄러 뷰가 된다.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>필요 데이터</h3>
+        <ul>
+          <li><code>/api/sources</code> — 220행, 501KB, 1.3초. 표에는 12개 필드만 쓰므로 경량 엔드포인트 권장.</li>
+          <li><code>/api/scheduler/status</code> — <b>upcoming이 상위 20건만</b> 온다. 표 전체에 “다음 수집”을 채우려면 전체 반환 또는 limit 파라미터 필요.</li>
+          <li>현재 mock은 20건까지만 값을 채우고 나머지는 <code>—</code>로 둔다(실데이터 한계 그대로 표시).</li>
+        </ul>
+      </div>
+      <div>
+        <h3>트레이드오프</h3>
+        <ul>
+          <li>+ 대량 소스 환경에서 가장 실용적. 검색·정렬로 즉답.</li>
+          <li>− 첫 화면이 표라 “앱을 여는 재미”는 없다. 갤러리·추천 탭 의존.</li>
+          <li>− 모바일에서는 가로 스크롤이 필요하다(카드형 전환 또는 컬럼 축소 필요).</li>
+        </ul>
+      </div>
+    </div>
+  </details>
+</main>
+
+<script src="mock.js?v=1"></script>
+<script>
+MOCK.ready("05", function (data) {
+  var dash = data.dashboard || {};
+  var sched = data.scheduler || {};
+  var sources = data.sources.slice();
+  var byId = MOCK.byId(data);
+
+  document.getElementById("stamp").innerHTML = MOCK.stamp(data);
+
+  // 다음 수집: 서버가 상위 20건만 주므로 그 범위만 채운다.
+  var dueMap = {};
+  (sched.upcoming || []).forEach(function (item) {
+    dueMap[item.id] = item.due_in;
+  });
+  var dueTotal = (sched.upcoming || []).length;
+
+  // ------------------------------------------------------------- counts
+  var counts = {
+    total: sources.length,
+    active: sources.filter(function (s) { return s.status === "ACTIVE"; }).length,
+    deleted: sources.filter(function (s) { return s.status === "DELETED"; }).length,
+    error: sources.filter(function (s) { return s.run_status === "error"; }).length,
+    auto: dash.active_sources || 0,
+    manual: dash.manual_sources || 0
+  };
+  document.getElementById("countChips").innerHTML =
+    '<span class="chip">전체 <b>' + counts.total + '</b></span>' +
+    '<span class="chip is-ok">활성 <b>' + counts.active + '</b></span>' +
+    '<span class="chip is-danger">종료 확인 <b>' + counts.deleted + '</b></span>' +
+    '<span class="chip is-warn">에러 <b>' + counts.error + '</b></span>' +
+    '<span class="chip">자동 <b>' + counts.auto + '</b></span>' +
+    '<span class="chip">수동 <b>' + counts.manual + '</b></span>';
+
+  // ------------------------------------------------------------- selects
+  var siteCounts = {};
+  sources.forEach(function (source) {
+    var site = source.site || "기타";
+    siteCounts[site] = (siteCounts[site] || 0) + 1;
+  });
+  var siteOptions = Object.keys(siteCounts).sort(function (a, b) {
+    return siteCounts[b] - siteCounts[a];
+  });
+  document.getElementById("sitePick").innerHTML =
+    '<option value="all">전체 사이트 (' + sources.length + ')</option>' +
+    siteOptions.map(function (site) {
+      return '<option value="' + MOCK.esc(site) + '">' + MOCK.esc(site) + " (" + siteCounts[site] + ")</option>";
+    }).join("");
+
+  // ---------------------------------------------------------------- state
+  var state = { search: "", site: "all", status: "all", sort: "due", selected: null };
+
+  function cycleLabel(source) {
+    if (source.cyc_option === 0) { return "수동"; }
+    if (source.cyc_option === 1) { return "고정"; }
+    return "지능형";
+  }
+
+  function matches(source) {
+    if (state.site !== "all" && (source.site || "기타") !== state.site) { return false; }
+    if (state.status === "error" && source.run_status !== "error") { return false; }
+    if (state.status === "running" && source.run_status !== "running") { return false; }
+    if (state.status === "manual" && source.cyc_option !== 0) { return false; }
+    if (state.status === "DELETED" && source.status !== "DELETED") { return false; }
+    if (state.search) {
+      var needle = state.search.toLowerCase();
+      var haystack = [source.name, source.key, source.site, (source.tags || []).join(" ")]
+        .join(" ").toLowerCase();
+      if (haystack.indexOf(needle) === -1) { return false; }
+    }
+    return true;
+  }
+
+  function sortRows(rows) {
+    var sorted = rows.slice();
+    if (state.sort === "due") {
+      sorted.sort(function (a, b) {
+        var da = dueMap[a.id];
+        var db = dueMap[b.id];
+        if (da == null && db == null) { return (b.file_count || 0) - (a.file_count || 0); }
+        if (da == null) { return 1; }
+        if (db == null) { return -1; }
+        return da - db;
+      });
+    } else if (state.sort === "last") {
+      sorted.sort(function (a, b) {
+        return new Date(b.last_success_at || 0) - new Date(a.last_success_at || 0);
+      });
+    } else if (state.sort === "files") {
+      sorted.sort(function (a, b) { return (b.file_count || 0) - (a.file_count || 0); });
+    } else {
+      sorted.sort(function (a, b) { return String(a.name || "").localeCompare(String(b.name || ""), "ko"); });
+    }
+    return sorted;
+  }
+
+  function renderTable() {
+    var rows = sortRows(sources.filter(matches));
+    document.getElementById("tbody").innerHTML = rows.map(function (source) {
+      var due = dueMap[source.id];
+      var selected = state.selected === source.id ? " is-selected" : "";
+      return '<tr data-id="' + source.id + '" class="' + selected.trim() + '">' +
+        '<td>' + MOCK.siteChip(source.site || "기타") + '</td>' +
+        '<td class="cell-name" title="' + MOCK.esc(source.name || "") + '">' + MOCK.esc(source.name || "(이름 없음)") + '</td>' +
+        '<td>' + MOCK.statusChip(source) + '</td>' +
+        '<td class="dim tiny">' + MOCK.esc(MOCK.aiLabel(source)) + '</td>' +
+        '<td class="num" style="text-align:right">' + (due == null ? '<span class="dim">—</span>' : MOCK.dur(due)) + '</td>' +
+        '<td class="num dim" style="text-align:right">' + MOCK.esc(MOCK.clock(source.last_success_at)) + '</td>' +
+        '<td class="num" style="text-align:right">' + MOCK.num(source.file_count || 0) + '</td>' +
+        '<td class="dim tiny">' + cycleLabel(source) + '</td>' +
+        '</tr>';
+    }).join("") || '<tr><td colspan="8" class="dim">조건에 맞는 소스가 없습니다.</td></tr>';
+
+    document.getElementById("tableFoot").textContent =
+      rows.length + " / " + sources.length + "개 표시 · 다음 수집 값은 서버가 상위 " + dueTotal +
+      "건만 반환해 그 범위만 채워짐";
+  }
+
+  function renderDetail(source) {
+    var host = document.getElementById("detail");
+    if (!source) {
+      host.innerHTML = '<p class="dim small" style="margin:0">행을 클릭하면 상세가 여기에 표시됩니다.</p>';
+      return;
+    }
+    var due = dueMap[source.id];
+    host.innerHTML =
+      '<div class="who-card">' +
+        '<span class="thumb">' + MOCK.thumb(source.id, source.name) + '</span>' +
+        '<div><h3>' + MOCK.esc(source.name || "(이름 없음)") + '</h3>' +
+          '<div style="margin-top:3px">' + MOCK.siteChip(source.site || "기타") + " " + MOCK.statusChip(source) + '</div>' +
+          '<div class="tiny dim" style="margin-top:5px">' +
+            MOCK.esc((source.tags || []).slice(0, 4).join(" · ") || "태그 없음") + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="meta-grid">' +
+        '<div><div class="k">다음 수집</div><div class="v">' + (due == null ? "미제공" : MOCK.dur(due)) + '</div></div>' +
+        '<div><div class="k">최근 성공</div><div class="v">' + MOCK.esc(MOCK.clock(source.last_success_at)) + '</div></div>' +
+        '<div><div class="k">최근 시도</div><div class="v">' + MOCK.esc(MOCK.clock(source.last_attempt_at)) + '</div></div>' +
+        '<div><div class="k">파일</div><div class="v">' + MOCK.num(source.file_count || 0) + '개</div></div>' +
+        '<div><div class="k">학습 주기</div><div class="v">' + MOCK.esc(MOCK.dur((source.learned_upload_cycle || 0) * 60)) + '</div></div>' +
+        '<div><div class="k">AI 판단</div><div class="v" style="font-family:var(--font)">' + MOCK.esc(MOCK.aiLabel(source)) + '</div></div>' +
+        '<div><div class="k">주기 모드</div><div class="v" style="font-family:var(--font)">' + cycleLabel(source) + '</div></div>' +
+        '<div><div class="k">키</div><div class="v">' + MOCK.esc(source.key || "—") + '</div></div>' +
+      '</div>';
+  }
+
+  document.getElementById("tbody").addEventListener("click", function (event) {
+    var row = event.target.closest("tr[data-id]");
+    if (!row) {
+      return;
+    }
+    state.selected = Number(row.getAttribute("data-id"));
+    renderTable();
+    renderDetail(byId[state.selected]);
+    document.getElementById("detailHint").textContent = "선택: " + (byId[state.selected] || {}).name;
+  });
+
+  document.getElementById("search").addEventListener("input", function () {
+    state.search = this.value.trim();
+    renderTable();
+  });
+  document.getElementById("sitePick").addEventListener("change", function () {
+    state.site = this.value;
+    renderTable();
+  });
+  document.getElementById("statusPick").addEventListener("change", function () {
+    state.status = this.value;
+    renderTable();
+  });
+  document.getElementById("sortPick").addEventListener("change", function () {
+    state.sort = this.value;
+    renderTable();
+  });
+
+  // 첫 행(다음 수집 임박)을 기본 선택해 상세 패널이 비지 않게 한다.
+  var firstRow = sortRows(sources.filter(matches))[0];
+  if (firstRow) {
+    state.selected = firstRow.id;
+  }
+  renderTable();
+  renderDetail(firstRow || null);
+  if (firstRow) {
+    document.getElementById("detailHint").textContent = "기본 선택 · 가장 임박한 소스";
+  }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LAFhvst 홈 재구성안 5종</title>
+<link rel="stylesheet" href="mock.css?v=1">
+<style>
+  .lede { color: var(--muted); font-size: 12.5px; max-width: 92ch; margin: 0; }
+  .lede code {
+    font-family: var(--mono); font-size: 11px; color: #fdba74;
+    background: rgba(249,115,22,.1); padding: 0 4px; border-radius: 4px;
+  }
+
+  .diag { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+  .diag-card {
+    padding: 12px 14px; border-radius: var(--radius); border: 1px solid var(--border);
+    background: var(--panel-3);
+  }
+  .diag-card .k { font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted-dim); }
+  .diag-card .v { font-family: var(--mono); font-size: 20px; font-weight: 600; margin-top: 4px; }
+  .diag-card .m { font-size: 10.5px; color: var(--muted); margin-top: 3px; }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(258px, 1fr)); gap: 14px; }
+  .card {
+    display: flex; flex-direction: column; gap: 9px; padding: 16px 17px;
+    border-radius: var(--radius); border: 1px solid var(--border);
+    background: linear-gradient(180deg, #131c2b, var(--panel-3));
+    transition: border-color .15s ease, transform .15s ease;
+  }
+  .card:hover { border-color: rgba(249,115,22,.55); transform: translateY(-1px); }
+  .card .no {
+    font-family: var(--mono); font-size: 11px; color: var(--accent);
+    letter-spacing: .1em;
+  }
+  .card h2 { margin: 0; font-size: 16px; letter-spacing: -.01em; }
+  .card .tagline { color: var(--muted); font-size: 12px; margin: 0; }
+  .card .pills { display: flex; gap: 5px; flex-wrap: wrap; }
+  .card dl { margin: 0; display: grid; grid-template-columns: 62px 1fr; gap: 5px 9px; font-size: 11.5px; }
+  .card dt { color: var(--muted-dim); }
+  .card dd { margin: 0; color: var(--muted); }
+  .card .open { margin-top: auto; padding-top: 4px; }
+  .card .open a { color: var(--accent); font-size: 12px; font-weight: 600; }
+
+  table.cmp { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  table.cmp th, table.cmp td { padding: 8px 10px; border-bottom: 1px solid var(--border-soft); text-align: left; vertical-align: top; }
+  table.cmp th { font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted-dim); }
+  table.cmp td:first-child { white-space: nowrap; color: var(--text); font-weight: 600; }
+  table.cmp td { color: var(--muted); }
+
+  .cost-1 { color: #86efac; }
+  .cost-2 { color: #fde68a; }
+  .cost-3 { color: #fca5a5; }
+
+  .rec {
+    padding: 13px 15px; border-radius: var(--radius);
+    border: 1px solid rgba(249,115,22,.4); background: var(--accent-soft);
+    font-size: 12px; color: #fed7aa;
+  }
+  .rec b { color: #fff; }
+</style>
+</head>
+<body>
+<div id="mockTopbar"></div>
+
+<main class="mock-canvas">
+  <div class="page-title">
+    <div>
+      <h1>홈 재구성안 5종</h1>
+      <p class="lede">모두 <b>실제 데이터</b>로 렌더된다. 스냅샷은 <code>data.json</code>(소스 220 · 알림 17 · 핫픽 12 · 쿼터 10),
+         각 안은 같은 데이터에 다른 정보 구조를 씌운 목업이다. 상단 전환 바에서 바로 오갈 수 있다.</p>
+    </div>
+    <div class="stamp" id="stamp"></div>
+  </div>
+
+  <section class="panel">
+    <div class="panel-head"><h2>현재 홈 진단</h2><span class="panel-sub">2026-12-12 측정</span></div>
+    <div class="diag" id="diag"></div>
+    <ul class="lede" style="margin:12px 0 0;padding-left:18px">
+      <li>위젯 12개가 모두 같은 무게라 시선 순서가 없고, 그중 5개(추이·프로파일·알림·핫 갤러리·다음 순번)는 값이 비어 초기 상태 문구만 남는다.</li>
+      <li>“수집 추이”는 최근 30일 중 값이 있는 날이 1일뿐인데도 화면 절반 크기를 차지한다.</li>
+      <li>“최근 알림 이력”은 같은 원인(X 조회 404) 경고 5건을 그대로 반복 노출한다.</li>
+      <li>원격 소실 17건은 홈 어디에도 없고, 감사 결과도 보이지 않는다.</li>
+      <li>홈 첫 데이터 응답이 5초라 첫 페인트에서 대부분 위젯이 빈 상태로 남는다.</li>
+    </ul>
+  </section>
+
+  <section class="cards" id="cards"></section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>한눈 비교</h2><span class="panel-sub">첫 화면이 답하는 질문 기준</span></div>
+    <table class="cmp">
+      <thead>
+        <tr>
+          <th>안</th><th>첫 화면의 질문</th><th>주 데이터</th><th>구현 비용</th><th>모바일</th><th>약점</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>01 관제 콘솔</td>
+          <td data-label="질문">지금 뭐가 돌고 뭐가 막혔나</td>
+          <td data-label="데이터">queue, next, siteConcurrency, quotas</td>
+          <td data-label="비용" class="cost-1">낮음 (위젯 재배치)</td>
+          <td data-label="모바일">보통</td>
+          <td data-label="약점">수집물 감상 동기 없음, KDE 제외</td>
+        </tr>
+        <tr>
+          <td>02 활동 피드</td>
+          <td data-label="질문">무슨 일이 있었나</td>
+          <td data-label="데이터">notify 17, alerts 5, audit, queue</td>
+          <td data-label="비용" class="cost-2">중간 (시각 정규화 필요)</td>
+          <td data-label="모바일">좋음</td>
+          <td data-label="약점">현재값 지표 약함, 로그와 역할 겹침</td>
+        </tr>
+        <tr>
+          <td>03 갤러리 우선</td>
+          <td data-label="질문">무엇을 모았나</td>
+          <td data-label="데이터">hot_picks 12, recommend 색인</td>
+          <td data-label="비용" class="cost-2">중간 (썸네일 생성 보완)</td>
+          <td data-label="모바일">좋음</td>
+          <td data-label="약점">동영상은 빈 타일, 장애 대응 한 단계 더</td>
+        </tr>
+        <tr>
+          <td>04 정돈된 벤토</td>
+          <td data-label="질문">전체적으로 어떤 상태인가</td>
+          <td data-label="데이터">dashboard/live 전부</td>
+          <td data-label="비용" class="cost-1">가장 낮음 (기존 ID 유지)</td>
+          <td data-label="모바일">보통</td>
+          <td data-label="약점">카드 나열 인상 잔존</td>
+        </tr>
+        <tr>
+          <td>05 소스 콘솔</td>
+          <td data-label="질문">어느 소스가 문제인가</td>
+          <td data-label="데이터">sources 220, upcoming 20</td>
+          <td data-label="비용" class="cost-3">높음 (경량 목록 API 필요)</td>
+          <td data-label="모바일">나쁨 (가로 스크롤)</td>
+          <td data-label="약점">첫 화면의 재미 없음</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <div class="rec">
+    <b>권장 조합</b> · 기본 홈은 <b>04 정돈된 벤토</b>로 빠르게 정리하고(기존 위젯 ID 유지 → 리스크 최소),
+    상단 스트립에 <b>01 관제 콘솔</b>의 사이트 슬롯·막힌 것 요약을 흡수하며,
+    하단 “핫 갤러리”를 <b>03 갤러리 우선</b> 타일 그리드로 키운다.
+    <b>02 활동 피드</b>는 로그 탭의 상위 요약으로, <b>05 소스 콘솔</b>은 DB 탭의 기본 뷰로 옮기는 편이 자연스럽다.
+  </div>
+
+  <section class="panel">
+    <div class="panel-head"><h2>공통 발견 · 구현 시 손봐야 할 것</h2></div>
+    <table class="cmp">
+      <tbody>
+        <tr><td>응답 지연</td><td><code>/api/dashboard/live</code> 5.0초·8.3KB. <code>/api/sources</code> 501KB·1.3초. 홈은 스켈레톤 + 분할 로딩(요약 먼저, 큐·갤러리 나중)이 필요하다.</td></tr>
+        <tr><td>시각 표기</td><td>알림 API는 UTC(+00:00), 알림 이력·감사는 로컬 naive → 한 타임라인에 섞으면 9시간 어긋난다. 서버에서 타임존 정규화 필요.</td></tr>
+        <tr><td>다음 수집</td><td><code>/api/scheduler/status</code>의 <code>upcoming</code>이 상위 20건만 온다. 표·KPI에서 전체가 필요하면 limit 파라미터나 집계 필드 추가.</td></tr>
+        <tr><td>빈 위젯</td><td>추이(1/30일), 프로파일(9개 중 1개 쿨다운), 알림(중복 5건)은 데이터가 아니라 <b>표현</b>이 문제다. 빈 이유를 문장으로 말하게 바꾼다.</td></tr>
+        <tr><td>동영상 썸네일</td><td><code>/api/posts/{id}/thumbnail</code>이 <code>video/mp4</code>를 반환하는 게시물은 갤러리에서 빈 타일이 된다. 포스터 프레임 추출이 필요.</td></tr>
+      </tbody>
+    </table>
+  </section>
+</main>
+
+<script src="mock.js?v=1"></script>
+<script>
+MOCK.ready("idx", function (data) {
+  var dash = data.dashboard || {};
+  var sched = data.scheduler || {};
+  document.getElementById("stamp").innerHTML = MOCK.stamp(data);
+
+  var trendValued = (dash.trend.daily || []).filter(function (row) { return row.count > 0; }).length;
+  document.getElementById("diag").innerHTML =
+    '<div class="diag-card"><div class="k">소스</div><div class="v">' + data.sources.length +
+      '</div><div class="m">자동 ' + (dash.active_sources || 0) + ' · 수동 ' + (dash.manual_sources || 0) +
+      ' · 종료 확인 ' + data.sources.filter(function (s) { return s.status === "DELETED"; }).length + '</div></div>' +
+    '<div class="diag-card"><div class="k">실행 / 예약</div><div class="v">' + (dash.queue || []).length +
+      ' / ' + (sched.upcoming || []).length + '</div><div class="m">동시 한도 ' +
+      ((dash.scheduler || {}).maxConcurrency || 0) + ' · 사이트 슬롯 ' +
+      (Object.keys(sched.siteConcurrency || {}).length || "—") + '</div></div>' +
+    '<div class="diag-card"><div class="k">추이 값 있는 날</div><div class="v">' + trendValued + ' / ' +
+      (dash.trend.daily || []).length + '</div><div class="m">차트 면적 대비 정보량 최저</div></div>' +
+    '<div class="diag-card"><div class="k">알림 · 소실</div><div class="v">' + (dash.recent_alerts || []).length +
+      ' / ' + ((data.notify || {}).events || []).length + '</div><div class="m">경고는 같은 원인 5건 중복</div></div>' +
+    '<div class="diag-card"><div class="k">홈 첫 응답</div><div class="v">5.0s</div><div class="m">dashboard/live · 8.3KB</div></div>';
+
+  var CARDS = [
+    {
+      no: "01",
+      href: "01-command-deck.html",
+      title: "관제 콘솔",
+      tagline: "지금 돌고 있는 것과 막힌 것을 한 화면에. 운영자 시점.",
+      pills: ["상태 스트립", "실행 큐 카드", "사이트 슬롯", "막힌 것"],
+      fit: "매일 스케줄러 상태를 확인하는 사용",
+      cost: "낮음 — 위젯 재배치 + 상태 API 조합",
+      weak: "수집물 감상 동기가 사라짐"
+    },
+    {
+      no: "02",
+      href: "02-activity-feed.html",
+      title: "활동 피드",
+      tagline: "수집·소실·경고·감사를 한 줄기 시간축으로. 필터 즉시 동작.",
+      pills: ["타임라인", "필터 5종", "하단 큐 스트립", "감사 결과"],
+      fit: "“어제 왜 안 돌았지”를 자주 묻는 사용",
+      cost: "중간 — 알림 시각 UTC/로컬 정규화 필요",
+      weak: "현재값 지표가 약해짐"
+    },
+    {
+      no: "03",
+      href: "03-gallery-first.html",
+      title: "갤러리 우선",
+      tagline: "최근 수집을 주인공으로. 운영 정보는 접이식 시트로.",
+      pills: ["갤러리 월", "사이트 필터", "요약 4칸", "빠른 수집"],
+      fit: "모은 것을 보러 앱을 여는 사용",
+      cost: "중간 — 동영상 썸네일 보완 필요",
+      weak: "장애 대응은 한 단계 더 들어감"
+    },
+    {
+      no: "04",
+      href: "04-kpi-bento.html",
+      title: "정돈된 벤토",
+      tagline: "현재 위젯을 버리지 않고 위계만 다시. 결론 → 실행 → 상태 → 부가.",
+      pills: ["KPI 4칸", "실행 큐", "추이(빈 이유 표기)", "알림 그룹화"],
+      fit: "최소 리스크로 먼저 개선하고 싶을 때",
+      cost: "가장 낮음 — 기존 DOM ID·핸들러 유지",
+      weak: "카드 나열 인상은 남음"
+    },
+    {
+      no: "05",
+      href: "05-source-console.html",
+      title: "소스 콘솔",
+      tagline: "220개 소스를 표로. 검색·정렬·상태 필터로 즉답.",
+      pills: ["표 220행", "정렬 4종", "상세 패널", "집계 칩"],
+      fit: "소스가 많고 개별 점검이 잦은 사용",
+      cost: "높음 — 경량 소스 목록 API 필요",
+      weak: "모바일에서 가로 스크롤"
+    }
+  ];
+
+  document.getElementById("cards").innerHTML = CARDS.map(function (card) {
+    return '<article class="card">' +
+      '<div class="no">' + card.no + '</div>' +
+      '<h2>' + MOCK.esc(card.title) + '</h2>' +
+      '<p class="tagline">' + MOCK.esc(card.tagline) + '</p>' +
+      '<div class="pills">' + card.pills.map(function (pill) {
+        return '<span class="chip">' + MOCK.esc(pill) + '</span>';
+      }).join("") + '</div>' +
+      '<dl>' +
+        '<dt>적합</dt><dd>' + MOCK.esc(card.fit) + '</dd>' +
+        '<dt>비용</dt><dd>' + MOCK.esc(card.cost) + '</dd>' +
+        '<dt>약점</dt><dd>' + MOCK.esc(card.weak) + '</dd>' +
+      '</dl>' +
+      '<div class="open"><a href="' + card.href + '">목업 열기 →</a></div>' +
+      '</article>';
+  }).join("");
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>홈 재구성안 02 · 활동 피드</title>
+<link rel="stylesheet" href="mock.css?v=1">
+<style>
+  .topbar-thin {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 9px 14px; border-radius: var(--radius);
+    border: 1px solid var(--border); background: var(--panel-3);
+  }
+  .topbar-thin .spacer { flex: 1 1 auto; }
+
+  .feed-grid { display: grid; grid-template-columns: minmax(0, 1fr) 332px; gap: 16px; align-items: start; }
+
+  .filters { display: flex; gap: 6px; flex-wrap: wrap; }
+  .filter {
+    padding: 4px 10px; border-radius: var(--radius-pill); border: 1px solid var(--border);
+    background: transparent; color: var(--muted); font-size: 11px; cursor: pointer;
+  }
+  .filter.is-on { background: var(--accent-soft); border-color: rgba(249,115,22,.5); color: #fff; }
+
+  .feed { display: flex; flex-direction: column; }
+  .day-label {
+    display: flex; align-items: center; gap: 10px;
+    margin: 14px 0 6px; font-size: 10.5px; letter-spacing: .06em;
+    text-transform: uppercase; color: var(--muted-dim);
+  }
+  .day-label::after { content: ""; flex: 1 1 auto; height: 1px; background: var(--border-soft); }
+  .day-label:first-child { margin-top: 0; }
+
+  .feed-item {
+    display: grid; grid-template-columns: 58px 14px minmax(0, 1fr) auto; gap: 10px;
+    align-items: start; padding: 8px 0; border-bottom: 1px solid var(--border-soft);
+  }
+  .feed-item:last-child { border-bottom: 0; }
+  .feed-item .when { font-family: var(--mono); font-size: 10.5px; color: var(--muted-dim); padding-top: 2px; }
+  .feed-item .mark { padding-top: 5px; display: flex; justify-content: center; }
+  .feed-item .body { min-width: 0; }
+  .feed-item .head { font-size: 12.5px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .feed-item .head b { font-weight: 600; }
+  .feed-item .detail { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .feed-item .detail code {
+    font-family: var(--mono); font-size: 10px; color: #cbd5e1;
+    background: rgba(148,163,184,.1); padding: 0 4px; border-radius: 4px;
+  }
+  .feed-item.is-live { background: linear-gradient(90deg, rgba(249,115,22,.08), transparent 60%); }
+  .feed-item .thumb-sm { width: 38px; height: 38px; border-radius: 7px; }
+
+  .rail { display: flex; flex-direction: column; gap: 16px; position: sticky; top: 56px; align-self: start; }
+
+  .queue-strip {
+    position: sticky; bottom: 0; z-index: 20;
+    display: flex; gap: 10px; padding: 10px 14px; border-radius: var(--radius);
+    border: 1px solid var(--border); background: rgba(10,15,24,.94);
+    backdrop-filter: blur(10px); overflow-x: auto;
+  }
+  .queue-strip .item { min-width: 168px; flex: 0 0 auto; }
+  .queue-strip .item .nm { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-bottom: 5px; }
+  .queue-strip .item .sub { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted-dim); margin-top: 4px; }
+
+  @media (max-width: 1080px) {
+    .feed-grid { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+</head>
+<body>
+<div id="mockTopbar"></div>
+
+<main class="mock-canvas">
+  <div class="page-title">
+    <div>
+      <h1>활동 피드 <span class="dim" style="font-size:12px;font-weight:400">Activity Stream</span></h1>
+      <p>“무슨 일이 있었나”를 한 줄기 시간축으로 모은 홈. 수집 시작, 원격 소실, 소스 중지 경고, 감사 결과를
+         같은 목록에 섞고 필터로 좁힌다. 요약 수치는 상단 한 줄, 진행 중 작업은 하단 고정 스트립.</p>
+    </div>
+    <div class="stamp" id="stamp"></div>
+  </div>
+
+  <section class="topbar-thin" id="topbarThin"></section>
+
+  <div class="feed-grid">
+    <section class="panel">
+      <div class="panel-head">
+        <h2>타임라인 <span class="panel-sub" id="feedSub">—</span></h2>
+        <div class="filters" id="filters"></div>
+      </div>
+      <div class="feed" id="feed"></div>
+    </section>
+
+    <aside class="rail">
+      <section class="panel">
+        <div class="panel-head"><h2>지금</h2><span class="chip is-mute" id="nowChip"></span></div>
+        <div id="nowBody"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>다음 순번</h2><span class="panel-sub">임박 4건</span></div>
+        <div id="nextMini"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>쿼터</h2><span class="panel-sub">상위 3</span></div>
+        <div id="quotaMini"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>알림 채널</h2><span class="chip is-mute">webhook</span></div>
+        <p class="tiny dim" style="margin:0">
+          최근 알림 <b id="notifyTotal">0</b>건 중 웹훅 전송 성공 <b id="notifyOk">0</b>건.
+          실패·건너뜀은 타임라인에 그대로 표시된다.
+        </p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>로그 요약</h2><span class="chip is-mute" id="logChip"></span></div>
+        <div id="logBody"></div>
+        <p class="tiny dim" style="margin:9px 0 0">
+          건수만 표시하고 상세는 로그 탭으로 넘긴다 — 홈에서 로그를 복제하지 않는다.
+        </p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>감사</h2><span class="chip is-mute" id="auditChip"></span></div>
+        <div id="auditBody"></div>
+      </section>
+    </aside>
+  </div>
+
+  <div class="queue-strip" id="queueStrip"></div>
+
+  <details class="mock-notes">
+    <summary>설계 메모 · 02 활동 피드</summary>
+    <div class="notes-grid">
+      <div>
+        <h3>왜 이렇게</h3>
+        <ul>
+          <li>현재 홈의 “최근 알림 이력”은 같은 경고 5건이 중복 노출되고, 원격 소실 17건은 어디에도 안 보인다.</li>
+          <li>이벤트 성격이 달라도 “언제 무슨 일이” 있었는지는 한 축으로 읽히는 게 자연스럽다.</li>
+          <li>필터는 클라이언트에서 즉시 동작 — 홈 첫 화면에 서버 왕복을 늘리지 않는다.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>필요 데이터</h3>
+        <ul>
+          <li><code>/api/notify/recent</code> — 이벤트 17건(at·title·message·webhook)</li>
+          <li><code>/api/dashboard/live</code> — recent_alerts, queue</li>
+          <li><code>/api/scheduler/status</code> — audit.last</li>
+          <li>로그 상세는 <code>/api/logs</code>로 페이지네이션(홈에서는 건수만)</li>
+        </ul>
+      </div>
+      <div>
+        <h3>주의 · 발견</h3>
+        <ul>
+          <li>알림 API의 <code>at</code>은 UTC(+00:00), 알림 이력·감사는 로컬 naive다. 한 타임라인에 섞으면 9시간 어긋난다 → 서버에서 타임존 정규화 필요.</li>
+          <li>소스 중지 경고 5건은 같은 원인(계정 404)이라 그룹화해야 노이즈가 줄어든다.</li>
+          <li>− 수집량·소스 상태 같은 “현재값” 지표는 이 화면에서 약해진다.</li>
+        </ul>
+      </div>
+    </div>
+  </details>
+</main>
+
+<script src="mock.js?v=1"></script>
+<script>
+MOCK.ready("02", function (data) {
+  var dash = data.dashboard || {};
+  var sched = data.scheduler || {};
+  var notify = data.notify || {};
+  var byId = MOCK.byId(data);
+  var queue = dash.queue || [];
+  var next = dash.next || [];
+
+  document.getElementById("stamp").innerHTML = MOCK.stamp(data);
+
+  // ------------------------------------------------------------- top bar
+  var watcher = dash.watcher || {};
+  var sites = sched.siteConcurrency || {};
+  var siteRunning = sched.siteRunning || {};
+  document.getElementById("topbarThin").innerHTML =
+    '<span class="chip ' + ((dash.scheduler || {}).enabled ? "is-accent" : "is-mute") + '">' +
+      '<i class="dot live"></i>스케줄러 <b>' + ((dash.scheduler || {}).enabled ? "ON" : "OFF") + '</b></span>' +
+    '<span class="chip">동시 <b>' + ((dash.scheduler || {}).running || 0) + '/' +
+      ((dash.scheduler || {}).maxConcurrency || 0) + '</b></span>' +
+    '<span class="chip">사이트 ' + Object.keys(sites).map(function (site) {
+      return '<b>' + MOCK.esc(site) + ' ' + (siteRunning[site] || 0) + '/' + sites[site] + '</b>';
+    }).join(" ") + (Object.keys(sites).length ? "" : '<b>—</b>') + '</span>' +
+    '<span class="chip ' + (watcher.running ? "is-ok" : "is-mute") + '">감시자 <b>' + (watcher.running ? "ON" : "OFF") + '</b></span>' +
+    '<span class="chip ' + (dash.unresolved_errors ? "is-danger" : "is-ok") + '">미해결 <b>' +
+      (dash.unresolved_errors || 0) + '</b></span>' +
+    '<span class="spacer"></span>' +
+    '<span class="chip is-mute">피드 ' + ((notify.events || []).length + (dash.recent_alerts || []).length) + '건</span>';
+
+  // -------------------------------------------------------- normalize feed
+  var items = [];
+
+  queue.forEach(function (item) {
+    var source = byId[item.id] || {};
+    items.push({
+      kind: "run",
+      live: true,
+      at: null,
+      title: item.name,
+      site: source.site || "",
+      thumb: item.id,
+      detail: "지금 수집 중 · " + MOCK.num(source.file_count || 0) + "개 보관" +
+        (item.percent == null ? " · 진행률 미보고" : " · " + item.percent + "%"),
+      badge: '<span class="chip is-accent"><i class="dot live"></i>수집</span>'
+    });
+  });
+
+  (notify.events || []).forEach(function (event) {
+    var source = byId[event.source_id] || {};
+    items.push({
+      kind: "missing",
+      at: event.at,
+      title: event.title || "원격 소실",
+      site: source.site || "",
+      detail: String(event.message || ""),
+      badge: '<span class="chip is-warn">소실</span>'
+    });
+  });
+
+  (dash.recent_alerts || []).forEach(function (alert) {
+    var context = alert.context || {};
+    items.push({
+      kind: "alert",
+      at: alert.last_at,
+      title: (context.name || "소스") + " 중지",
+      site: "",
+      detail: String(alert.message || "").replace(/^소스 중지 · /, ""),
+      badge: '<span class="chip is-danger">경고</span>'
+    });
+  });
+
+  var auditLast = (sched.audit || {}).last || {};
+  if (auditLast.at) {
+    items.push({
+      kind: "audit",
+      at: auditLast.at,
+      title: "과거 재조회 감사",
+      site: "",
+      detail: auditLast.pass + " · 소스 " + auditLast.source_id + " · 요청 " + auditLast.requests +
+        "회 · 소실 판정 " + auditLast.missing + "건 · " + auditLast.seconds + "초",
+      badge: '<span class="chip is-mute">감사</span>'
+    });
+  }
+
+  // 진행 중을 앞에, 나머지는 최신순.
+  items.sort(function (a, b) {
+    if (a.live && !b.live) { return -1; }
+    if (!a.live && b.live) { return 1; }
+    return new Date(b.at || 0) - new Date(a.at || 0);
+  });
+
+  var activeKind = "all";
+  var KINDS = [
+    { id: "all", label: "전체" },
+    { id: "run", label: "수집" },
+    { id: "missing", label: "소실" },
+    { id: "alert", label: "경고" },
+    { id: "audit", label: "감사" }
+  ];
+
+  document.getElementById("filters").innerHTML = KINDS.map(function (kind) {
+    var count = kind.id === "all" ? items.length : items.filter(function (item) { return item.kind === kind.id; }).length;
+    return '<button class="filter' + (kind.id === "all" ? " is-on" : "") + '" type="button" data-kind="' +
+      kind.id + '">' + kind.label + " " + count + "</button>";
+  }).join("") +
+    '<span class="chip is-mute" title="알림 API는 UTC(+00:00), 알림 이력·감사는 로컬 naive라 시각이 섞여 보인다">시각 표기 혼용</span>';
+
+  function detailHtml(item) {
+    var text = MOCK.esc(item.detail);
+    return text.replace(/\((\d{10,})\)/g, '(<code>$1</code>)');
+  }
+
+  function render() {
+    var rows = items.filter(function (item) {
+      return activeKind === "all" || item.kind === activeKind;
+    });
+
+    var groups = [];
+    var lastKey = null;
+    rows.forEach(function (item) {
+      var key = item.live ? "지금" : MOCK.clock(item.at).slice(0, 5);
+      if (key !== lastKey) {
+        groups.push({ key: key, items: [] });
+        lastKey = key;
+      }
+      groups[groups.length - 1].items.push(item);
+    });
+
+    var html = groups.map(function (group) {
+      var head = '<div class="day-label">' + MOCK.esc(group.key === "지금" ? "지금 · 실행 중" : group.key) + '</div>';
+      var body = group.items.map(function (item) {
+        var mark = item.live
+          ? '<i class="dot live"></i>'
+          : (item.kind === "alert" ? '<i class="dot danger"></i>'
+            : item.kind === "missing" ? '<i class="dot warn"></i>' : '<i class="dot"></i>');
+        var thumb = item.live
+          ? '<span class="thumb thumb-sm">' + MOCK.thumb(item.thumb, item.title) + '</span>'
+          : '<span class="dim tiny">' + MOCK.esc(item.site) + '</span>';
+        return '<div class="feed-item' + (item.live ? " is-live" : "") + '">' +
+          '<span class="when">' + (item.live ? "진행 중" : MOCK.esc(MOCK.time(item.at))) + '</span>' +
+          '<span class="mark">' + mark + '</span>' +
+          '<span class="body"><span class="head">' + item.badge + '<b>' + MOCK.esc(item.title) + '</b></span>' +
+            '<div class="detail">' + detailHtml(item) + '</div></span>' +
+          '<span>' + thumb + '</span>' +
+          '</div>';
+      }).join("");
+      return head + body;
+    }).join("");
+
+    document.getElementById("feed").innerHTML = html || '<div class="empty">해당 이벤트가 없습니다.</div>';
+    document.getElementById("feedSub").textContent = rows.length + "건 표시";
+  }
+
+  document.getElementById("filters").addEventListener("click", function (event) {
+    var button = event.target.closest("[data-kind]");
+    if (!button) {
+      return;
+    }
+    activeKind = button.getAttribute("data-kind");
+    Array.prototype.forEach.call(this.children, function (child) {
+      child.classList.toggle("is-on", child === button);
+    });
+    render();
+  });
+
+  render();
+
+  // ------------------------------------------------------------------ now
+  var cooling = (dash.profiles || []).filter(function (p) { return p.in_cooldown; });
+  document.getElementById("nowChip").textContent = "실행 " + queue.length + "건";
+  document.getElementById("nowBody").innerHTML =
+    '<div class="rows">' +
+    '<div class="row"><span class="grow">전체 동시 실행</span><span class="num">' +
+      ((dash.scheduler || {}).running || 0) + " / " + ((dash.scheduler || {}).maxConcurrency || 0) + '</span></div>' +
+    '<div class="row"><span class="grow">사이트 슬롯</span><span class="num">' +
+      (Object.keys(sites).map(function (site) { return site + " " + (siteRunning[site] || 0) + "/" + sites[site]; }).join(", ") || "—") +
+      '</span></div>' +
+    '<div class="row"><span class="grow">감시자 이벤트</span><span class="num">' + (watcher.events || 0) + '</span></div>' +
+    '<div class="row"><span class="grow">쿨다운 프로파일</span><span class="num' + (cooling.length ? " warn-text" : "") + '">' +
+      cooling.length + " / " + (data.profile_count || 0) + '</span></div>' +
+    '<div class="row"><span class="grow">미해결 에러</span><span class="num' +
+      ((dash.unresolved_errors || 0) ? " danger-text" : "") + '">' + (dash.unresolved_errors || 0) + '</span></div>' +
+    '</div>';
+
+  // ------------------------------------------------------------ next mini
+  document.getElementById("nextMini").innerHTML = next.slice(0, 4).map(function (item) {
+    var source = byId[item.id] || {};
+    return '<div class="row"><span class="grow"><span class="name">' + MOCK.esc(item.name) + '</span> ' +
+      MOCK.siteChip(source.site || "") + '</span>' +
+      '<span class="num">' + MOCK.dur(item.due_in) + '</span></div>';
+  }).join("") || '<div class="empty">예약 없음</div>';
+
+  // ----------------------------------------------------------- quota mini
+  var quotas = (data.egress || []).slice().sort(function (a, b) {
+    return (b.usage_ratio || 0) - (a.usage_ratio || 0);
+  }).slice(0, 3);
+  document.getElementById("quotaMini").innerHTML = quotas.map(function (quota) {
+    return '<div class="row"><span class="grow">' + MOCK.siteChip(quota.site) + '</span>' +
+      '<span class="meter is-thin is-cool" style="width:52px"><i style="width:' +
+        Math.max(2, Math.round((quota.usage_ratio || 0) * 100)) + '%"></i></span>' +
+      '<span class="num tiny">' + (quota.usage || 0) + "/" + (quota.capacity || 0) + '</span></div>';
+  }).join("") || '<div class="empty">쿼터 없음</div>';
+
+  // -------------------------------------------------------- notify channel
+  var events = notify.events || [];
+  document.getElementById("notifyTotal").textContent = events.length;
+  document.getElementById("notifyOk").textContent = events.filter(function (event) {
+    return event.webhook && event.webhook.ok;
+  }).length;
+
+  // -------------------------------------------------------------- log/audit
+  var logs = data.logs_stats || {};
+  document.getElementById("logChip").textContent = (logs.total || 0) + "건";
+  var categories = logs.by_category || {};
+  var levels = logs.by_level || {};
+  var categoryLabel = { run: "수집 실행", remote: "원격 응답", short_rate: "요청 과다", network: "네트워크", title: "제목" };
+  document.getElementById("logBody").innerHTML =
+    '<div class="rows">' +
+      '<div class="row"><span class="grow">열림 / 해결</span><span class="num">' +
+        (logs.open || 0) + " / " + (logs.resolved || 0) + '</span></div>' +
+      '<div class="row"><span class="grow">ERROR / WARN</span><span class="num">' +
+        '<span class="danger-text">' + (levels.ERROR || 0) + '</span> / ' +
+        '<span class="warn-text">' + (levels.WARN || 0) + '</span></span></div>' +
+      Object.keys(categories).map(function (key) {
+        return '<div class="row"><span class="grow dim tiny">' + MOCK.esc(categoryLabel[key] || key) +
+          '</span><span class="num tiny">' + categories[key] + '</span></div>';
+      }).join("") +
+    '</div>';
+
+  var audit = sched.audit || {};
+  document.getElementById("auditChip").textContent = audit.enabled ? "ON" : "OFF";
+  document.getElementById("auditBody").innerHTML =
+    '<div class="rows">' +
+      '<div class="row"><span class="grow">예산 비중</span><span class="num">' +
+        Math.round((audit.budgetShare || 0) * 100) + '%</span></div>' +
+      '<div class="row"><span class="grow">1회 head / sweep</span><span class="num">' +
+        (audit.headCount || 0) + " / " + (audit.sweepCount || 0) + '</span></div>' +
+      '<div class="row"><span class="grow">실행 중</span><span class="num">' +
+        ((audit.running || []).length || "없음") + '</span></div>' +
+      '<div class="row"><span class="grow">마지막 판정</span><span class="num tiny">' +
+        MOCK.esc((audit.last || {}).status || "—") + " · " + MOCK.esc((audit.last || {}).pass || "") + '</span></div>' +
+    '</div>';
+
+  // --------------------------------------------------------- queue strip
+  document.getElementById("queueStrip").innerHTML = queue.map(function (item) {
+    var source = byId[item.id] || {};
+    return '<div class="item"><div class="nm">' + MOCK.siteChip(source.site || "") + " " +
+      MOCK.esc(item.name) + '</div>' +
+      '<div class="pulse-bar" style="position:relative;height:4px;border-radius:99px;background:rgba(148,163,184,.16);overflow:hidden">' +
+      '<span style="position:absolute;top:0;bottom:0;width:32%;border-radius:99px;background:linear-gradient(90deg,transparent,var(--accent),transparent);animation:sweep 1.8s ease-in-out infinite"></span></div>' +
+      '<div class="sub"><span>↓ ' + (item.downloaded || 0) + '개</span><span>' +
+        MOCK.num(source.file_count || 0) + '개 보관</span></div></div>';
+  }).join("") || '<span class="dim small">실행 중인 작업이 없습니다.</span>';
+});
+</script>
+<style>
+  @keyframes sweep { 0% { left: -32%; } 100% { left: 100%; } }
+</style>
+</body>
+</html>
