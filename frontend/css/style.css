@@ -4718,14 +4718,13 @@ body.remote-mode #serverModeBtn {
   box-shadow: var(--shadow-chip, none);
 }
 
-/* 설정 > 종료 소스 행: 폴더·링크·DB 위치 버튼과 상태 선택이 붙어도 좁은 화면에서 이름을 짓누르지 않게.
-   기본(.trash-actions)의 `flex: 0 0 auto` 는 버튼을 줄이지 못해 넘치므로, 이 목록에서만 줄바꿈을 허용한다. */
-#sourceStatusList .trash-row { flex-wrap: wrap; }
+/* 설정 > 종료 소스 행은 이름/설명 한 줄, 버튼 한 줄로 폭과 무관하게 2단 고정.
+   기본 .trash-row 는 한 줄 배치라 이름이 짧으면 버튼이 같은 줄 오른쪽, 길면 아래 줄로
+   내려가 행마다 버튼 위치가 흔들렸다. 여기서는 이름을 항상 전체 폭으로 잡아 버튼을
+   늘 같은 줄에 두고, 좁은 화면에서는 기본 .trash-actions 의 `flex: 0 0 auto` 대신
+   줄바꿈을 허용해 목록 밖으로 넘치지 않게 한다. */
+#sourceStatusList .trash-row { flex-wrap: wrap; align-items: flex-start; }
 #sourceStatusList .trash-main { flex: 1 1 100%; }
-#sourceStatusList .trash-actions { flex: 1 1 auto; min-width: 0; flex-wrap: wrap; justify-content: flex-start; }
-@media (min-width: 720px) {
-  #sourceStatusList .trash-main { flex: 1 1 auto; }
-  #sourceStatusList .trash-actions { flex: 0 0 auto; justify-content: flex-end; }
-}
+#sourceStatusList .trash-actions { flex: 1 1 100%; min-width: 0; flex-wrap: wrap; justify-content: flex-start; }
 #sourceStatusList a.btn-sm { display: inline-flex; align-items: center; text-decoration: none; }
 #sourceStatusList .btn-sm:disabled { opacity: 0.45; cursor: not-allowed; }

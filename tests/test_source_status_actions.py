@@ -68,9 +68,25 @@ def test_source_status_url_reuses_db_helper():
     assert "DBExplorer.sourceUrl" in _read("js", "app.js")
 
 
-def test_source_status_rows_wrap_on_narrow_screens():
+def _source_status_style_block(style: str) -> str:
+    """`#sourceStatusList` 규칙 묶음만 잘라 낸다(다른 목록 규칙과 섞이지 않게)."""
+    lines = style.splitlines()
+    indexes = [index for index, line in enumerate(lines) if "#sourceStatusList" in line]
+    return "\n".join(lines[indexes[0]:indexes[-1] + 1])
+
+
+def test_rows_keep_one_shape_whatever_the_name_length():
+    """이름이 짧으면 버튼이 같은 줄 오른쪽, 길면 아래 줄로 내려가 행마다 위치가 흔들렸다.
+
+    이름/설명은 항상 전체 폭, 버튼은 항상 그 아래 줄. 폭에 따라 다시 한 줄로 붙이는
+    브레이크포인트가 생기면 길이에 따른 흔들림이 되살아난다.
+    """
     style = _read("css", "style.css")
-    assert "#sourceStatusList .trash-row { flex-wrap: wrap; }" in style
+    block = _source_status_style_block(style)
+    assert "#sourceStatusList .trash-row { flex-wrap: wrap; align-items: flex-start; }" in block
+    assert "#sourceStatusList .trash-main { flex: 1 1 100%; }" in block
     # 기본 .trash-actions 는 flex: 0 0 auto 라 버튼이 줄지 못하고 목록 밖으로 넘친다.
-    assert "#sourceStatusList .trash-actions { flex: 1 1 auto; min-width: 0;" in style
+    assert "#sourceStatusList .trash-actions { flex: 1 1 100%; min-width: 0;" in block
+    assert "flex: 1 1 auto" not in block
+    assert "@media" not in block
     assert "#sourceStatusList a.btn-sm" in style
