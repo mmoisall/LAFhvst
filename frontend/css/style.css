@@ -4717,3 +4717,13 @@ body.remote-mode #serverModeBtn {
   border-color: var(--accent-border, var(--border));
   box-shadow: var(--shadow-chip, none);
 }
+
+/* 설정 > 소스 상태 행: 상태 선택 옆에 위치/링크 열기 버튼이 붙어도 좁은 화면에서 이름을 짓누르지 않게 */
+#sourceStatusList .trash-row { flex-wrap: wrap; }
+#sourceStatusList .trash-main { flex: 1 1 100%; }
+#sourceStatusList .trash-actions { flex-wrap: wrap; justify-content: flex-end; }
+@media (min-width: 560px) {
+  #sourceStatusList .trash-main { flex: 1 1 auto; }
+}
+#sourceStatusList a.btn-sm { display: inline-flex; align-items: center; text-decoration: none; }
+#sourceStatusList .btn-sm:disabled { opacity: 0.45; cursor: not-allowed; }

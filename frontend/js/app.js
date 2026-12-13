@@ -803,6 +803,28 @@
     return item.site ? item.site + " - " + name : name;
   }
 
+  // 트위터 키(`핸들 (id)`·숫자 ID)는 url 컬럼이 비어 있다. DB 목록과 같은 규칙을 쓰도록
+  // db.js 의 sourceUrl 을 빌려 쓰고, 없을 때만 url 컬럼으로 물러난다.
+  function sourceStatusUrl(item) {
+    if (window.DBExplorer && window.DBExplorer.sourceUrl) {
+      return window.DBExplorer.sourceUrl(item);
+    }
+    return (item && item.url) || "";
+  }
+
+  function sourceStatusOpenButtons(item) {
+    var id = escapeHtml(item.id);
+    var url = sourceStatusUrl(item);
+    // 링크는 앵커로 둔다(가운데 클릭·새 창 열기가 앱 자체 처리 경로를 그대로 탄다).
+    var link = url
+      ? '<a class="btn btn-sm" href="' + escapeHtml(url) + '" target="_blank" rel="noopener" ' +
+        'title="' + escapeHtml(url) + '" aria-label="소스 링크 열기">링크 열기</a>'
+      : '<button class="btn btn-sm" type="button" disabled ' +
+        'title="이 소스에는 열 주소가 없습니다" aria-label="소스 링크 열기">링크 열기</button>';
+    return '<button class="btn btn-sm" type="button" data-source-reveal="' + id + '" ' +
+      'title="저장 폴더를 탐색기로 엽니다" aria-label="소스 위치 열기">위치 열기</button>' + link;
+  }
+
   function renderSourceStatuses(items) {
     var list = document.getElementById("sourceStatusList");
     var empty = document.getElementById("sourceStatusEmpty");
@@ -825,6 +847,7 @@
         '<span class="trash-meta">' + escapeHtml(meta.join(" · ")) + "</span>" +
         "</div>" +
         '<div class="trash-actions">' +
+        sourceStatusOpenButtons(item) +
         sourceStatusSelect(item.id, item.status) +
         "</div></div>";
     }).join("");
@@ -878,6 +901,24 @@
     });
   }
 
+  function openSourceLocation(button) {
+    var sourceId = button.getAttribute("data-source-reveal");
+    if (!sourceId) {
+      return;
+    }
+    var restore = function () {
+      button.disabled = false;
+    };
+    button.disabled = true;
+    window.API.revealSource(sourceId).then(function () {
+      restore();
+      Toast.show("탐색기를 열었습니다.", "success");
+    }).catch(function (error) {
+      restore();
+      Toast.show(error.message || "탐색기를 열 수 없습니다.", "error");
+    });
+  }
+
   function bindSourceStatusTools() {
     var refresh = document.getElementById("sourceStatusRefreshBtn");
     if (refresh) {
@@ -889,6 +930,12 @@
         var select = event.target.closest("select[data-source-status-id]");
         if (select) {
           applySourceStatus(select);
+        }
+      });
+      list.addEventListener("click", function (event) {
+        var reveal = event.target.closest("button[data-source-reveal]");
+        if (reveal) {
+          openSourceLocation(reveal);
         }
       });
     }

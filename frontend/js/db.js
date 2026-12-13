@@ -3205,6 +3205,7 @@
     getSavedFolderId: readLastFolderId,
     getCurrentFolderId: function () { return state.folderId; },
     getColumnConfig: getColumnConfig,
+    sourceUrl: sourceUrl,
     setColumnConfig: setColumnConfig,
     getColumnDef: columnDef,
     goToSource: goToSource,
