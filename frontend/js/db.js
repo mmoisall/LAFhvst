@@ -769,6 +769,11 @@
           'title="실행 중인 수집 정지">■</button>';
       }
     }
+    // 저장 위치(폴더면 그 폴더의 상위 저장 경로)를 탐색기로 연다.
+    // 아이콘은 우클릭 메뉴와 같은 규칙을 쓴다(소스 📂, 폴더 🗂️).
+    html += '<button class="btn btn-sm" type="button" data-action="reveal" ' +
+      'title="저장 위치 열기 (탐색기)" aria-label="저장 위치 열기">' +
+      (item.type === "folder" ? "🗂️" : "📂") + "</button>";
     return html;
   }
 
@@ -1492,8 +1497,27 @@
       }).catch(function (error) {
         showToast(error.message || "정지 요청 실패", "error");
       });
+    } else if (action === "reveal") {
+      revealItemLocation(item, button);
     }
     return true;
+  }
+
+  // 저장 위치를 탐색기로 연다(로컬 접속 전용 엔드포인트). 응답 전 재클릭을 막고,
+  // 실패는 토스트로 알린 뒤 버튼을 되돌린다(행은 다시 그리지 않는다).
+  function revealItemLocation(item, button) {
+    var call = item.type === "folder" ? window.API.revealFolder : window.API.revealSource;
+    if (!call) {
+      return;
+    }
+    button.disabled = true;
+    call(item.id).then(function () {
+      button.disabled = false;
+      showToast("탐색기를 열었습니다.", "success");
+    }).catch(function (error) {
+      button.disabled = false;
+      showToast(error.message || "탐색기를 열 수 없습니다.", "error");
+    });
   }
 
   function bindRowEvents() {
