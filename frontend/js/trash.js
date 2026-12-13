@@ -48,6 +48,39 @@
     }
   }
 
+  // 휴지통은 설정을 열 때마다 읽지 않는다. 기본은 접힌 드롭다운이고, 버튼을 눌러 펼칠 때만
+  // 한 번 조회한다(목록이 길어 설정 화면이 통째로 길어지던 문제 + 탭 이동마다 나가던 요청).
+  var expanded = false;
+  var loaded = false;
+
+  function setExpanded(next) {
+    expanded = Boolean(next);
+    var body = byId("trashBody");
+    var toggle = byId("trashToggleBtn");
+    var refresh = byId("trashRefreshBtn");
+    var status = byId("trashStatusText");
+    if (body) {
+      body.classList.toggle("hidden", !expanded);
+    }
+    if (toggle) {
+      toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+      toggle.textContent = expanded ? "목록 접기" : "목록 보기";
+    }
+    if (refresh) {
+      refresh.classList.toggle("hidden", !expanded);
+    }
+    if (!expanded && status) {
+      status.textContent = "";
+    }
+  }
+
+  function toggle() {
+    setExpanded(!expanded);
+    if (expanded && !loaded) {
+      load();
+    }
+  }
+
   function render(items) {
     var list = byId("trashList");
     var empty = byId("trashEmpty");
@@ -80,6 +113,7 @@
       status.textContent = "불러오는 중…";
     }
     window.API.getTrash().then(function (result) {
+      loaded = true;
       render(result.items || []);
     }).catch(function (error) {
       if (status) {
@@ -126,6 +160,10 @@
   function init() {
     var refresh = byId("trashRefreshBtn");
     var list = byId("trashList");
+    var toggleBtn = byId("trashToggleBtn");
+    if (toggleBtn) {
+      toggleBtn.addEventListener("click", toggle);
+    }
     if (refresh) {
       refresh.addEventListener("click", load);
     }
@@ -135,6 +173,10 @@
     var settingsNav = document.querySelector('[data-tab="settings"]');
     if (settingsNav) {
       settingsNav.addEventListener("click", function () {
+        // 접힌 상태에서는 아무것도 읽지 않는다(설정 탭을 오갈 때마다 나가던 요청 제거).
+        if (!expanded) {
+          return;
+        }
         window.setTimeout(load, 50);
       });
     }
