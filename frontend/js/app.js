@@ -822,7 +822,11 @@
       : '<button class="btn btn-sm" type="button" disabled ' +
         'title="이 소스에는 열 주소가 없습니다" aria-label="소스 링크 열기">링크 열기</button>';
     return '<button class="btn btn-sm" type="button" data-source-reveal="' + id + '" ' +
-      'title="저장 폴더를 탐색기로 엽니다" aria-label="소스 위치 열기">위치 열기</button>' + link;
+      'title="저장 폴더를 탐색기로 엽니다" aria-label="소스 폴더 열기">폴더 열기</button>' +
+      link +
+      // 로그 탭의 '소스 위치로 이동'과 같은 경로(DB 탭 전환 + 해당 소스로 이동)를 쓴다.
+      '<button class="btn btn-sm" type="button" data-source-locate="' + id + '" ' +
+      'title="DB 탭에서 이 소스를 찾아갑니다" aria-label="소스 DB 위치">DB 위치</button>';
   }
 
   function renderSourceStatuses(items) {
@@ -919,6 +923,22 @@
     });
   }
 
+  // DB 탭으로 옮겨 그 소스를 하이라이트한다(logs.js 의 locate-source 와 같은 경로).
+  function locateSourceInDb(button) {
+    var sourceId = button.getAttribute("data-source-locate");
+    if (!sourceId) {
+      return;
+    }
+    if (window.Nav && window.Nav.switchPage) {
+      window.Nav.switchPage("db");
+    }
+    if (window.DBExplorer && window.DBExplorer.goToSource) {
+      window.DBExplorer.goToSource(sourceId, false);
+      return;
+    }
+    Toast.show("DB 탭에서 이 소스를 찾을 수 없습니다.", "error");
+  }
+
   function bindSourceStatusTools() {
     var refresh = document.getElementById("sourceStatusRefreshBtn");
     if (refresh) {
@@ -936,6 +956,11 @@
         var reveal = event.target.closest("button[data-source-reveal]");
         if (reveal) {
           openSourceLocation(reveal);
+          return;
+        }
+        var locate = event.target.closest("button[data-source-locate]");
+        if (locate) {
+          locateSourceInDb(locate);
         }
       });
     }

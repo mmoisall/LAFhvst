@@ -1,12 +1,13 @@
-"""설정 > 소스 상태 행의 '위치 열기'·'링크 열기' 계약.
+"""설정 > 소스 상태 행의 '폴더 열기'·'링크 열기'·'DB 위치' 계약.
 
 배경: 이 목록은 상태를 바꾸는 select 하나뿐이라, 수집이 멈춘 소스의 저장 폴더나
-원본 주소를 확인하려면 DB 탭으로 옮겨 가야 했다. 행에 두 버튼을 붙이면서
-- 위치 열기는 로컬 전용 API(`POST /api/sources/{id}/reveal`)를 그대로 쓰고,
-- 링크는 앵커(`target=_blank`)로 두어 앱의 새 창 열기 경로를 타게 했다.
+원본 주소·DB 항목을 확인하려면 매번 다른 탭으로 옮겨 가야 했다. 행에 세 버튼을 붙이면서
+- 폴더 열기는 로컬 전용 API(`POST /api/sources/{id}/reveal`)를 그대로 쓰고,
+- 링크는 앵커(`target=_blank`)로 두어 앱의 새 창 열기 경로를 타게 했고,
+- DB 위치는 로그 탭의 '소스 위치로 이동'과 같은 경로(DB 탭 전환 + `goToSource`)를 쓴다.
 
-두 경로 모두 코드 조각이 사라지면 조용히 버튼만 남으므로(주소 생성은 db.js 의
-`sourceUrl` 에 의존) 여기서 고정한다.
+세 경로 모두 코드 조각이 사라지면 조용히 버튼만 남으므로(주소 생성은 db.js 의
+`sourceUrl`, 이동은 db.js 의 `goToSource` 에 의존) 여기서 고정한다.
 """
 
 import os
@@ -19,13 +20,30 @@ def _read(*parts: str) -> str:
         return handle.read()
 
 
-def test_source_status_rows_offer_location_and_link():
+def test_source_status_rows_offer_folder_link_and_db_location():
     script = _read("js", "app.js")
     assert "sourceStatusOpenButtons" in script
     assert 'data-source-reveal="' in script
-    assert 'aria-label="소스 위치 열기"' in script
+    assert 'aria-label="소스 폴더 열기"' in script
     assert 'aria-label="소스 링크 열기"' in script
+    assert 'aria-label="소스 DB 위치"' in script
     assert "API.revealSource" in script
+
+
+def test_folder_button_keeps_the_old_label_out_of_the_row():
+    """'위치 열기' 는 무엇을 여는지 드러나지 않는다. 행에서는 '폴더 열기' 로만 노출한다."""
+    script = _read("js", "app.js")
+    assert ">폴더 열기</button>" in script
+    assert ">위치 열기</button>" not in script
+
+
+def test_db_location_button_reuses_the_log_tab_navigation():
+    """DB 위치는 로그 탭의 locate-source 와 같은 경로를 써야 한다(직접 폴더 로딩 금지)."""
+    script = _read("js", "app.js")
+    assert 'data-source-locate="' in script
+    assert "DBExplorer.goToSource" in script
+    assert 'Nav.switchPage("db")' in script
+    assert "locateSourceInDb" in script
 
 
 def test_link_control_is_an_anchor_not_a_popup_call():
@@ -44,4 +62,6 @@ def test_source_status_url_reuses_db_helper():
 def test_source_status_rows_wrap_on_narrow_screens():
     style = _read("css", "style.css")
     assert "#sourceStatusList .trash-row { flex-wrap: wrap; }" in style
+    # 기본 .trash-actions 는 flex: 0 0 auto 라 버튼이 줄지 못하고 목록 밖으로 넘친다.
+    assert "#sourceStatusList .trash-actions { flex: 1 1 auto; min-width: 0;" in style
     assert "#sourceStatusList a.btn-sm" in style
