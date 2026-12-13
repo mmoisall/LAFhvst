@@ -5407,6 +5407,9 @@ def recommendations(
     try:
         # 섹션마다 같은 기간 창을 다시 스캔하지 않는다(예전: 5~6회 전체 스캔, 2.8초).
         window = post_index.window_rows(session, days_value, site_value, include, query_value)
+        # 폴더 이름 조회(쿼리 2회)와 행별 반응 점수도 섹션들이 한 번씩만 쓴다.
+        meta_map = post_index.source_meta_map(session)
+        engagement = post_index.engagement_getter(weights)
         return {
             "days": days_value,
             "site": site_value,
@@ -5414,11 +5417,11 @@ def recommendations(
             "limit": limit,
             "recent": post_index.section_recent(
                 session, days_value, limit, site_value, include, query_value, weights,
-                rows=window,
+                rows=window, meta_map=meta_map, engagement=engagement,
             ),
             "fresh_drops": post_index.section_fresh_drops(
                 session, days_value, min(limit, 8), site_value, include, query_value, weights,
-                rows=window,
+                rows=window, meta_map=meta_map, engagement=engagement,
             ),
             "popular": post_index.section_popular(
                 session,
@@ -5430,6 +5433,8 @@ def recommendations(
                 query_value,
                 weights,
                 window=window,
+                meta_map=meta_map,
+                engagement=engagement,
             ),
             "rare_uploaders": post_index.section_rare_uploaders(
                 session,
@@ -5442,6 +5447,8 @@ def recommendations(
                 query_value,
                 weights,
                 rows=window,
+                meta_map=meta_map,
+                engagement=engagement,
             ),
             "collections": post_index.section_collections(
                 session,
@@ -5453,6 +5460,8 @@ def recommendations(
                 query_value,
                 weights,
                 rows=window,
+                meta_map=meta_map,
+                engagement=engagement,
             ),
             "sites": post_index.site_options(session),
             "stats": post_index.stats(session, days_value),

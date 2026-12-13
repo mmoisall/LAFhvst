@@ -348,6 +348,24 @@ def _row_engagement(row, weights):
     )
 
 
+def engagement_getter(weights):
+    """행 → 반응 점수 접근자. 한 요청 안에서 같은 행을 다시 계산하지 않는다.
+
+    백분위·정렬·직렬화가 각각 같은 행의 점수를 구해, 창 하나에 1천 행이면 계산이
+    1만 번을 넘었다. 접근자를 섹션들이 공유하면 행당 한 번으로 끝난다.
+    """
+    values = {}
+
+    def get(row):
+        value = values.get(row.id)
+        if value is None:
+            value = _row_engagement(row, weights)
+            values[row.id] = value
+        return value
+
+    return get
+
+
 def _post_from_media(path, rel, name, info, source):
     site = (source.get("site") or "").strip().lower()
     uploader_key = _clean_uploader_name(source.get("key"))
@@ -667,23 +685,23 @@ def weights_from_settings(settings):
     return weights
 
 
-def _normalized_scores(rows, weights):
+def _normalized_scores(rows, weights, engagement=None):
     """(site, 기간) 내 engagement 백분위 점수(0..1)."""
+    engagement = engagement or engagement_getter(weights)
     grouped = {}
     for row in rows:
         grouped.setdefault(row.site or "", []).append(row)
     scores = {}
     for items in grouped.values():
-        values = sorted({_row_engagement(item, weights) for item in items})
-        rank = {value: index for index, value in enumerate(values)}
-        span = len(values) - 1
-        for item in items:
-            value = _row_engagement(item, weights)
-            scores[item.id] = (rank[value] / span) if span else 1.0
+        values = {item.id: engagement(item) for item in items}
+        ranks = {value: index for index, value in enumerate(sorted(set(values.values())))}
+        span = len(ranks) - 1
+        for item_id, value in values.items():
+            scores[item_id] = (ranks[value] / span) if span else 1.0
     return scores
 
 
-def _source_meta_map(session):
+def source_meta_map(session):
     """source_id -> {'folder_name': str} 매핑을 조회한다(실패 시 빈 dict)."""
     if session is None:
         return {}
@@ -769,17 +787,18 @@ def _sort_recent(rows):
 
 def section_recent(
     session, days=30, limit=24, site=None, include_sensitive=False, query=None, weights=None,
-    rows=None,
+    rows=None, meta_map=None, engagement=None,
 ):
     weights = weights or DEFAULT_WEIGHTS
-    meta_map = _source_meta_map(session)
+    meta_map = source_meta_map(session) if meta_map is None else meta_map
+    engagement = engagement or engagement_getter(weights)
     rows = _sort_recent(
         window_rows(session, days, site, include_sensitive, query) if rows is None else rows
     )
     return [
         _row_to_dict(
             row,
-            engagement=_row_engagement(row, weights),
+            engagement=engagement(row),
             folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
         )
         for row in rows[:limit]
@@ -788,15 +807,18 @@ def section_recent(
 
 def section_fresh_drops(
     session, days=30, limit=6, site=None, include_sensitive=False, query=None, weights=None,
-    rows=None,
+    rows=None, meta_map=None, engagement=None,
 ):
     """내 소스 새 글: 소스별 최신 수집 게시물을 중복 없이 우선 추출한다."""
     weights = weights or DEFAULT_WEIGHTS
-    meta_map = _source_meta_map(session)
+    meta_map = source_meta_map(session) if meta_map is None else meta_map
+    engagement = engagement or engagement_getter(weights)
     rows = _sort_recent(
         window_rows(session, days, site, include_sensitive, query) if rows is None else rows
     )
-    scores = _normalized_scores([r for r in rows if r.has_engagement], weights)
+    scores = _normalized_scores(
+        [r for r in rows if r.has_engagement], weights, engagement=engagement
+    )
     picked = []
     seen_sources = set()
     overflow = []
@@ -815,7 +837,7 @@ def section_fresh_drops(
         _row_to_dict(
             row,
             score=scores.get(row.id) if row.has_engagement else None,
-            engagement=_row_engagement(row, weights),
+            engagement=engagement(row),
             folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
         )
         for row in picked[:limit]
@@ -828,12 +850,11 @@ def _percentile_groups(rows, key_fn, value_fn):
         grouped.setdefault(key_fn(row), []).append(row)
     result = {}
     for items in grouped.values():
-        values = sorted({value_fn(item) for item in items})
-        rank = {value: index for index, value in enumerate(values)}
-        span = len(values) - 1
-        for item in items:
-            value = value_fn(item)
-            result[item.id] = (rank[value] / span) if span else 1.0
+        values = {item.id: value_fn(item) for item in items}
+        ranks = {value: index for index, value in enumerate(sorted(set(values.values())))}
+        span = len(ranks) - 1
+        for item_id, value in values.items():
+            result[item_id] = (ranks[value] / span) if span else 1.0
     return result
 
 
@@ -876,7 +897,9 @@ def _previous_post_rows(session, rows, site=None, include_sensitive=False, query
     return session.execute(statement).all()
 
 
-def _popular_breakdown(session, rows, weights, site=None, include_sensitive=False, query=None):
+def _popular_breakdown(
+    session, rows, weights, site=None, include_sensitive=False, query=None, engagement=None,
+):
     """인기 게시물의 종합 랭킹 구성요소.
 
     - reaction: 사이트 내 반응(engagement) 백분위
@@ -887,7 +910,8 @@ def _popular_breakdown(session, rows, weights, site=None, include_sensitive=Fals
     """
     if not rows:
         return {}
-    reaction = _normalized_scores(rows, weights)
+    engagement = engagement or engagement_getter(weights)
+    reaction = _normalized_scores(rows, weights, engagement=engagement)
     now = datetime.now()
 
     def _age_hours(row):
@@ -898,12 +922,12 @@ def _popular_breakdown(session, rows, weights, site=None, include_sensitive=Fals
     rising = _percentile_groups(
         rows,
         lambda row: row.site or "",
-        lambda row: _row_engagement(row, weights) / _age_hours(row),
+        lambda row: engagement(row) / _age_hours(row),
     )
     source_rank = _percentile_groups(
         rows,
         lambda row: row.source_id if row.source_id is not None else ((row.site or ""), row.uploader_key or ""),
-        lambda row: _row_engagement(row, weights),
+        engagement,
     )
 
     uploader_counts = {}
@@ -949,21 +973,24 @@ def _popular_breakdown(session, rows, weights, site=None, include_sensitive=Fals
 def section_popular(
     session, days=30, limit=24, min_engagement=0, site=None,
     include_sensitive=False, query=None, weights=None, window=None,
+    meta_map=None, engagement=None,
 ):
     weights = weights or DEFAULT_WEIGHTS
-    meta_map = _source_meta_map(session)
+    meta_map = source_meta_map(session) if meta_map is None else meta_map
+    engagement = engagement or engagement_getter(weights)
     source_rows = window_rows(session, days, site, include_sensitive, query) if window is None else window
     rows = [row for row in source_rows if row.has_engagement]
-    rows = [row for row in rows if _row_engagement(row, weights) >= float(min_engagement or 0)]
-    scores = _normalized_scores(rows, weights)
+    rows = [row for row in rows if engagement(row) >= float(min_engagement or 0)]
+    scores = _normalized_scores(rows, weights, engagement=engagement)
     breakdown = _popular_breakdown(
-        session, rows, weights, site=site, include_sensitive=include_sensitive, query=query
+        session, rows, weights, site=site, include_sensitive=include_sensitive, query=query,
+        engagement=engagement,
     )
     rows.sort(
         key=lambda row: (
             (breakdown.get(row.id) or {}).get("total", 0.0),
             scores.get(row.id, 0.0),
-            _row_engagement(row, weights),
+            engagement(row),
         ),
         reverse=True,
     )
@@ -971,7 +998,7 @@ def section_popular(
         _row_to_dict(
             row,
             scores.get(row.id, 0.0),
-            _row_engagement(row, weights),
+            engagement(row),
             folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
             rank_score=(breakdown.get(row.id) or {}).get("total"),
             ranking=breakdown.get(row.id),
@@ -983,9 +1010,11 @@ def section_popular(
 def section_rare_uploaders(
     session, days=30, limit=12, rare_max_posts=3, rare_min_gap_hours=168,
     site=None, include_sensitive=False, query=None, weights=None, rows=None,
+    meta_map=None, engagement=None,
 ):
     weights = weights or DEFAULT_WEIGHTS
-    meta_map = _source_meta_map(session)
+    meta_map = source_meta_map(session) if meta_map is None else meta_map
+    engagement = engagement or engagement_getter(weights)
     rows = window_rows(session, days, site, include_sensitive, query) if rows is None else rows
     grouped = {}
     for row in rows:
@@ -1005,7 +1034,7 @@ def section_rare_uploaders(
         is_rare = posts_in_range <= int(rare_max_posts or 0) or (
             gap_median is not None and gap_median >= float(rare_min_gap_hours or 0)
         )
-        best = max(items, key=lambda row: _row_engagement(row, weights))
+        best = max(items, key=engagement)
         recent_items = _sort_recent(items)[:3]
         clean_names = [
             _clean_uploader_name(row.uploader_name, row.uploader_key)
@@ -1027,14 +1056,14 @@ def section_rare_uploaders(
                 "thumbnail": "/api/posts/%d/thumbnail" % best.id,
                 "best": _row_to_dict(
                     best,
-                    engagement=_row_engagement(best, weights),
+                    engagement=engagement(best),
                     folder_name=src_meta.get("folder_name"),
                 ),
                 "recent_thumbs": ["/api/posts/%d/thumbnail" % row.id for row in recent_items],
                 "recent_posts": [
                     _row_to_dict(
                         row,
-                        engagement=_row_engagement(row, weights),
+                        engagement=engagement(row),
                         folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
                     )
                     for row in recent_items
@@ -1059,14 +1088,15 @@ def section_rare_uploaders(
 def section_collections(
     session, days=30, group_limit=8, posts_per_group=10, site=None,
     include_sensitive=False, query=None, weights=None, rows=None,
+    meta_map=None, engagement=None,
 ):
     """폴더·태그(테마)별 묶음. 각 묶음은 최신/반응 순 게시물을 가진다."""
     weights = weights or DEFAULT_WEIGHTS
-    meta_map = _source_meta_map(session)
+    meta_map = source_meta_map(session) if meta_map is None else meta_map
+    engagement = engagement or engagement_getter(weights)
     rows = window_rows(session, days, site, include_sensitive, query) if rows is None else rows
     # 행을 먼저 묶고, 각 묶음의 상위 N개만 dict 로 만든다. 예전에는 6만여 행을 전부
     # `_row_to_dict`(json.loads + URL 정규화)로 변환한 뒤 묶어서 1초 이상 걸렸다.
-    engagement = {row.id: _row_engagement(row, weights) for row in rows}
     folders = {}
     themes = {}
     for row in rows:
@@ -1087,7 +1117,7 @@ def section_collections(
             values = list(unique.values())
             values.sort(
                 key=lambda row: (
-                    engagement.get(row.id, 0.0),
+                    engagement(row),
                     row.posted_at or datetime.min,
                 ),
                 reverse=True,
@@ -1101,7 +1131,7 @@ def section_collections(
                 "posts": [
                     _row_to_dict(
                         row,
-                        engagement=engagement.get(row.id, 0.0),
+                        engagement=engagement(row),
                         folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
                     )
                     for row in values[:posts_per_group]
