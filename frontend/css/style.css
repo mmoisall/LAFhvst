@@ -4718,7 +4718,7 @@ body.remote-mode #serverModeBtn {
   box-shadow: var(--shadow-chip, none);
 }
 
-/* 설정 > 소스 상태 행: 폴더·링크·DB 위치 버튼과 상태 선택이 붙어도 좁은 화면에서 이름을 짓누르지 않게.
+/* 설정 > 종료 소스 행: 폴더·링크·DB 위치 버튼과 상태 선택이 붙어도 좁은 화면에서 이름을 짓누르지 않게.
    기본(.trash-actions)의 `flex: 0 0 auto` 는 버튼을 줄이지 못해 넘치므로, 이 목록에서만 줄바꿈을 허용한다. */
 #sourceStatusList .trash-row { flex-wrap: wrap; }
 #sourceStatusList .trash-main { flex: 1 1 100%; }

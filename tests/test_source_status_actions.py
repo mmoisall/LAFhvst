@@ -1,4 +1,4 @@
-"""설정 > 소스 상태 행의 '폴더 열기'·'링크 열기'·'DB 위치' 계약.
+"""설정 > 종료 소스 행의 '폴더 열기'·'링크 열기'·'DB 위치' 계약.
 
 배경: 이 목록은 상태를 바꾸는 select 하나뿐이라, 수집이 멈춘 소스의 저장 폴더나
 원본 주소·DB 항목을 확인하려면 매번 다른 탭으로 옮겨 가야 했다. 행에 세 버튼을 붙이면서
@@ -18,6 +18,15 @@ FRONTEND = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 def _read(*parts: str) -> str:
     with open(os.path.join(FRONTEND, *parts), encoding="utf-8") as handle:
         return handle.read()
+
+
+def test_section_heading_names_the_statuses_it_lists():
+    """이 목록은 ENDED/DELETED 만 담는다. '소스 상태' 는 모든 상태를 다루는 이름이라 오해를 준다."""
+    html = _read("index.html")
+    assert "<h2>종료 소스</h2>" in html
+    assert "<h2>소스 상태</h2>" not in html
+    # 행의 상태 선택은 제목과 같은 이름으로 읽혀야 한다.
+    assert 'aria-label="종료 소스 상태"' in _read("js", "app.js")
 
 
 def test_source_status_rows_offer_folder_link_and_db_location():

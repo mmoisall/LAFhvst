@@ -795,7 +795,7 @@
         escapeHtml(SOURCE_STATUS_LABEL[key]) + "</option>";
     }).join("");
     return '<select data-source-status-id="' + escapeHtml(sourceId) + '" ' +
-      'aria-label="소스 상태">' + options + "</select>";
+      'aria-label="종료 소스 상태">' + options + "</select>";
   }
 
   function sourceStatusHeadline(item) {
@@ -881,7 +881,7 @@
       if (status) {
         status.textContent = "";
       }
-      Toast.show(error.message || "소스 상태를 불러오지 못했습니다.", "error");
+      Toast.show(error.message || "종료 소스를 불러오지 못했습니다.", "error");
     });
   }
 
