@@ -118,6 +118,12 @@
   - `border-radius: 10px`는 `--radius-xl`(10px) 대신 `--radius-10` 사용 — `--radius-xl`은 paper(6px)/terminal(4px) 테마에서 재정의되므로 v19와 동일한 회귀를 피한다.
   - 검증: pair.html 캐스케이드(style → themes) 기준 34개 선언 var() 전개 대조 **diff 0**, 미정의 토큰 0. `node --check` JS 21파일 실패 0, `pytest tests -q` **163 passed**, brace 559/559·189/189·72/72, CRLF 단일.
   - 캐시 v87(31참조, v86 잔여 0)·sw `shell-v26`. 잔여 raw px는 `themes.css`(테마 정의 원본 151)와 `recommend.css`의 `env()` 폴백 2건·`.sr-only` `-1px` 1건뿐.
+- 2026-12-14 13:41 KST — 요청 반영 (v21). 테마 6종 추가 — 총 12종.
+  - `(v21)` `themes.css` 신규 `[data-theme]` 6블록: `nord`(북유럽 블루그레이)·`dracula`(바이올렛 나이트)·`gruvbox`(레트로 웜)·`ocean`(딥 씨 블루)·`sakura`(벚꽃 핑크·라이트)·`solarized`(솔라라이즈드 라이트). 기존 6블록은 1줄도 변경 없음(diff 684줄 전부 추가).
+  - 신규 블록은 기존 테마 변수 union **104개 전부**를 명시 정의(폴백 의존 0). dark는 26개만 덮어쓰고 style.css `:root`에 의존하는 구조인데, 신규 테마는 이를 따르지 않아 하위 변수 누락 시 일부 컴포넌트만 다크 기본색으로 남는 사고를 원천 차단한다.
+  - `theme.js` `THEMES`에 6항목(id/label/short/metaColor/swatch) 추가 → 설정 셀렉트·스와치 칩·`theme-color` 메타 자동 반영(HTML 수정 불필요, 스와치는 `flex-wrap`이라 12개도 줄바꿈).
+  - 검증: ① 변수 집합 대조 — CSS 12블록 ↔ JS 12 id 일치·중복 0, 신규 6블록 각 104/104 선언·중복 0·`#hex`/괄호 형식 오류 0. ② 명암비(WCAG) — 신규 6종 전부 본문 4.5:1·muted 3:1·액센트 위 텍스트 4.5:1 통과(최저 sakura 액센트 4.60, solarized 5.44). ③ `node --check` JS 21파일 실패 0. ④ `pytest tests -q` **163 passed**. ⑤ brace 559/559·189/189·14/14·72/72, CRLF 단일.
+  - 캐시 v88(3페이지 31참조, v87 잔여 0)·sw `shell-v27`. 17363·`data/` 미접속, 서버 재시작 없음.
 ## 점검이력 (7h)
 - 2026-11-13 07:30 재확인 — settings/diag 200, pid 29828. pool 3회 샘플 `in_use 1→2→3→2→2`, 세션 나이 ≤3.2s, `slow 0` → 장기 점유/누수 없음. 원인은 UI 폴링(`/api/settings`·`/api/watcher/status`·`/api/watcher/events?since=2`)이 `server.out`에 연속 기록됨. 스케줄러 0/8, 큐 0, gallery-dl 0. `server.err` 4줄 유지. 조치 없음.
 - 2026-11-13 07:00 #39 — settings/diag 200. **pool**: `checkout 13,289,035 == checkin 13,289,035`, `in_use 0`, `slow 0`, `open_connections []` → 누수 0. 스케줄러 2/8, 큐 2(대기 0), gallery-dl 2. `server.err` 4줄(기동만, reset 0), `server.out` 500 0. `gallery-dl_error.log` 1.45MB. 디스크 C 679G·D 538G. 코드 변경 없음.
