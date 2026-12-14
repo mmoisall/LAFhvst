@@ -1833,3 +1833,145 @@ def test_collect_page_budget_reports_next_page(tmp_path, monkeypatch):
     assert result["next_page"] == 3
     assert result["reached_end"] is False
     assert "이어집니다" in (result["note"] or "")
+
+
+def _search_source(config=None):
+    """말머리로 좁힌 검색 소스(275의 실제 형태)."""
+    return {
+        "site": "dcinside",
+        "url": (
+            "https://gall.dcinside.com/mgallery/board/lists/?id=furry"
+            "&search_head=30&s_type=search_name&s_keyword=x"
+        ),
+        "config": config if config is not None else {
+            "filter_author": "어스름빛",
+            "filter_subject": "창작",
+        },
+    }
+
+
+def test_walk_target_drops_search_conditions():
+    target = dcinside.parse_target(_search_source())
+    walk = dcinside.walk_target(target)
+    assert walk["kind"] == "gallery"
+    assert walk["board"] == "furry"
+    assert walk["params"] == {}
+    assert walk["page_size"] == 50
+    # 갤로그는 목록 역스캔 대상이 아니다.
+    gallog = dcinside.parse_target("https://gallog.dcinside.com/fer1597/posting")
+    assert dcinside.walk_target(gallog) is None
+
+
+def test_deep_scan_walks_gallery_list_instead_of_search(tmp_path, monkeypatch):
+    """말머리 검색은 페이지 파라미터가 무시되어 1페이지에서 끝난다. 전체 수집은 검색이
+    아니라 갤러리 목록을 훑어야 과거 글에 닿는다."""
+    routes = []
+    for page in range(1, 3):
+        start = 12000 - (page - 1) * 50
+        routes.append(
+            (
+                "page=%d" % page,
+                FakeResponse(
+                    "https://gall.dcinside.com/mgallery/board/lists/?id=furry&page=%d" % page,
+                    text=_list_rows(range(start, start - 50, -1)),
+                ),
+            )
+        )
+    routes.append(
+        (
+            "lists",
+            FakeResponse(
+                "https://gall.dcinside.com/mgallery/board/lists/?id=furry&page=1",
+                text=_list_rows(range(12000, 11950, -1)),
+            ),
+        )
+    )
+    session = FakeSession(routes)
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(tmp_path, list(range(11901, 12001)))
+
+    result = dcinside.collect(
+        _search_source(),
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=0,
+        resume_page=1,
+        page_budget=2,
+    )
+    urls = [call["url"] for call in session.calls]
+    assert all("s_keyword" not in url for url in urls)
+    assert all("search_head" not in url for url in urls)
+    assert all("/mgallery/board/lists/" in url for url in urls)
+    assert result["walk"] is True
+    assert result["kind"] == "gallery"
+    assert result["pages"] == 2
+    assert result["filtered"] == 100
+    assert result["next_page"] == 3
+    assert result["reached_end"] is False
+
+
+def test_deep_scan_ignores_short_page_as_the_end(tmp_path, monkeypatch):
+    """공지·광고가 빠진 갤러리 페이지는 44~50행이다. 행 수로 끝을 판정하면 1페이지에서
+    멈추므로, 역스캔은 빈 목록·반복 페이지로만 끝난다."""
+    page_one = _list_rows(range(12000, 11954, -1))  # 46행
+    page_two = _list_rows(range(11950, 11900, -1))
+    session = FakeSession(
+        [
+            (
+                "page=2",
+                FakeResponse(
+                    "https://gall.dcinside.com/mgallery/board/lists/?id=furry&page=2",
+                    text=page_two,
+                ),
+            ),
+            (
+                "lists",
+                FakeResponse(
+                    "https://gall.dcinside.com/mgallery/board/lists/?id=furry&page=1",
+                    text=page_one,
+                ),
+            ),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(tmp_path, list(range(11901, 12001)))
+
+    result = dcinside.collect(
+        _search_source(),
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=0,
+        resume_page=1,
+        page_budget=2,
+    )
+    assert result["pages"] == 2
+    assert result["reached_end"] is False
+    assert result["next_page"] == 3
+
+
+def test_deep_scan_keeps_search_when_no_filters(tmp_path, monkeypatch):
+    """필터가 없는 검색 소스는 갤러리 전체가 되어 버리므로 검색 그대로 둔다."""
+    session = FakeSession(
+        [
+            (
+                "lists",
+                FakeResponse(
+                    "https://gall.dcinside.com/mgallery/board/lists/?id=furry&page=1",
+                    text=_list_rows(range(12000, 11995, -1)),
+                ),
+            )
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        _search_source(config={}),
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=0,
+        resume_page=1,
+        page_budget=2,
+    )
+    urls = [call["url"] for call in session.calls]
+    assert any("s_keyword" in url for url in urls)
+    assert result["kind"] == "search"
+    assert result.get("walk") is None

@@ -342,6 +342,28 @@ def target_url(target: dict, page: int = 1) -> str:
     )
 
 
+def walk_target(target: dict) -> dict | None:
+    """검색·목록 대상 → 갤러리 목록 역스캔 대상(검색 조건 없이 목록만).
+
+    말머리로 좁힌 검색은 디시가 페이지 파라미터를 무시해서 1페이지(5건)에서 끝나고,
+    검색 인덱스도 89건쯤에서 끊긴다. 과거 글은 조건이 다른 문제가 아니라 **검색으로
+    닿지 않는다**. 그래서 전체 수집은 갤러리 목록을 끝까지 내려가면서 행을 로컬
+    필터(`collection_filters`)로 거른다.
+    """
+    if not target or target.get("kind") not in (KIND_SEARCH, KIND_GALLERY):
+        return None
+    board = str(target.get("board") or "").strip()
+    if not board:
+        return None
+    return {
+        "kind": KIND_GALLERY,
+        "board": board,
+        "prefix": target.get("prefix") or "",
+        "params": {},
+        "page_size": GALLERY_PAGE_SIZE,
+    }
+
+
 def view_url(board: str, prefix: str, no) -> str:
     return "%s/%sboard/view/?id=%s&no=%s" % (ROOT, prefix or "", board, no)
 
@@ -1237,6 +1259,20 @@ def collect(
     existing = existing_post_ids(directory)
     # 로컬 필터(말머리·작성자). 갤러리 목록을 끝까지 훑어 과거 글을 찾을 때만 쓴다.
     filters = collection_filters(source)
+    # 실행 예산(`page_budget`)이 있는 수집은 갤러리 끝까지 가는 역스캔이다. 검색 소스라도
+    # 이때는 검색 목록이 아니라 갤러리 목록을 훑는다(검색은 1페이지에서 끝나고 인덱스도
+    # 89건에서 끊긴다 — `walk_target` 참고). 필터가 없으면 갤러리 전체를 받게 되므로
+    # 검색 소스는 그대로 검색한다.
+    walking = False
+    if max(0, int(page_budget or 0)) > 0 and (filters.get("subject") or filters.get("author")):
+        walking = True
+        result["walk"] = True
+        if kind == KIND_SEARCH:
+            walk = walk_target(target)
+            if walk is not None:
+                target = walk
+                kind = KIND_GALLERY
+                result["kind"] = kind
     if max_pages is None or int(max_pages) <= 0:
         # 상한 없음. 날짜 기준이 있으면 그 기준을 지나는 페이지에서, 없으면 목록이
         # 끝나는 페이지에서 멈춘다. 폭주 방지선만 남긴다.
@@ -1398,7 +1434,10 @@ def collect(
                 }
             )
             break
-        last_page = len(rows) < expected
+        # 갤러리 끝까지 가는 역스캔은 행 수로 마지막 페이지를 판정하지 않는다. 공지·광고가
+        # 섞인 페이지는 정상인데도 50행보다 적게 파싱되므로(실측 44~50행), 그대로 끝으로
+        # 보면 1페이지에서 멈춘다. 실제 끝은 빈 목록과 반복 페이지 가드가 알려준다.
+        last_page = len(rows) < expected and not walking
         result["pages"] += 1
         # 공지·고정글은 몇 년 전 날짜를 달고 목록 맨 위에 붙는다. 그대로 두면 증분
         # 수집이 1페이지에서 "컷오프보다 오래된 글을 봤다"고 판단해 멈추고, 전체

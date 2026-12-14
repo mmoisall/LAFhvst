@@ -8,6 +8,7 @@ FastAPI lifespan에서 asyncio Task로 구동되며 메인 스레드를 블로�
 """
 
 import asyncio
+import json
 import logging
 from datetime import datetime
 
@@ -17,10 +18,38 @@ from core import kde, models
 from core.database import get_session
 
 TICK_SECONDS = 30
+# 갤러리 끝까지 가는 역스캔(디시 전체 수집)이 남아 있으면 예측·고정 주기를 기다리지 않고
+# 이어서 훑는다. 실행당 페이지 예산이 있어 한 번에 끝나지 않으므로, 주기를 그대로 따르면
+# 아카이브가 사실상 진행되지 않는다. 실제 속도 제한은 프로파일 학습(요청 간격·쿨다운)이
+# 걸고, 서버는 쿨다운 중인 소스를 실행하지 않고 미룬다.
+SCAN_RESUME_MINUTES = 1.0
 
 core_log = logging.getLogger(__name__)
 
 _task: asyncio.Task | None = None
+
+
+def archive_scan_pending(source) -> bool:
+    """디시 전체 수집(갤러리 목록 역스캔)이 아직 끝나지 않았는가.
+
+    `date_mode=full` 인 디시 소스는 검색·목록으로 닿지 않는 과거 글까지 갤러리 목록을
+    끝까지 훑는다. 실행마다 페이지 예산만큼만 내려가고 `__scan_cursor` 를 남기며, 끝까지
+    갔을 때 `__scan_done` 이 서고 실행기가 `date_mode` 를 증분으로 되돌린다. 그때까지는
+    주기와 무관하게 이어서 돌린다.
+    """
+    if str(getattr(source, "site", "") or "").strip().lower() != "dcinside":
+        return False
+    raw = getattr(source, "config", None)
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "{}")
+        except ValueError:
+            raw = None
+    if not isinstance(raw, dict):
+        return False
+    if raw.get("__scan_done"):
+        return False
+    return str(raw.get("date_mode") or "").strip().lower() == "full"
 
 
 def source_interval_minutes(source, now=None) -> float | None:
@@ -29,12 +58,14 @@ def source_interval_minutes(source, now=None) -> float | None:
     if not models.source_status_allows_collection(source.status):
         return None
     option = source.cyc_option or 0
+    if option not in (1, 2):
+        return None
+    if archive_scan_pending(source):
+        return SCAN_RESUME_MINUTES
     if option == 1:
         return max(1.0, float(source.cyc or 1) * 60.0)
-    if option == 2:
-        prediction = source_prediction(source, now)
-        return float(prediction["next_wait"])
-    return None
+    prediction = source_prediction(source, now)
+    return float(prediction["next_wait"])
 
 
 def source_prediction(source, now=None) -> dict:

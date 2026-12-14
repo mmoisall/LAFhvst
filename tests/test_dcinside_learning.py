@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import json
 
 import pytest
 
@@ -186,3 +187,40 @@ def test_without_profile_no_learning_runs(monkeypatch):
     )
     assert "learning" not in calls
     assert result["rate_limited"] is True
+
+
+def _fake_source(site="dcinside", config=None, option=2, cyc=5):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        site=site,
+        config=json.dumps(config or {}),
+        cyc_option=option,
+        cyc=cyc,
+        status="ACTIVE",
+        upload_time_history="[]",
+        learned_upload_cycle=96,
+    )
+
+
+def test_archive_walk_runs_back_to_back_until_the_gallery_ends():
+    """실행당 페이지 예산이 있어 한 번에 끝나지 않는다. 주기를 그대로 따르면 아카이브가
+    사실상 진행되지 않으므로, 끝날 때까지는 이어서 돌린다."""
+    import scheduler
+
+    pending = _fake_source(config={"date_mode": "full", "__scan_cursor": 901})
+    assert scheduler.archive_scan_pending(pending) is True
+    assert scheduler.source_interval_minutes(pending) == scheduler.SCAN_RESUME_MINUTES
+
+    done = _fake_source(config={"date_mode": "incremental", "__scan_done": True})
+    assert scheduler.archive_scan_pending(done) is False
+    assert scheduler.source_interval_minutes(done) != scheduler.SCAN_RESUME_MINUTES
+
+    # 수동 전용 소스는 그대로 둔다(끝까지 훑는다는 이유로 자동 수집을 켜지 않는다).
+    manual = _fake_source(config={"date_mode": "full"}, option=0)
+    assert scheduler.source_interval_minutes(manual) is None
+
+    # 디시가 아닌 소스의 전체 수집은 한 번에 끝나므로 이어 돌리지 않는다.
+    other = _fake_source(site="twitter", config={"date_mode": "full"})
+    assert scheduler.archive_scan_pending(other) is False
+    assert scheduler.source_interval_minutes(other) != scheduler.SCAN_RESUME_MINUTES

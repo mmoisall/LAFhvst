@@ -1521,13 +1521,14 @@ async def _collect_dcinside(
             "downloaded",
             "failed",
             "note",
+            "walk",
         )
         if outcome.get(key) is not None
     }
     if deep and not outcome.get("cancelled"):
         # 다음 실행이 이어받을 위치를 남긴다. 취소된 실행은 진행을 저장하지 않는다
         # (중간에 끊긴 페이지를 건너뛰면 그 구간의 글을 영영 못 본다).
-        if outcome.get("reached_end"):
+        if outcome.get("reached_end") and outcome.get("kind") != dcinside.KIND_SEARCH:
             await asyncio.to_thread(
                 _db_set_source_config,
                 source.get("id"),
