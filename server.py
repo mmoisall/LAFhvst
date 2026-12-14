@@ -31,6 +31,7 @@ from core import (
     browser_manager,
     browser_watcher,
     database,
+    dcinside,
     dpi_relay,
     error_logger,
     favicons,
@@ -2998,6 +2999,48 @@ def _quick_download_options(payload: QuickDownloadPayload) -> list[str]:
     return options
 
 
+async def _quick_download_dcinside(url: str, directory: str) -> dict:
+    """단발 수집(디시). 게시물 URL이면 그 게시물만, 목록·검색·갤로그면 첫 페이지만.
+
+    목록 URL 은 갤러리 전체가 대상이 될 수 있어(날짜 기준 없음) 단발 수집에서는
+    1페이지로 끊는다. 갤러리를 계속 모으려면 소스로 등록해야 한다.
+    """
+    source = {"site": "dcinside", "url": url, "key": None, "name": ""}
+    target = dcinside.parse_target(url) or {}
+    if target.get("kind") == dcinside.KIND_POST:
+        result = await asyncio.to_thread(dcinside.collect_post, source, url, directory)
+    else:
+        result = await asyncio.to_thread(
+            dcinside.collect, source, directory, max_pages=1
+        )
+    ok = bool(result.get("ok"))
+    error_logger.log(
+        "SUCCESS" if ok else "ERROR",
+        "quick",
+        ("단발성 수집 완료 · %s" if ok else "단발성 수집 실패 · %s") % url,
+        scope="system",
+        context={
+            "url": url,
+            "directory": directory,
+            "errors": result.get("errors"),
+            "downloaded": result.get("downloaded"),
+        },
+    )
+    return {
+        "ok": ok,
+        "url": url,
+        "directory": directory,
+        "errors": result.get("errors") or [],
+        "yaml_count": 0,
+        "downloaded": result.get("downloaded", 0),
+        "dcinside": {
+            key: result.get(key)
+            for key in ("kind", "board", "search", "gallog", "gallog_path", "scanned", "new_posts", "downloaded", "note")
+            if result.get(key) is not None
+        },
+    }
+
+
 @app.post("/api/quick-download")
 async def quick_download(payload: QuickDownloadPayload) -> dict:
     """DB에 소스를 등록하지 않고 URL 하나를 즉시 단발 수집한다."""
@@ -3005,6 +3048,10 @@ async def quick_download(payload: QuickDownloadPayload) -> dict:
     if not url:
         raise HTTPException(status_code=400, detail="URL을 입력하세요.")
     directory = _quick_download_directory(payload)
+    site_name, _key = site_url.url_to_site_key(url)
+    if dcinside.is_dcinside(site_name):
+        # 디시는 갤러리 목록 순회·원본 첨부 Referer 처리를 앱이 직접 한다.
+        return await _quick_download_dcinside(url, directory)
     options = await asyncio.to_thread(_quick_download_options, payload)
     await asyncio.to_thread(utils.ensure_dir, directory)
     try:
@@ -4766,6 +4813,18 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
         timeout_val = config.get("timeout", gdl_defaults.get("timeout"))
         run_timeout_val = config.get("run_timeout", gdl_defaults.get("run_timeout"))
         limit_rate_val = config.get("limit_rate", gdl_defaults.get("limit_rate"))
+        # 디시 수집 범위(페이지 상한). None = 증분(날짜 기준을 지날 때까지),
+        # 0 = 상한 없이 목록 끝까지(전체 수집). config.max_pages 로 직접 지정할 수도 있다.
+        dc_max_pages = None
+        if dcinside.is_dcinside(source.get("site")):
+            raw_cap = config.get("max_pages")
+            try:
+                dc_max_pages = int(raw_cap) if str(raw_cap or "").strip() else None
+            except (TypeError, ValueError):
+                dc_max_pages = None
+            mode = str(config.get("date_mode") or "").strip().lower()
+            if dc_max_pages is None and mode == "full":
+                dc_max_pages = 0
         directory = utils.build_download_directory(source.get("save_path"), source)
 
         await asyncio.to_thread(utils.ensure_dir, directory)
@@ -4877,6 +4936,7 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
                     if run_timeout_val and float(run_timeout_val) > 0
                     else None
                 ),
+                max_pages=dc_max_pages,
             )
             if engine.get("ok") or engine.get("cancelled"):
                 break

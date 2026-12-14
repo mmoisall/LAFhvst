@@ -10,7 +10,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import browser_manager, dpi_relay, error_logger, metadata, models, site_url, utils
+from . import browser_manager, dcinside, dpi_relay, error_logger, metadata, models, site_url, utils
 from .database import get_session
 
 _ERROR_CODE_RE = re.compile(r"(?:code|error[_\s-]?code)[\s:=#-]*(\d{2,6})", re.IGNORECASE)
@@ -1356,6 +1356,255 @@ def group_cooldown_wait(group_id) -> float | None:
     return _db_seconds_until(group_id)
 
 
+def _db_set_source_config(source_id, values):
+    session = get_session()
+    try:
+        return models.set_source_config_values(session, source_id, values)
+    finally:
+        session.close()
+
+
+# 갤러리 끝까지 가는 역스캔은 목록만 수만 장이다(수인 갤러리는 2만 페이지가 2022년).
+# 한 실행에 다 훑으면 몇십 시간짜리 실행이 되고, 끝난 직후 다음 주기가 다시 시작한다.
+# 실행마다 정해진 페이지 수만 내려가고 커서를 남겨 다음 실행이 이어받는다.
+DC_SCAN_PAGES_PER_RUN = 900
+# 한 실행이 끝난 뒤 목록이 밀린 만큼(새 글이 올라오면 페이지가 뒤로 밀린다) 겹쳐 본다.
+DC_SCAN_OVERLAP_PAGES = 5
+DC_SCAN_CURSOR_KEY = "__scan_cursor"
+DC_SCAN_DONE_KEY = "__scan_done"
+# 아카이브를 끝낸 뒤에도 최신 글은 계속 봐야 한다.
+DC_SCAN_HEAD_PAGES = 3
+
+
+def _dcinside_deep_state(config: dict) -> tuple[int, int]:
+    """(이어받을 페이지, 이번 실행 페이지 상한)."""
+    if config.get(DC_SCAN_DONE_KEY):
+        # 아카이브를 끝낸 뒤 다시 전체 모드로 돌린 경우: 최신 페이지만 본다.
+        return 1, DC_SCAN_HEAD_PAGES
+    try:
+        cursor = int(config.get(DC_SCAN_CURSOR_KEY) or 0)
+    except (TypeError, ValueError):
+        cursor = 0
+    try:
+        budget = int(config.get("scan_pages_per_run") or DC_SCAN_PAGES_PER_RUN)
+    except (TypeError, ValueError):
+        budget = DC_SCAN_PAGES_PER_RUN
+    if budget <= 0:
+        budget = DC_SCAN_PAGES_PER_RUN
+    resume = max(1, cursor - DC_SCAN_OVERLAP_PAGES) if cursor > 0 else 1
+    return resume, budget
+
+
+def _dcinside_error_kind(errors) -> str:
+    """디시 수집 오류 → 학습 카테고리(gallery-dl 경로와 같은 이름).
+
+    디시는 한도를 API 로 알려주지 않는다. 429 대신 200 + 차단 문구·빈 본문·반복 실패로
+    답하므로, 그 신호를 한도 초과로 해석해야 프로파일이 간격을 학습한다.
+    """
+    codes = {
+        str(entry.get("code") or "")
+        for entry in (errors or [])
+        if isinstance(entry, dict)
+    }
+    if codes & {"blocked", "repeated_failure", "empty_list"}:
+        return "rate_limit"
+    if any(code.startswith("http_429") for code in codes):
+        return "short_rate"
+    if "login_required" in codes:
+        return "auth"
+    if "network" in codes or any(code.startswith("http_5") for code in codes):
+        return "network"
+    return ""
+
+
+async def _collect_dcinside(
+    source,
+    directory: str,
+    *,
+    date_after,
+    date_filter,
+    sleep_request,
+    retries,
+    profile,
+    attempts: int,
+    cancel_token,
+    on_started,
+    on_line,
+    before_count: int,
+    max_pages: int | None = None,
+    group=None,
+    group_id: int | None = None,
+) -> dict:
+    """디시인사이드 갤러리 수집(앱이 직접 목록을 훑는다).
+
+    돌려주는 dict 는 gallery-dl 경로와 같은 계약이다(ok/errors/usage_delta/profile…).
+    그래서 `_collect_source` 의 성공·실패 처리·실행 기록·색인이 그대로 동작한다.
+
+    페이싱도 같은 계약을 쓴다. 프로파일이 학습한 간격(`_pacing_band`)으로 목록·게시물
+    요청을 띄우고, 결과(성공/차단)를 다시 프로파일에 학습시켜 디시의 실제 한도에
+    수렴시킨다.
+    """
+    cookie_path = None
+    if profile:
+        candidate = browser_manager.cookie_file_path(
+            profile.get("context_dir"), profile.get("id")
+        )
+        if os.path.isfile(candidate):
+            cookie_path = candidate
+    if on_started is not None:
+        await on_started(source.get("id"), dcinside.describe_command(source, directory))
+
+    # 갤러리-dl 경로는 `--sleep-request` 로 학습 밴드를 넣는다. 디시는 같은 값을 직접
+    # sleep_request 로 받는다(설정값이 있으면 더 느린 쪽을 따른다).
+    pacing = _sleep_request_value(_pacing_band(profile, group), sleep_request)
+    config = dcinside.source_config(source)
+    # 전체 수집(`max_pages=0`)만 깊은 역스캔이다. 실행마다 페이지 예산만큼 내려가고
+    # 커서를 남겨 다음 실행이 이어받는다. 아카이브 끝까지 갔으면(`__scan_done`) 새 글만
+    # 보도록 증분으로 되돌린다.
+    deep = bool(max_pages is not None and int(max_pages) <= 0)
+    resume_page, page_budget = _dcinside_deep_state(config) if deep else (1, 0)
+
+    def _cancelled() -> bool:
+        return cancel_token is not None and cancel_token.cancelled
+
+    def _run() -> dict:
+        proxy = (profile or {}).get("proxy_url") or None
+        target = dcinside.parse_target(source) or {}
+        if target.get("kind") == dcinside.KIND_POST:
+            # 게시물 단건을 소스로 등록한 경우. 목록을 훑으면 갤러리 전체를 받는다.
+            return dcinside.collect_post(
+                source,
+                str(source.get("url") or ""),
+                directory,
+                cookie_path=cookie_path,
+                proxy=proxy,
+                retries=int(retries) if retries is not None else 2,
+                on_line=on_line,
+            )
+        return dcinside.collect(
+            source,
+            directory,
+            date_after=date_after,
+            date_filter=date_filter,
+            sleep_request=pacing,
+            cookie_path=cookie_path,
+            proxy=proxy,
+            cancelled=_cancelled,
+            on_line=on_line,
+            retries=int(retries) if retries is not None else 2,
+            max_pages=max_pages,
+            resume_page=resume_page,
+            page_budget=page_budget,
+        )
+
+    started_at = _now()
+    started_monotonic = time.monotonic()
+    outcome = await asyncio.to_thread(_run)
+    run_seconds = max(0.0, time.monotonic() - started_monotonic)
+    ended_at = _now()
+    after_count = await asyncio.to_thread(utils.count_directory_files, directory, False)
+    usage_delta = max(0, after_count - before_count)
+    kind = _dcinside_error_kind(outcome.get("errors"))
+    rate_limited = kind in ("rate_limit", "short_rate")
+    detail = {
+        key: outcome.get(key)
+        for key in (
+            "kind",
+            "board",
+            "search",
+            "gallog",
+            "gallog_path",
+            "scanned",
+            "filtered",
+            "pages",
+            "new_posts",
+            "downloaded",
+            "failed",
+            "note",
+        )
+        if outcome.get(key) is not None
+    }
+    if deep and not outcome.get("cancelled"):
+        # 다음 실행이 이어받을 위치를 남긴다. 취소된 실행은 진행을 저장하지 않는다
+        # (중간에 끊긴 페이지를 건너뛰면 그 구간의 글을 영영 못 본다).
+        if outcome.get("reached_end"):
+            await asyncio.to_thread(
+                _db_set_source_config,
+                source.get("id"),
+                {
+                    DC_SCAN_DONE_KEY: True,
+                    DC_SCAN_CURSOR_KEY: 0,
+                    # 아카이브를 끝냈으므로 이후 실행은 새 글만 본다.
+                    "date_mode": "incremental",
+                },
+            )
+            detail["note"] = "갤러리 끝까지 훑었습니다. 다음 실행부터는 새 글만 받습니다."
+            detail["scan_done"] = True
+        elif outcome.get("next_page"):
+            await asyncio.to_thread(
+                _db_set_source_config,
+                source.get("id"),
+                {DC_SCAN_CURSOR_KEY: int(outcome["next_page"])},
+            )
+            detail["scan_cursor"] = int(outcome["next_page"])
+
+    if outcome.get("cancelled"):
+        return {
+            "ok": False,
+            "cancelled": True,
+            "returncode": None,
+            "errors": [],
+            "rate_limited": False,
+            "profile": None,
+            "attempts": attempts,
+            "failovers": [],
+            "usage_delta": usage_delta,
+            "dcinside": detail,
+        }
+
+    ok = bool(outcome.get("ok"))
+    if profile:
+        if ok and not rate_limited:
+            # 성공 실행의 실측 처리량(usage_delta/run_seconds)이 다음 간격의 근거가 된다.
+            await asyncio.to_thread(
+                _db_record_recovery,
+                profile["id"],
+                usage_delta,
+                run_seconds,
+                source.get("id"),
+                started_at,
+                ended_at,
+            )
+            await asyncio.to_thread(
+                _db_egress_success, profile["id"], usage_delta, run_seconds
+            )
+        elif rate_limited:
+            if usage_delta:
+                await asyncio.to_thread(_db_add_usage, profile["id"], usage_delta)
+            await asyncio.to_thread(
+                _db_apply_rate_limit, profile["id"], kind, source.get("id")
+            )
+            await asyncio.to_thread(_db_group_rate_limit, group_id, profile["id"])
+            await asyncio.to_thread(
+                _db_egress_pressure, profile["id"], kind, usage_delta
+            )
+        elif kind == "auth":
+            # 200 + 로그인 페이지. 쿠키 없이 계속 돌면 매 주기 같은 오류만 쌓인다.
+            await asyncio.to_thread(_db_lock_profile, profile["id"], source.get("id"))
+    return {
+        "ok": ok,
+        "returncode": 0 if ok else 1,
+        "errors": list(outcome.get("errors") or []),
+        "rate_limited": rate_limited,
+        "profile": profile,
+        "is_probe": bool(profile and profile.get("is_probe")),
+        "attempts": attempts,
+        "failovers": [],
+        "usage_delta": usage_delta,
+        "dcinside": detail,
+    }
+
+
 async def collect_with_failover(
     source: dict,
     directory: str,
@@ -1378,6 +1627,7 @@ async def collect_with_failover(
     on_line=None,
     log_info=None,
     run_timeout: float | None = None,
+    max_pages: int | None = None,
 ) -> dict:
     """단일 소스 수집을 프로파일 로테이션과 유기적 한도 학습 루프로 감싼다.
 
@@ -1461,6 +1711,27 @@ async def collect_with_failover(
                 clearance_ua = clearance_user_agent(source.get("site"), profile)
                 if clearance_ua:
                     command_options.extend(["-o", "user-agent=%s" % clearance_ua])
+            if dcinside.is_dcinside(source.get("site")) and dcinside.parse_target(source):
+                # gallery-dl 의 dcinside 추출기는 게시물 목록·갤로그·검색을 못 훑고
+                # 원본 첨부도 놓친다. 수집은 앱이 직접 하지만 프로파일 쿠키·페이싱·결과
+                # 계약은 gallery-dl 경로와 같게 맞춘다(아래 _collect_dcinside).
+                return await _collect_dcinside(
+                    source,
+                    directory,
+                    date_after=date_after,
+                    date_filter=date_filter,
+                    sleep_request=sleep_request,
+                    retries=retries,
+                    profile=profile,
+                    attempts=attempts,
+                    cancel_token=cancel_token,
+                    on_started=on_started,
+                    on_line=on_line,
+                    before_count=before_count,
+                    max_pages=max_pages,
+                    group=group,
+                    group_id=group_id,
+                )
             pacing_band = _pacing_band(profile, group)
             has_sleep_request = any(
                 str(opt).startswith("--sleep-request") for opt in command_options

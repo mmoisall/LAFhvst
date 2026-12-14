@@ -112,12 +112,11 @@ _DOT_HEX_RE = re.compile(r"(?:\.(?:[0-9A-Fa-f]{2}))+")
 # 통과(컷오프보다 오래된 글). 고정 상한을 두면 갤러리가 커질수록 과거 글을 놓치므로
 # 증분은 컷오프를 지날 때까지, 전체 수집은 목록 끝까지 훑는다. 아래 값은 그 둘이 오지
 # 않는 상황(디시가 같은 페이지를 계속 돌려주는 등)에서 무한 순회에 빠지지 않게 하는
-# 안전선이다.
-#
-# 날짜 기준 없이 도는 수집의 기본 상한. 50건/쪽 × 200 = 10,000건.
-DEFAULT_MAX_PAGES = 200
-# 전체 수집(`max_pages=0`)·증분 수집에 함께 걸리는 절대 상한.
-HARD_MAX_PAGES = 400
+# 안전선이다. 수집 범위가 아니라 폭주 방지선이므로 50건/쪽 × 20만 = 1,000만 건으로,
+# 국내 최대 갤러리(약 300만 건)보다 훨씬 크다.
+RUNAWAY_MAX_PAGES = 200_000
+# 역스캔을 이어받을 때 매번 다시 보는 최신 페이지 수(새 글 확인용).
+HEAD_RESCAN_PAGES = 2
 DEFAULT_SLEEP = (1.0, 1.8)
 DEFAULT_TIMEOUT = 60
 # Referer 없이 download.php를 호출하면 200에 **0바이트**로 응답한다. 실패를
@@ -438,6 +437,8 @@ def parse_list_page(page: str) -> list[dict]:
                 "views": _int(_cell(row, "gall_count")),
                 "recommend": _int(_cell(row, "gall_recommend")),
                 "type": _attr(row, "data-type"),
+                # 말머리. 갤러리 목록에서만 있고 검색·갤로그 행에는 없다.
+                "subject": _cell(row, "gall_subject"),
             }
         )
     return posts
@@ -691,6 +692,70 @@ def _is_notice(post: dict) -> bool:
     공지를 게시물처럼 내려받는다. 두 판정 모두에서 뺀다.
     """
     return "notice" in str(post.get("type") or "").lower()
+
+
+def source_config(source) -> dict:
+    """소스 dict 에서 병합된 config 를 꺼낸다(JSON 문자열도 받는다)."""
+    merged: dict = {}
+    for key in ("config", "effective_config"):
+        raw = (source or {}).get(key)
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw or "{}")
+            except ValueError:
+                raw = None
+        if isinstance(raw, dict):
+            merged.update(raw)
+    return merged
+
+
+def _text_list(value) -> list[str]:
+    """config 의 필터 값(문자열·목록)을 비교용 소문자 목록으로 만든다."""
+    items = value if isinstance(value, (list, tuple)) else str(value or "").split(",")
+    return [
+        str(item).strip().casefold()
+        for item in items
+        if str(item or "").strip()
+    ]
+
+
+def collection_filters(source) -> dict:
+    """소스 config 의 로컬 필터(말머리·작성자).
+
+    디시 검색은 인덱스에 잡힌 글만 돌려주고(수백 건에서 끊긴다), 말머리로 좁힌 검색은
+    페이지 파라미터를 아예 무시한다. 검색으로 닿지 않는 과거 글은 갤러리 목록을 끝까지
+    훑으면서 목록 행을 걸러 찾는 수밖에 없다. 그때 쓸 조건이 이 값들이다.
+
+    ``filter_subject``(말머리)와 ``filter_author``(닉네임·고정 아이디·IP 중 아무거나)
+    둘 다 있으면 모두 만족해야 한다.
+    """
+    config = source_config(source)
+    return {
+        "subject": _text_list(config.get("filter_subject")),
+        "author": _text_list(config.get("filter_author")),
+    }
+
+
+def post_selected(post: dict, filters: dict | None) -> bool:
+    """목록 행이 로컬 필터를 통과하는가.
+
+    작성자는 닉네임이 바뀌고 익명 글은 IP 로만 구분된다. 목록 행이 주는 값
+    (`data-nick`·`data-uid`·`data-ip`) 중 하나라도 맞으면 같은 작성자로 본다.
+    """
+    if not filters:
+        return True
+    subjects = filters.get("subject") or []
+    if subjects and str(post.get("subject") or "").strip().casefold() not in subjects:
+        return False
+    authors = filters.get("author") or []
+    if authors:
+        candidates = {
+            str(post.get(field) or "").strip().casefold()
+            for field in ("nick", "uid", "ip")
+        }
+        if not (candidates & set(authors)):
+            return False
+    return True
 
 
 def _older_than(posted, cutoff, date_only=False) -> bool:
@@ -1052,6 +1117,8 @@ def _empty_result(board) -> dict:
         "downloaded": 0,
         "failed": 0,
         "scanned": 0,
+        "filtered": 0,
+        "pages": 0,
         "new_posts": 0,
         "errors": [],
         "cancelled": False,
@@ -1080,7 +1147,19 @@ def describe_command(source, directory: str) -> list[str]:
         return ["dcinside", "--board", board, "--search", condition, "-D", directory or "."]
     if kind == KIND_POST:
         return ["dcinside", "--board", board, "--post", str(target.get("no") or "?"), "-D", directory or "."]
-    return ["dcinside", "--board", board, "-D", directory or "."]
+    command = ["dcinside", "--board", board]
+    filters = collection_filters(source)
+    if filters.get("subject") or filters.get("author"):
+        condition = " ".join(
+            part
+            for part in (
+                "말머리=%s" % ",".join(filters["subject"]) if filters.get("subject") else "",
+                "작성자=%s" % ",".join(filters["author"]) if filters.get("author") else "",
+            )
+            if part
+        )
+        command.extend(["--filter", condition])
+    return command + ["-D", directory or "."]
 
 
 def collect(
@@ -1097,12 +1176,22 @@ def collect(
     retries: int = 2,
     max_pages: int | None = None,
     timeout: int = DEFAULT_TIMEOUT,
+    resume_page: int | None = None,
+    page_budget: int = 0,
 ) -> dict:
     """목록(갤러리·갤러리 내 검색·갤로그)을 훑어 새 게시물의 이미지를 받는다(동기).
 
     `max_pages` 는 안전 상한이다. `None` 이면 날짜 기준이 있을 때 그 기준을 지나는
-    페이지까지, 없을 때는 `DEFAULT_MAX_PAGES` 까지 훑는다. `0` 이하는 상한 없음으로
-    보고 목록 끝까지 간다(`HARD_MAX_PAGES` 가 최종 안전선).
+    페이지까지, 없을 때는 목록 끝까지 훑는다. `0` 이하는 상한 없음으로 보고 목록
+    끝까지 간다. 어느 쪽이든 `RUNAWAY_MAX_PAGES` 가 최종 폭주 방지선이다.
+
+    `source` 의 config 에 `filter_subject`·`filter_author` 가 있으면 목록 행을 그
+    조건으로 걸러 해당 글만 받는다(갤러리 목록 역스캔 시 과거 글을 찾는 경로).
+
+    `resume_page` 는 지난 실행이 멈춘 페이지다. 갤러리 끝까지 가는 역스캔은 몇십 시간이
+    걸려 한 번에 끝나지 않으므로, 실행마다 1페이지(새 글)와 이어받은 깊은 페이지를
+    함께 훑고 `next_page` 를 돌려준다. `page_budget` 은 한 실행이 훑을 목록 페이지 수
+    상한이다(0 = 제한 없음).
     """
     target = parse_target(source)
     if not target:
@@ -1146,12 +1235,14 @@ def collect(
     session = build_session(cookie_path, proxy)
     cutoff = resolve_cutoff(date_after, date_filter)
     existing = existing_post_ids(directory)
-    if max_pages is None:
-        # 날짜 기준이 있으면 그 기준을 지나는 페이지까지, 없으면 기본 상한까지.
-        limit_pages = HARD_MAX_PAGES if cutoff is not None else DEFAULT_MAX_PAGES
+    # 로컬 필터(말머리·작성자). 갤러리 목록을 끝까지 훑어 과거 글을 찾을 때만 쓴다.
+    filters = collection_filters(source)
+    if max_pages is None or int(max_pages) <= 0:
+        # 상한 없음. 날짜 기준이 있으면 그 기준을 지나는 페이지에서, 없으면 목록이
+        # 끝나는 페이지에서 멈춘다. 폭주 방지선만 남긴다.
+        limit_pages = RUNAWAY_MAX_PAGES
     else:
-        # 0 이하 = 상한 없음(전체 수집). 목록 끝에서 멈춘다.
-        limit_pages = HARD_MAX_PAGES if int(max_pages) <= 0 else int(max_pages)
+        limit_pages = max(1, int(max_pages))
     # 갤로그 검색(`?keyword=`)은 검색 폼의 숨은 토큰을 함께 보내야 결과가 나온다. 없이
     # 보내면 200 + 빈 목록이라 "공개 글 0건"과 구분되지 않으므로, 목록 페이지에서 토큰을
     # 먼저 읽어 검색 요청에 붙인다.
@@ -1187,6 +1278,12 @@ def collect(
     # 채우며 계속 요청하므로, 그 지점에서 멈춘다.
     consecutive_fail = 0
     aborted = False
+    # 지난 실행이 어디까지 내려갔는지(역스캔 재개). 이어받을 때도 1페이지는 먼저 본다 —
+    # 그사이 올라온 새 글을 놓치지 않으려면 최신 페이지를 매번 확인해야 한다.
+    start_page = max(1, int(resume_page or 1))
+    head_pages = 0 if start_page <= HEAD_RESCAN_PAGES else HEAD_RESCAN_PAGES
+    budget = max(0, int(page_budget or 0))
+    reached_end = False
 
     page = 1
     while page <= limit_pages:
@@ -1276,6 +1373,8 @@ def collect(
                             "message": "목록에서 게시물을 찾지 못했습니다(갤러리 ID·로그인 상태 확인).",
                         }
                     )
+            # 역스캔이 마지막 페이지를 지나면 빈 목록(오류 없음)이 온다. 그게 목록의 끝이다.
+            reached_end = True
             break
         if kind == KIND_SEARCH and len(rows) > expected:
             # 검색 조건이 무시되면 디시는 갤러리 전체 목록(50건)을 그대로 내려준다. 받아
@@ -1300,6 +1399,7 @@ def collect(
             )
             break
         last_page = len(rows) < expected
+        result["pages"] += 1
         # 공지·고정글은 몇 년 전 날짜를 달고 목록 맨 위에 붙는다. 그대로 두면 증분
         # 수집이 1페이지에서 "컷오프보다 오래된 글을 봤다"고 판단해 멈추고, 전체
         # 수집이면 공지를 게시물로 내려받는다. 판정·수집 양쪽에서 뺀다.
@@ -1308,6 +1408,7 @@ def collect(
         page_key = tuple(post["no"] for post in posts)
         if page_key and page_key in seen_pages:
             result["note"] = "목록이 같은 페이지를 반복해 멈췄습니다(마지막 페이지로 보입니다)."
+            reached_end = True
             break
         seen_pages.add(page_key)
 
@@ -1317,6 +1418,11 @@ def collect(
             posted = post.get("posted")
             if _older_than(posted, cutoff, post.get("date_only")):
                 older_page = True
+                continue
+            if filters and not post_selected(post, filters):
+                # 목록 역스캔에서 다른 작성자·다른 말머리 글. 목록은 끝까지 봐야 하므로
+                # 페이지 진행에 영향을 주지 않고 이 글만 건너뛴다.
+                result["filtered"] += 1
                 continue
             if post["no"] in existing:
                 continue
@@ -1396,8 +1502,22 @@ def collect(
         if result["cancelled"] or aborted:
             break
         if older_page or last_page:
+            reached_end = True
             break
-        page += 1
+        if budget and result["pages"] >= budget:
+            result["budget_exhausted"] = True
+            result["next_page"] = page + 1
+            break
+        # 목록 페이지 요청도 사이트 요청이다. 과거 글을 찾는 역스캔은 목록만 수천 장을
+        # 넘기므로, 게시물 요청과 같은 간격(학습된 한도)을 여기에도 둔다.
+        if not _sleep_between(sleep_request, cancelled):
+            result["cancelled"] = True
+            break
+        next_page = page + 1
+        # 최신 페이지를 다 봤으면 이어받은 깊은 페이지로 건너뛴다.
+        if head_pages and page == head_pages and start_page > head_pages:
+            next_page = max(next_page, start_page)
+        page = next_page
 
     stopped_early = (
         page > limit_pages
@@ -1409,10 +1529,18 @@ def collect(
     result["ok"] = not result["cancelled"] and (result["downloaded"] > 0 or not result["errors"])
     result["max_pages"] = limit_pages
     result["cutoff"] = cutoff.isoformat() if cutoff else None
+    result["reached_end"] = bool(reached_end)
+    # 다음 실행이 이어받을 페이지. 목록 끝까지 갔으면 0(다시 깊이 볼 필요 없음).
+    result["next_page"] = 0 if reached_end else int(result.get("next_page") or page)
     if stopped_early:
         result["note"] = (
-            "안전 상한(%d페이지)까지 훑었습니다. 과거 글은 다음 실행에서 이어서 받습니다."
+            "폭주 방지선(%d페이지)까지 훑었습니다. 과거 글은 다음 실행에서 이어서 받습니다."
             % limit_pages
+        )
+    elif result.get("budget_exhausted") and not result["cancelled"]:
+        result["note"] = (
+            "이번 실행에서 목록 %d페이지를 훑었습니다(다음 실행은 %d페이지부터 이어집니다)."
+            % (result["pages"], result["next_page"])
         )
     return result
 

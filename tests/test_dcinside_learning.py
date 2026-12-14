@@ -1,0 +1,188 @@
+"""디시 수집이 프로파일 한도 학습 루프에 붙는지 고정한다.
+
+디시는 한도를 API 로 알려주지 않는다(429 대신 200 + 차단 문구·빈 본문). 그 신호를
+한도 초과로 해석해 프로파일의 간격/쿨다운 학습으로 넘기는지, 그리고 학습된 간격이
+다시 수집 간격으로 들어오는지 확인한다.
+"""
+
+import asyncio
+
+import pytest
+
+from core import dcinside, gdl_executor
+
+GALLERY = {
+    "id": 275,
+    "site": "dcinside",
+    "url": "https://gall.dcinside.com/mgallery/board/lists/?id=furry",
+    "config": {},
+}
+PROFILE = {
+    "id": 10,
+    "site": "dcinside",
+    "context_dir": "",
+    "pace_seconds": 2.5,
+    "pace_jitter": 0.3,
+    "pace_band": [1.75, 3.25],
+}
+
+
+def _run(
+    monkeypatch,
+    outcome,
+    *,
+    profile=PROFILE,
+    group=None,
+    sleep_request=None,
+    directory=".",
+    source=None,
+    max_pages=0,
+):
+    calls = {}
+
+    def fake_collect(source, directory=None, **kwargs):
+        calls["sleep_request"] = kwargs.get("sleep_request")
+        calls["max_pages"] = kwargs.get("max_pages")
+        calls["resume_page"] = kwargs.get("resume_page")
+        calls["page_budget"] = kwargs.get("page_budget")
+        return outcome
+
+    monkeypatch.setattr(dcinside, "collect", fake_collect)
+    monkeypatch.setattr(gdl_executor, "utils", _FakeUtils())
+    for name in (
+        "_db_record_recovery",
+        "_db_egress_success",
+        "_db_add_usage",
+        "_db_apply_rate_limit",
+        "_db_group_rate_limit",
+        "_db_egress_pressure",
+        "_db_lock_profile",
+        "_db_set_source_config",
+    ):
+        monkeypatch.setattr(
+            gdl_executor,
+            name,
+            _recorder(name, calls),
+        )
+    result = asyncio.run(
+        gdl_executor._collect_dcinside(
+            source or GALLERY,
+            directory,
+            date_after=None,
+            date_filter=None,
+            sleep_request=sleep_request,
+            retries=2,
+            profile=profile,
+            attempts=1,
+            cancel_token=None,
+            on_started=None,
+            on_line=None,
+            before_count=0,
+            max_pages=max_pages,
+            group=group,
+            group_id=1 if group else None,
+        )
+    )
+    return result, calls
+
+
+class _FakeUtils:
+    """`count_directory_files` 만 쓰므로 나머지는 위임한다."""
+
+    def __getattr__(self, name):
+        import core.utils as real
+
+        return getattr(real, name)
+
+    def count_directory_files(self, directory, recursive=True):
+        return 5
+
+
+def _recorder(name, calls):
+    def record(*args, **kwargs):
+        calls.setdefault("learning", []).append((name, args))
+
+    return record
+
+
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        ("blocked", "rate_limit"),
+        ("repeated_failure", "rate_limit"),
+        ("empty_list", "rate_limit"),
+        ("http_429", "short_rate"),
+        ("login_required", "auth"),
+        ("network", "network"),
+        ("search_ignored", ""),
+    ],
+)
+def test_error_kind_mapping(code, expected):
+    assert gdl_executor._dcinside_error_kind([{"code": code, "message": "x"}]) == expected
+
+
+def test_learned_pace_becomes_the_collect_interval(monkeypatch):
+    result, calls = _run(
+        monkeypatch,
+        {"ok": True, "errors": [], "downloaded": 1, "new_posts": 1, "pages": 1},
+    )
+    # 프로파일이 학습한 밴드가 그대로 목록/게시물 요청 간격이 된다.
+    assert calls["sleep_request"] == (1.75, 3.25)
+    assert calls["max_pages"] == 0
+    assert result["ok"] is True
+
+
+def test_item_sleep_request_slower_than_band_wins(monkeypatch):
+    _, calls = _run(
+        monkeypatch,
+        {"ok": True, "errors": [], "downloaded": 0, "pages": 1},
+        sleep_request=[4.0, 6.0],
+    )
+    assert calls["sleep_request"] == (4.0, 6.0)
+
+
+def test_block_reports_rate_limit_and_teaches_the_profile(monkeypatch):
+    result, calls = _run(
+        monkeypatch,
+        {
+            "ok": False,
+            "errors": [{"code": "blocked", "message": "디시가 요청을 차단했습니다"}],
+            "downloaded": 0,
+            "pages": 3,
+        },
+    )
+    assert result["rate_limited"] is True
+    learned = dict(calls.get("learning") or [])
+    # 한도 초과는 프로파일 학습으로 넘어가야 다음 실행의 간격이 늘어난다.
+    assert learned["_db_apply_rate_limit"] == (10, "rate_limit", 275)
+    assert "_db_egress_pressure" in learned
+
+
+def test_success_records_recovery_for_the_profile(monkeypatch):
+    result, calls = _run(
+        monkeypatch,
+        {"ok": True, "errors": [], "downloaded": 4, "new_posts": 2, "pages": 2},
+    )
+    learned = dict(calls.get("learning") or [])
+    assert result["rate_limited"] is False
+    assert "_db_record_recovery" in learned
+    assert "_db_egress_success" in learned
+
+
+def test_login_page_locks_the_profile(monkeypatch):
+    _, calls = _run(
+        monkeypatch,
+        {"ok": False, "errors": [{"code": "login_required", "message": "로그인 필요"}], "downloaded": 0},
+    )
+    learned = dict(calls.get("learning") or [])
+    assert "_db_lock_profile" in learned
+
+
+def test_without_profile_no_learning_runs(monkeypatch):
+    result, calls = _run(
+        monkeypatch,
+        {"ok": False, "errors": [{"code": "blocked", "message": "차단"}], "downloaded": 0},
+        profile=None,
+    )
+    assert "learning" not in calls
+    assert result["rate_limited"] is True

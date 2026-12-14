@@ -760,22 +760,22 @@ GALLOG_PAGE = """
 """
 
 
-def _list_rows(numbers, day="2026-12-14 14:40:57"):
+def _list_rows(numbers, day="2026-12-14 14:40:57", subject="일반", nick="Shiron", uid="eevee2679"):
     rows = []
     for no in numbers:
         rows.append(
             """
 <tr class="ub-content us-post" data-no="{no}" data-type="icon_pic">
   <td class="gall_num">{no}</td>
-  <td class="gall_subject">일반</td>
+  <td class="gall_subject">{subject}</td>
   <td class="gall_tit ub-word"><a href="/board/view/?id=furry&no={no}"><b>글 {no}</b></a></td>
-  <td class="gall_writer ub-writer" data-nick="Shiron" data-uid="eevee2679" data-ip="">
+  <td class="gall_writer ub-writer" data-nick="{nick}" data-uid="{uid}" data-ip="">
   <td class="gall_date" title="{day}">26.12.14</td>
   <td class="gall_count">10</td>
   <td class="gall_recommend">1</td>
 </tr>
 """.format(
-                no=no, day=day
+                no=no, day=day, subject=subject, nick=nick, uid=uid
             )
         )
     return "<table>" + "".join(rows) + "</table>"
@@ -1349,9 +1349,9 @@ def _notice_row(no, day):
 """.format(no=no, day=day)
 
 
-def _list_page(numbers, day="2026-12-14 14:40:57", notices=()):
+def _list_page(numbers, day="2026-12-14 14:40:57", notices=(), **row_options):
     """게시물 행 + 공지 행이 섞인 목록 페이지."""
-    page = _list_rows(numbers, day)
+    page = _list_rows(numbers, day, **row_options)
     for no, notice_day in notices:
         page = page.replace("<table>", "<table>" + _notice_row(no, notice_day), 1)
     return page
@@ -1401,7 +1401,7 @@ def test_collect_walks_past_six_pages_until_cutoff(tmp_path, monkeypatch):
     assert not any("page=9" in url for url in urls)
     assert result["scanned"] == 400
     assert result["downloaded"] == 0
-    assert result["max_pages"] == dcinside.HARD_MAX_PAGES
+    assert result["max_pages"] == dcinside.RUNAWAY_MAX_PAGES
 
 
 def test_collect_notice_rows_do_not_stop_paging(tmp_path, monkeypatch):
@@ -1459,8 +1459,8 @@ def test_collect_full_run_skips_notices_and_ends_on_last_page(tmp_path, monkeypa
     assert any("page=2" in url for url in urls)
     assert not any("no=320296" in url or "no=2064307" in url for url in urls)
     assert result["scanned"] == 54
-    assert result["max_pages"] == dcinside.HARD_MAX_PAGES
-    assert "안전 상한" not in (result.get("note") or "")
+    assert result["max_pages"] == dcinside.RUNAWAY_MAX_PAGES
+    assert "폭주 방지선" not in (result.get("note") or "")
 
 
 def test_collect_stops_when_the_same_page_repeats(tmp_path, monkeypatch):
@@ -1491,8 +1491,8 @@ def test_collect_stops_when_the_same_page_repeats(tmp_path, monkeypatch):
     assert "반복" in (result["note"] or "")
 
 
-def test_page_cap_defaults_follow_date_range(tmp_path, monkeypatch):
-    """증분은 날짜 기준까지(HARD), 날짜 기준이 없는 수집은 기본 상한."""
+def test_page_cap_is_only_a_runaway_guard(tmp_path, monkeypatch):
+    """날짜 기준 유무와 관계없이 범위 상한은 없다. 남는 것은 폭주 방지선뿐이다."""
     page = _list_page(range(6001, 6002))
     session = FakeSession([("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=page))])
     monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
@@ -1504,8 +1504,120 @@ def test_page_cap_defaults_follow_date_range(tmp_path, monkeypatch):
     without_cutoff = dcinside.collect(
         {"site": "dcinside", "key": "furry"}, str(tmp_path), sleep_request=(0, 0)
     )
-    assert with_cutoff["max_pages"] == dcinside.HARD_MAX_PAGES
-    assert without_cutoff["max_pages"] == dcinside.DEFAULT_MAX_PAGES
+    assert with_cutoff["max_pages"] == dcinside.RUNAWAY_MAX_PAGES
+    assert without_cutoff["max_pages"] == dcinside.RUNAWAY_MAX_PAGES
+    assert dcinside.RUNAWAY_MAX_PAGES >= 200_000
+
+
+def test_post_selected_matches_subject_and_author():
+    """목록 역스캔의 로컬 필터: 말머리와 작성자를 함께 본다."""
+    filters = dcinside.collection_filters(
+        {
+            "config": {"filter_subject": "창작", "filter_author": "fer1597"},
+        }
+    )
+    assert filters["subject"] == ["창작"]
+    assert filters["author"] == ["fer1597"]
+    # 고정 아이디가 없어도 닉네임·IP 로 같은 작성자를 찾는다.
+    assert dcinside.post_selected({"subject": "창작", "uid": "fer1597"}, filters)
+    by_nick = dcinside.collection_filters({"config": {"filter_author": "어스름빛"}})
+    assert dcinside.post_selected({"subject": "일반", "nick": "어스름빛"}, by_nick)
+    by_ip = dcinside.collection_filters({"config": {"filter_author": "118.235"}})
+    assert dcinside.post_selected({"subject": "일반", "nick": "ㅇㅇ", "ip": "118.235"}, by_ip)
+    # 말머리가 다르거나 다른 작성자면 걸러진다.
+    assert not dcinside.post_selected({"subject": "일반", "uid": "fer1597"}, filters)
+    assert not dcinside.post_selected({"subject": "창작", "uid": "someone"}, filters)
+    # 필터가 없으면 전부 통과.
+    assert dcinside.post_selected({"subject": "일반"}, dcinside.collection_filters({}))
+
+
+def test_collect_filters_rows_but_walks_to_the_last_page(tmp_path, monkeypatch):
+    """갤러리 목록을 끝까지 훑되 필터에 맞는 글만 받는다.
+
+    검색으로는 닿지 않는 과거 글을 목록 역스캔으로 찾는 경로다. 필터에 걸린 행이
+    있어도 페이지 진행은 멈추지 않아야 한다.
+    """
+    page_one = _list_page(range(7002, 7051))  # 일반 / 다른 작성자
+    page_one = page_one.replace(
+        "<table>",
+        "<table>"
+        + _list_rows([7001], subject="창작", nick="어스름빛", uid="fer1597").replace(
+            "<table>", ""
+        ).replace("</table>", ""),
+        1,
+    )
+    page_two = _list_page(range(8001, 8050), day="2026-12-01 10:00:00")
+    session = FakeSession(
+        [
+            ("page=2", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=2", text=page_two)),
+            ("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=page_one)),
+            ("no=7001", FakeResponse("https://gall.dcinside.com/mgallery/board/view/?id=furry&no=7001", text=VIEW_PAGE)),
+            ("download.php", FakeResponse("https://image.dcinside.com/download.php", content=b"\xff\xd8" + b"0" * 500)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {
+            "site": "dcinside",
+            "key": "furry",
+            "url": "https://gall.dcinside.com/mgallery/board/lists/?id=furry",
+            "config": {"filter_subject": "창작", "filter_author": "어스름빛"},
+        },
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=0,
+    )
+    urls = [call["url"] for call in session.calls]
+    assert any("page=2" in url for url in urls)
+    view_calls = [url for url in urls if "/board/view/" in url]
+    assert view_calls and all("no=7001" in url for url in view_calls)
+    assert result["filtered"] == 98
+    assert result["pages"] == 2
+    assert result["new_posts"] == 1
+
+
+def test_collect_paces_list_pages(tmp_path, monkeypatch):
+    """목록 페이지 요청 사이에도 학습된 간격을 둔다(수천 장을 연속으로 두드리지 않게)."""
+    waited = []
+
+    def fake_sleep(sleep_request, cancelled):
+        waited.append(tuple(sleep_request or ()))
+        return True
+
+    page_one = _list_page(range(9001, 9051))
+    page_two = _list_page(range(9101, 9150), day="2026-12-01 10:00:00")
+    session = FakeSession(
+        [
+            ("page=2", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=2", text=page_two)),
+            ("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=page_one)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    monkeypatch.setattr(dcinside, "_sleep_between", fake_sleep)
+    _seed_files(tmp_path, list(range(9001, 9051)) + list(range(9101, 9150)))
+
+    dcinside.collect(
+        {"site": "dcinside", "key": "furry"},
+        str(tmp_path),
+        sleep_request=(1.5, 2.5),
+        max_pages=0,
+    )
+    # 페이지 사이(그리고 페이지 안) 간격은 넘겨받은 학습 밴드를 그대로 쓴다.
+    assert waited and set(waited) == {(1.5, 2.5)}
+
+
+def test_describe_command_shows_local_filters():
+    command = dcinside.describe_command(
+        {
+            "site": "dcinside",
+            "url": "https://gall.dcinside.com/mgallery/board/lists/?id=furry",
+            "config": {"filter_subject": "창작", "filter_author": "어스름빛"},
+        },
+        "D:/x",
+    )
+    assert "--filter" in command
+    assert "말머리=창작" in " ".join(command)
+    assert "작성자=어스름빛" in " ".join(command)
 
 def test_parse_day_reads_gallery_list_formats():
     """목록 날짜 칸은 `26/12/14`·`13:22` 꼴이다. 못 읽으면 증분 컷오프가 안 걸린다."""
@@ -1655,3 +1767,69 @@ def test_collect_treats_empty_200_as_throttling(tmp_path, monkeypatch):
     assert len(session.calls) == 3
     assert result["errors"][0]["code"] == "network"
     assert "빈 응답" in result["errors"][0]["message"]
+
+
+def test_collect_resumes_from_cursor_after_head_pages(tmp_path, monkeypatch):
+    """이어받은 역스캔은 1페이지(새 글)를 먼저 보고 깊은 페이지로 건너뛴다."""
+    page_one = _list_page(range(11001, 11051))
+    page_two = _list_page(range(11101, 11151), day="2026-12-13 10:00:00")
+    deep = _list_page(range(21001, 21051), day="2024-05-01 10:00:00")
+    session = FakeSession(
+        [
+            ("page=101", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=101", text=deep)),
+            ("page=2", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=2", text=page_two)),
+            ("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=page_one)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(tmp_path, list(range(11001, 11051)) + list(range(11101, 11151)) + list(range(21001, 21051)))
+
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"},
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=0,
+        resume_page=101,
+    )
+    urls = [call["url"] for call in session.calls]
+    pages = [int(url.split("page=")[1].split("&")[0]) for url in urls if "page=" in url]
+    assert pages[:3] == [1, 2, 101]
+    assert 3 not in pages
+    # 예산 없이 끝까지 가지 않고, 깊은 페이지가 마지막(49건)이라 거기서 멈춘다.
+    assert result["reached_end"] is True
+    assert result["next_page"] == 0
+
+
+def test_collect_page_budget_reports_next_page(tmp_path, monkeypatch):
+    """한 실행이 훑을 페이지 수를 정하면 그만큼만 내려가고 다음 페이지를 알려준다."""
+    routes = []
+    for page in range(1, 6):
+        numbers = range(12000 - (page - 1) * 50, 12000 - (page - 1) * 50 - 50, -1)
+        routes.append(
+            (
+                "page=%d" % page,
+                FakeResponse(
+                    "https://gall.dcinside.com/board/lists/?id=furry&page=%d" % page,
+                    text=_list_rows(numbers),
+                ),
+            )
+        )
+    routes.append(
+        ("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=_list_rows(range(12000, 11950, -1))))
+    )
+    session = FakeSession(routes)
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(tmp_path, list(range(11801, 12001)))
+
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"},
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=0,
+        page_budget=2,
+    )
+    assert result["pages"] == 2
+    assert result["budget_exhausted"] is True
+    assert result["next_page"] == 3
+    assert result["reached_end"] is False
+    assert "이어집니다" in (result["note"] or "")
