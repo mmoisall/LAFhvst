@@ -41,6 +41,7 @@ from sqlalchemy import select
 
 from . import (
     browser_manager,
+    dcinside,
     dpi_relay,
     error_logger,
     gdl_executor,
@@ -1014,6 +1015,23 @@ async def run_source(source_id: int, *, trigger: str = "scheduler") -> dict:
     plan = next_pass(state, started, settings)
     if plan is None:
         return {"source_id": int(source_id), "status": "skipped", "reason": "not_due"}
+
+    # 디시는 gallery-dl 추출기에 목록 기능이 없다(게시물 목록·갤로그·검색 모두). 앱이
+    # 직접 훑는 사이트라 `-J` 목록 조회는 매번 "Unsupported URL" 로 실패하고 예산만 쓴다.
+    # 요청을 보내기 전에 감사할 방법이 없는 사이트로 표시하고, 쿨다운이 지나 다시
+    # 후보가 되면 그때 다시 표시한다(매 틱 DB 를 건드리지 않는다).
+    if dcinside.is_dcinside(site):
+        await asyncio.to_thread(
+            _set_source_audit,
+            int(source_id),
+            audit_state="unsupported",
+            audit_unsupported_at=started,
+        )
+        return {
+            "source_id": int(source_id),
+            "status": "skipped",
+            "reason": "internal_collector",
+        }
 
     # 비교 대상(로컬 색인)부터 확인한다. 색인이 비어 있으면 원격 목록을 받아도
     # 판정할 게 없으므로 요청을 쓰기 전에 걸러야 한다 — 40개 소스가 매 틱 후보

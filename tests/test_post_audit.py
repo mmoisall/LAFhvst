@@ -938,6 +938,64 @@ def test_run_source_skips_source_without_local_posts(tmp_path, monkeypatch):
             session.close()
 
 
+def test_run_source_skips_site_collected_internally(tmp_path, monkeypatch):
+    """앱이 직접 훑는 사이트(디시)는 gallery-dl 목록 조회를 시도하지 않는다.
+
+    gallery-dl 의 dcinside 추출기는 목록을 못 주므로 요청만 쓰고 "감사 실패" 경고를
+    남긴다. 감사할 방법이 없는 사이트로 표시해 두고 그 요청을 아예 보내지 않는다.
+    """
+    import asyncio
+
+    session = _session()
+    try:
+        source = models.create_source(
+            session,
+            {
+                "name": "dc-skip",
+                "url": "https://gall.dcinside.com/mgallery/board/lists/?id=furry",
+                "site": "dcinside",
+                "key": "furry",
+                "cyc_option": 1,
+            },
+        )
+        source_id = int(source["id"])
+    finally:
+        session.close()
+
+    calls = []
+
+    async def fake_list(url, **kwargs):
+        calls.append(url)
+        return {"ok": True, "requests": 1, "payload": [], "errors": []}
+
+    monkeypatch.setattr(gdl_executor, "list_source_posts", fake_list)
+
+    try:
+        result = asyncio.run(post_audit.run_source(source_id, trigger="test"))
+
+        assert result["status"] == "skipped"
+        assert result["reason"] == "internal_collector"
+        assert calls == []
+
+        state = post_audit._source_audit_state(source_id)
+        assert state["audit_state"] == "unsupported"
+        assert state["audit_unsupported_at"] is not None
+
+        # 쿨다운 동안은 후보에서 빠지므로 다음 호출은 요청 전에 끝난다.
+        again = asyncio.run(post_audit.run_source(source_id, trigger="test"))
+        assert again["reason"] == "not_due"
+        assert calls == []
+    finally:
+        session = _session()
+        try:
+            row = session.get(models.Source, source_id)
+            if row is not None:
+                session.delete(row)
+            session.commit()
+        finally:
+            session.close()
+
+
 def _clear_egress(site):
     session = _session()
     try:
