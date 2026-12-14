@@ -4,8 +4,11 @@
   같은 폴더를 계속 가리킨다. 그래서 트위터에서는 이름 고정(pin)을 쓰지 않는다.
 - 그 외 사이트: ``site - directory_key - name``. ``sources.folder_name``(pin)이 있으면
   계산을 건너뛰고 그 이름을 그대로 쓴다(파일 이동 없이 참조만 고정).
+- 디시인사이드: 이름을 ``닉네임(고정 아이디)`` 로 학습한다. 닉네임은 바뀌지만
+  ``user.id`` 는 고정이라 폴더가 갈라지지 않는다.
 """
 
+import json
 import os
 
 import pytest
@@ -144,3 +147,62 @@ def test_source_to_dict_exposes_pin_to_collector(session):
 
     assert payload["folder_name"] == PINNED
     assert os.path.basename(payload["download_directory"]) == PINNED
+
+
+def _write_metadata(directory, payload, name="item.json"):
+    meta = os.path.join(directory, utils.METADATA_DIRNAME)
+    os.makedirs(meta, exist_ok=True)
+    path = os.path.join(meta, name)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False)
+    return path
+
+
+def test_dcinside_title_puts_fixed_user_id_after_nick(tmp_path):
+    _write_metadata(
+        str(tmp_path),
+        {
+            "category": "dcinside",
+            "user": {"name": "어스름빛", "id": "fer1597"},
+            "display_name": "어스름빛",
+            "title": "그림",
+        },
+    )
+
+    title = utils.item_title_from_directory(str(tmp_path))
+
+    assert title == "어스름빛(fer1597)"
+    name = utils.download_directory_name({"site": "dcinside", "key": "furry", "name": title})
+    assert name == "dcinside - furry - 어스름빛(fer1597)"
+
+
+def test_dcinside_title_keeps_nick_when_id_is_the_nick(tmp_path):
+    _write_metadata(
+        str(tmp_path),
+        {"category": "dcinside", "user": {"name": "ㅇㅇ", "id": "ㅇㅇ"}, "display_name": "ㅇㅇ"},
+    )
+
+    assert utils.item_title_from_directory(str(tmp_path)) == "ㅇㅇ"
+
+
+def test_dcinside_title_keeps_ip_for_anonymous_writer(tmp_path):
+    """고정 아이디가 없으면 IP 가 유일한 구분자다. 없으면 서로 다른 작성자가 한 폴더로 뭉친다."""
+    _write_metadata(
+        str(tmp_path),
+        {
+            "category": "dcinside",
+            "user": {"name": "ㅇㅇ", "id": "ㅇㅇ", "ip": "118.235"},
+            "display_name": "ㅇㅇ",
+        },
+    )
+
+    assert utils.item_title_from_directory(str(tmp_path)) == "ㅇㅇ(118.235)"
+
+
+def test_other_sites_keep_display_name_only(tmp_path):
+    _write_metadata(
+        str(tmp_path),
+        {"category": "twitter", "user": {"name": "GAMOU", "id": "1695494457855270912"}},
+    )
+
+    assert utils.item_title_from_directory(str(tmp_path)) == "GAMOU"

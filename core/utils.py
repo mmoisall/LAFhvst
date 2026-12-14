@@ -156,6 +156,11 @@ def is_loopback(host) -> bool:
 
 
 METADATA_DIRNAME = ".metadata"
+# 갤러리 뷰어가 소스 폴더 안에 만드는 축소본 캐시. 원본과 같은 트리에 있지만 수집물이
+# 아니고, 파일명이 원본에서 파생돼(`a.jpg` → `a.jpg.jpg`) 게시물 ID 추출에 실패한다.
+# 색인·폴더 집계·대체경로 동기화가 이 폴더를 원본으로 세면 같은 작품이 두 게시물이 된다.
+THUMBS_DIRNAME = "laf_gallery_thumbs"
+EXCLUDED_DIRNAMES = frozenset({METADATA_DIRNAME, THUMBS_DIRNAME})
 
 
 def list_image_files(directory: str, limit: int | None = None) -> list[dict]:
@@ -174,7 +179,7 @@ def list_image_files(directory: str, limit: int | None = None) -> list[dict]:
         return items[:limit] if limit else list(items)
     entries: list[dict] = []
     for root, dirs, files in os.walk(directory):
-        dirs[:] = [d for d in dirs if d != METADATA_DIRNAME]
+        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRNAMES]
         for name in files:
             lowered = name.lower()
             if lowered.endswith(".part") or lowered.endswith(".json.tmp"):
@@ -209,7 +214,7 @@ def directory_has_image(directory: str) -> bool:
             return cached[1]
     found = False
     for root, dirs, files in os.walk(directory):
-        dirs[:] = [d for d in dirs if d != METADATA_DIRNAME]
+        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRNAMES]
         for name in files:
             lowered = name.lower()
             if lowered.endswith(".part") or lowered.endswith(".json.tmp"):
@@ -234,7 +239,7 @@ _DIR_COUNT_TTL = 10.0
 def _walk_directory_files(directory: str) -> int:
     count = 0
     for _root, dirs, files in os.walk(directory):
-        dirs[:] = [d for d in dirs if d != METADATA_DIRNAME]
+        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRNAMES]
         for name in files:
             lowered = name.lower()
             if lowered.endswith(".part") or lowered.endswith(".json.tmp"):
@@ -563,7 +568,7 @@ def newest_file_mtime(directory: str, exclude_suffixes=(".info.json",)) -> datet
     newest = None
     fallback = None
     for root, dirs, files in os.walk(directory):
-        dirs[:] = [d for d in dirs if d != METADATA_DIRNAME]
+        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRNAMES]
         for name in files:
             if name.endswith(".part") or name.endswith(".json.tmp"):
                 continue
@@ -710,11 +715,41 @@ def _clean_title(value, limit=80):
     return text[:limit]
 
 
+_DCINSIDE_CATEGORY = "dcinside"
+
+
+def _dcinside_author_title(data: dict) -> str | None:
+    """디시 메타데이터의 작성자 이름을 ``닉네임(아이디)`` 로 만든다.
+
+    닉네임은 바뀌지만 ``user.id`` 는 고정이므로, 닉네임만 이름으로 쓰면 같은 사람이
+    여러 폴더로 갈라진다. 다른 사이트는 ``user.id`` 가 숫자 덩어리(트위터 등)라
+    이름에 붙이지 않는다.
+    """
+    if str(data.get("category") or "").strip().lower() != _DCINSIDE_CATEGORY:
+        return None
+    user = data.get("user") if isinstance(data.get("user"), dict) else {}
+    nick = _clean_title(user.get("name"), 50) or _clean_title(data.get("display_name"), 50)
+    if not nick:
+        return None
+    uid = _clean_title(user.get("id"), 24)
+    if not uid or uid == nick:
+        # 고정 아이디가 없는 글은 IP 가 유일한 구분자다. 디시는 IP 앞 두 자리만 주고
+        # (`118.235`), 이걸 빼면 서로 다른 익명 작성자가 모두 `ㅇㅇ` 한 폴더로 뭉친다.
+        ip = _clean_title(user.get("ip"), 24)
+        if ip and ip != nick:
+            return _clean_title("%s(%s)" % (nick, ip))
+        return nick
+    return _clean_title("%s(%s)" % (nick, uid))
+
+
 def title_from_info(info_path):
     """info.json 에서 아이템 이름으로 쓸 title 을 뽑는다(작성자 표시명 우선)."""
     data = _read_info_json(info_path)
     if not isinstance(data, dict):
         return None
+    dcinside_author = _dcinside_author_title(data)
+    if dcinside_author:
+        return dcinside_author
     for field in _TITLE_SOURCE_FIELDS:
         value = data.get(field)
         if isinstance(value, dict):
@@ -776,7 +811,7 @@ def list_media_events(directory: str, cluster_minutes: float = 5.0) -> list[date
         return []
     moments: list[datetime] = []
     for root, dirs, files in os.walk(directory):
-        dirs[:] = [d for d in dirs if d != METADATA_DIRNAME]
+        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRNAMES]
         for name in files:
             lowered = name.lower()
             if lowered.endswith(".part") or lowered.endswith(".json.tmp"):

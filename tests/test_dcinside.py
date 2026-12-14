@@ -1,0 +1,1657 @@
+"""디시인사이드 갤러리 수집 계약 테스트.
+
+실제 HTTP는 쓰지 않는다. 목록/게시물 HTML 파싱, 파일명 규약, 중복 스킵,
+Referer 를 붙인 다운로드, `.metadata` 작성까지만 계약으로 고정한다.
+"""
+
+import datetime
+import json
+import os
+
+import pytest
+
+from core import dcinside, post_index
+
+LIST_PAGE = """
+<table>
+<tr class="ub-content ">
+  <td class="gall_num" style="height:25px;">-</td>
+  <td class="gall_subject"><b>AD</b></td>
+  <td class="gall_tit ub-word"><a href="https://link.coupang.com/a/x"><b>광고</b></a></td>
+  <td class="gall_writer ub-writer" user_name="운영자"><b>운영자</b></td>
+  <td class="gall_date">26/12/14</td>
+  <td class="gall_count">-</td>
+  <td class="gall_recommend">-</td>
+</tr>
+<tr class="ub-content us-post" data-no="100" data-type="icon_pic" >
+  <td class="gall_num">100</td>
+  <td class="gall_subject">일반</td>
+  <td class="gall_tit ub-word">
+    <a href="/mgallery/board/view/?id=furry&no=100&page=1"><em class="icon_img icon_pic"></em><b>그림 &amp; 낙서</b></a>
+    <a class="reply_numbox" href="https://gall.dcinside.com/x"><span class="reply_num">[12]</span></a>
+  </td>
+  <td class="gall_writer ub-writer" data-nick="Shiron" data-uid="eevee2679" data-ip="">
+    <b>Shiron</b>
+  </td>
+  <td class="gall_date" title="2026-12-14 14:40:57">26.12.14</td>
+  <td class="gall_count">133</td>
+  <td class="gall_recommend">7</td>
+</tr>
+</table>
+"""
+
+VIEW_PAGE = """
+<article>
+  <div class="gall_writer ub-writer" data-nick="Shiron" data-uid="eevee2679" data-ip="">
+  <h3><span class="title_subject">팜술 (2)</span></h3>
+  <span class="gall_date" title="2026-12-14 14:40:57">2026.12.14 14:40:57</span>
+  <div class="write_div" id="write_div">
+    <p>본문</p>
+    <img src="https://dcimg6.dcinside.co.kr/viewimage.php?id=abc&no=def">
+  </div>
+  <div class="gall_reply">
+  <ul class="appending_file" style="display:;">
+    <li><a href="https://image.dcinside.com/download.php?no=abc&amp;f_no=01a2-87b6.jpg" class="filename">01a2-87b6.jpg</a></li>
+    <li><a href="https://image.dcinside.com/download.php?no=abc&amp;f_no=01a2-8900.png" class="filename">01a2-8900.png</a></li>
+  </ul>
+</article>
+"""
+
+
+class FakeResponse:
+    def __init__(self, url, status=200, text="", content=b"", headers=None):
+        self.url = url
+        self.status_code = status
+        self.text = text
+        self.content = content
+        self.headers = headers or {}
+
+
+class FakeSession:
+    """requests.Session 대역. 호출 기록을 남겨 Referer 를 검증한다."""
+
+    def __init__(self, routes):
+        self.routes = routes
+        self.calls = []
+
+    def get(self, url, headers=None, timeout=None, **kwargs):
+        self.calls.append({"url": url, "headers": headers or {}})
+        for pattern, response in self.routes:
+            if pattern in url:
+                return response(url) if callable(response) else response
+        return FakeResponse(url, status=404)
+
+    @property
+    def cookies(self):
+        return {}
+
+
+def test_parse_list_page_reads_posts_and_skips_ads():
+    posts = dcinside.parse_list_page(LIST_PAGE)
+    assert len(posts) == 1
+    post = posts[0]
+    assert post["no"] == "100"
+    assert post["title"] == "그림 & 낙서"
+    assert post["comments"] == 12
+    assert post["posted"] == datetime.datetime(2026, 12, 14, 14, 40, 57)
+    assert post["nick"] == "Shiron"
+    assert post["uid"] == "eevee2679"
+    assert post["views"] == 133
+    assert post["recommend"] == 7
+    assert post["type"] == "icon_pic"
+
+
+def test_parse_view_page_prefers_attachments():
+    page = dcinside.parse_view_page(VIEW_PAGE)
+    assert page["title"] == "팜술 (2)"
+    assert page["posted"] == datetime.datetime(2026, 12, 14, 14, 40, 57)
+    assert page["nick"] == "Shiron"
+    assert [item["name"] for item in page["attachments"]] == ["01a2-87b6.jpg", "01a2-8900.png"]
+    assert page["attachments"][0]["url"].endswith("no=abc&f_no=01a2-87b6.jpg")
+    assert page["inline"] == ["https://dcimg6.dcinside.co.kr/viewimage.php?id=abc&no=def"]
+
+
+def test_parse_view_page_inline_when_no_attachment():
+    html = VIEW_PAGE.split('<ul class="appending_file"')[0] + "</article>"
+    page = dcinside.parse_view_page(html)
+    assert page["attachments"] == []
+    assert page["inline"] and page["inline"][0].startswith("https://dcimg6.dcinside.co.kr/")
+
+
+def test_parse_view_page_skips_scripts_and_nested_divs():
+    """현행 마크업은 `write_div` 뒤에 `gall_reply` 가 오지 않는다. 종료 지점을 짐작하면
+    뒤따르는 스크립트 템플릿(`dc official App` 문구)까지 본문으로 삼킨다."""
+    html = """
+<article>
+  <h3 class="title ub-word">
+    <span class="title_headtext">[일반]</span> <span class="title_subject">본문제목</span><span class="title_device"><em class="blind">앱에서 작성</em></span></h3>
+  <div class="gall_writer ub-writer" data-nick="어스름빛" data-uid="fer1597" data-ip="">
+  <span class="gall_date" title="2026-12-13 10:02:05">26.12.13</span>
+  <div class="write_div" style="overflow:hidden;">
+    <p style="text-align:left;"></p><div><img src="https://dcimg6.dcinside.co.kr/viewimage.php?id=abc&no=1"></div>
+    <div><p>본문 첫 줄</p></div>
+  </div>
+  <script>var tpl = "dc official App if(window.OutLink){";</script>
+  <div class="ad">광고</div>
+</article>
+"""
+    page = dcinside.parse_view_page(html)
+    assert page["title"] == "본문제목"
+    assert page["body"] == "본문 첫 줄"
+    assert "OutLink" not in page["body"]
+    assert page["inline"] == ["https://dcimg6.dcinside.co.kr/viewimage.php?id=abc&no=1"]
+
+
+def test_build_filename_parses_back_with_app_convention():
+    name = dcinside.build_filename(
+        datetime.datetime(2026, 12, 14, 14, 40, 57), "Shi/ron (2)", "2853323", 1, "팜술 (2)/x", "JPG"
+    )
+    parsed = post_index.parse_filename(name)
+    assert parsed["post_id"] == "2853323"
+    assert parsed["posted_at"] == datetime.datetime(2026, 12, 14, 14, 40, 57)
+    assert parsed["author"] == "Shiron 2"
+    assert parsed["site"] == "dcinside"
+    assert name.endswith(".jpg")
+    assert "(" not in name.split("- 2853323")[1].rsplit("(", 1)[1]
+
+
+def test_build_filename_keeps_original_attachment_name_inside_parens():
+    name = dcinside.build_filename(
+        datetime.datetime(2026, 12, 14, 14, 40, 57),
+        "Shiron",
+        "2853323",
+        2,
+        "팜술 (2)/x",
+        "jpg",
+        "IMG_0500 (1).JPG",
+    )
+    assert "IMG_0500 1" in name
+    assert name.count("(") == 1 and name.endswith(").jpg")
+    # 원본 이름을 붙여도 앱 규약 파서는 그대로 읽어야 한다(색인·중복 판정이 여기 걸린다).
+    parsed = post_index.parse_filename(name)
+    assert parsed["post_id"] == "2853323"
+    assert parsed["author"] == "Shiron"
+    assert parsed["site"] == "dcinside"
+
+
+def test_build_filename_ignores_original_equal_to_title():
+    name = dcinside.build_filename(None, "ㅇㅇ", "1", 1, "팜술", "jpg", "팜술.png")
+    assert name.endswith("(팜술).jpg")
+    assert " - 팜술 - 팜술" not in name
+
+
+def test_build_filename_keeps_full_uuid_attachment_name():
+    # DC 이미지 첨부의 "원본 첨부파일" 이름은 UUID 다. 중간에서 자르면 원문과 대조할 수
+    # 없으므로 첨부 이름은 통째로 남고 제목 쪽이 줄어야 한다.
+    uuid = "01a26c61-b5f7-73d4-b186-c4a3a050ffe1"
+    name = dcinside.build_filename(
+        datetime.datetime(2026, 12, 13, 7, 31, 11),
+        "어스름빛",
+        "2852646",
+        1,
+        "꺼져라앗-★(중성마녀 톤으로)",
+        "jpg",
+        uuid + ".jpg",
+    )
+    assert uuid in name
+    inner = name.split("- 2852646-1(", 1)[1][: -len(").jpg")]
+    assert len(inner) <= 90
+    assert inner.endswith(uuid)
+    assert post_index.parse_filename(name)["post_id"] == "2852646"
+
+
+def test_attachment_name_prefers_real_filename():
+    url = "https://image.dcinside.com/download.php?no=abc&f_no=deadbeef"
+    assert dcinside._attachment_name(url, "IMG_0500.jpg") == "IMG_0500.jpg"
+    # 확장자가 붙은 쪽이 원본 이름이다. 해시 f_no 는 확장자가 없어 밀린다.
+    real = "https://image.dcinside.com/download.php?no=abc&f_no=IMG_0500.jpg"
+    assert dcinside._attachment_name(real, "IMG_0500.jpg") == "IMG_0500.jpg"
+    # 스크립트 이름은 파일명이 아니다.
+    assert dcinside._attachment_name("https://image.dcinside.com/download.php?no=abc", "") == ""
+
+
+def test_site_url_maps_dcinside():
+    from core import site_url
+
+    assert site_url.make_url("dcinside", "furry") == "https://gall.dcinside.com/board/lists/?id=furry"
+    assert site_url.url_to_site_key("https://gall.dcinside.com/board/lists/?id=furry&page=2") == (
+        "dcinside",
+        "furry",
+    )
+    assert site_url.url_to_site_key(
+        "https://gall.dcinside.com/mgallery/board/view/?id=furry&no=1"
+    ) == ("dcinside", "furry")
+    assert site_url.normalize_site("gall.dcinside.com") == "dcinside"
+    assert site_url.gdl_categories("dcinside") == ["dcinside"]
+
+
+def test_resolve_cutoff_accepts_both_forms():
+    assert dcinside.resolve_cutoff("2026-12-13") == datetime.datetime(2026, 12, 13)
+    assert dcinside.resolve_cutoff(None, "2026,12,13,5,6,7") == datetime.datetime(
+        2026, 12, 13, 5, 6, 7
+    )
+    assert dcinside.resolve_cutoff(None, None) is None
+
+
+def test_collect_downloads_with_referer_and_writes_metadata(tmp_path, monkeypatch):
+    image = b"\xff\xd8" + b"0" * 500
+    session = FakeSession(
+        [
+            ("/board/lists/", FakeResponse("https://gall.dcinside.com/mgallery/board/lists/?id=furry&page=1", text=LIST_PAGE)),
+            ("/board/view/", FakeResponse("https://gall.dcinside.com/x", text=VIEW_PAGE)),
+            ("download.php", FakeResponse("https://image.dcinside.com/download.php", content=image)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    lines = []
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry", "url": "https://gall.dcinside.com/board/lists/?id=furry"},
+        str(tmp_path),
+        sleep_request=(0, 0),
+        on_line=lines.append,
+        max_pages=1,
+    )
+    assert result["ok"] is True
+    assert result["downloaded"] == 2
+    assert result["new_posts"] == 1
+    files = sorted(name for name in os.listdir(tmp_path) if name.endswith((".jpg", ".png", ".gif")))
+    assert len(files) == 2
+    assert all(" - Shiron - dcinside - 100-" in name for name in files)
+    # 확장자는 URL(viewimage.php·dccon.php)이 아니라 첨부 이름/바이트로 정한다.
+    assert not any(name.endswith(".php") for name in files)
+    # Referer 는 게시물 URL 이어야 한다. DC 는 없으면 200 + 0바이트로 응답한다.
+    downloads = [call for call in session.calls if "download.php" in call["url"]]
+    assert downloads and all("no=100" in call["headers"].get("Referer", "") for call in downloads)
+    meta_dir = tmp_path / ".metadata"
+    metas = sorted(meta_dir.iterdir())
+    assert len(metas) == 2
+    info = json.loads(metas[0].read_text(encoding="utf-8"))
+    assert info["id"] == 100
+    assert info["post_url"] == "https://gall.dcinside.com/mgallery/board/view/?id=furry&no=100"
+    assert info["user"]["name"] == "Shiron"
+    assert info["date"].startswith("2026-12-14T14:40:57")
+    assert lines and not any(line.startswith("#") for line in lines)
+
+
+def test_sniff_extension_prefers_bytes_over_url():
+    assert dcinside._sniff_extension(b"\xff\xd8\xff\xe0" + b"0" * 64) == "jpg"
+    assert dcinside._sniff_extension(b"\x89PNG\r\n\x1a\n" + b"0" * 64) == "png"
+    assert dcinside._sniff_extension(b"GIF89a" + b"0" * 64) == "gif"
+    assert dcinside._sniff_extension(b"RIFF\x00\x00\x00\x00WEBPVP8 ") == "webp"
+    assert dcinside._sniff_extension(b"\x00\x00\x00\x18ftypmp42") == "mp4"
+    assert dcinside._sniff_extension(b"<?php echo 1; ?>") == ""
+
+
+def test_save_post_records_original_attachment_name(tmp_path):
+    image = b"\xff\xd8" + b"0" * 500
+    detail = {
+        "title": "팜술",
+        "posted": datetime.datetime(2026, 12, 14, 14, 40, 57),
+        "nick": "Shiron",
+        "uid": "eevee2679",
+        "ip": "",
+        "attachments": [
+            {
+                "url": "https://image.dcinside.com/download.php?no=abc&f_no=IMG_0500.jpg",
+                "name": "IMG_0500.jpg",
+            }
+        ],
+        "inline": [],
+    }
+    result = {
+        "downloaded": 0,
+        "failed": 0,
+        "new_posts": 0,
+        "errors": [],
+        "board": "furry",
+        "cancelled": False,
+        "scanned": 0,
+    }
+    dcinside._save_post(
+        FakeSession([("download.php", FakeResponse("https://image.dcinside.com/download.php", content=image))]),
+        str(tmp_path),
+        "furry",
+        "mgallery/",
+        {"no": "100"},
+        detail,
+        result,
+        sleep_request=(0, 0),
+    )
+    assert result["downloaded"] == 1
+    media = [name for name in os.listdir(tmp_path) if name.endswith(".jpg")]
+    assert len(media) == 1
+    assert "IMG_0500" in media[0]
+    # 원본 이름을 붙여도 규약 파서가 게시물 번호를 계속 읽어야 중복 판정이 산다.
+    assert post_index.parse_filename(media[0])["post_id"] == "100"
+    info = json.loads((tmp_path / ".metadata" / (media[0] + ".json")).read_text(encoding="utf-8"))
+    assert info["original_filename"] == "IMG_0500.jpg"
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("", ""),
+        ("attachment; filename=1796745782.jpg", "1796745782.jpg"),
+        ('attachment; filename="IMG_0500.png"', "IMG_0500.png"),
+        ("attachment; filename*=UTF-8''%ED%8C%9C%EC%88%A0.jpg", "팜술.jpg"),
+        ("attachment; filename=", ""),
+    ],
+)
+def test_content_disposition_name_parses_variants(value, expected):
+    assert dcinside._content_disposition_name({"Content-Disposition": value}) == expected
+
+
+def test_save_post_inline_image_uses_response_filename(tmp_path):
+    # 첨부 목록(`appending_file`)이 없는 글은 페이지에 이름이 없다. DC 는 파일 응답
+    # 헤더에 저장 이름을 주므로 그것으로 원본 첨부파일명을 채운다.
+    image = b"\xff\xd8" + b"0" * 500
+    detail = {
+        "title": "겨울싫다 정말",
+        "posted": datetime.datetime(2026, 12, 14, 21, 16, 43),
+        "nick": "통속의뇌속의생각",
+        "uid": "trash512",
+        "ip": "",
+        "attachments": [],
+        "inline": ["https://dcimg6.dcinside.co.kr/viewimage.php?id=abc&no=def"],
+    }
+    result = {
+        "downloaded": 0,
+        "failed": 0,
+        "new_posts": 0,
+        "errors": [],
+        "board": "furry",
+        "cancelled": False,
+        "scanned": 0,
+    }
+    session = FakeSession(
+        [
+            (
+                "viewimage.php",
+                FakeResponse(
+                    "https://dcimg6.dcinside.co.kr/viewimage.php",
+                    content=image,
+                    headers={"Content-Disposition": "attachment; filename=1796745782.jpg"},
+                ),
+            )
+        ]
+    )
+    dcinside._save_post(
+        session,
+        str(tmp_path),
+        "furry",
+        "mgallery/",
+        {"no": "200"},
+        detail,
+        result,
+        sleep_request=(0, 0),
+    )
+    assert result["downloaded"] == 1
+    media = [name for name in os.listdir(tmp_path) if name.endswith(".jpg")]
+    assert len(media) == 1
+    assert "1796745782" in media[0]
+    assert post_index.parse_filename(media[0])["post_id"] == "200"
+    info = json.loads((tmp_path / ".metadata" / (media[0] + ".json")).read_text(encoding="utf-8"))
+    assert info["original_filename"] == "1796745782.jpg"
+
+
+def test_save_post_prefers_page_attachment_name_over_header(tmp_path):
+    image = b"\xff\xd8" + b"0" * 500
+    detail = {
+        "title": "낙써",
+        "posted": datetime.datetime(2026, 12, 9, 4, 52, 22),
+        "nick": "어스름빛",
+        "uid": "fer1597",
+        "ip": "",
+        "attachments": [
+            {
+                "url": "https://image.dcinside.com/download.php?no=abc&f_no=IMG_0524.png",
+                "name": "IMG_0524.png",
+            }
+        ],
+        "inline": [],
+    }
+    result = {
+        "downloaded": 0,
+        "failed": 0,
+        "new_posts": 0,
+        "errors": [],
+        "board": "furry",
+        "cancelled": False,
+        "scanned": 0,
+    }
+    session = FakeSession(
+        [
+            (
+                "download.php",
+                FakeResponse(
+                    "https://image.dcinside.com/download.php",
+                    content=image,
+                    headers={"Content-Disposition": 'attachment; filename="OTHER.png"'},
+                ),
+            )
+        ]
+    )
+    dcinside._save_post(
+        session,
+        str(tmp_path),
+        "furry",
+        "mgallery/",
+        {"no": "201"},
+        detail,
+        result,
+        sleep_request=(0, 0),
+    )
+    media = [name for name in os.listdir(tmp_path) if name.endswith(".png")]
+    assert len(media) == 1
+    # 페이지가 보여 준 이름이 기준이다. 헤더는 이름이 없을 때만 쓰는 보조 수단.
+    assert "IMG_0524" in media[0]
+    assert "OTHER" not in media[0]
+
+
+def test_save_post_skips_already_saved_file(tmp_path):
+    detail = {
+        "title": "팜술",
+        "posted": datetime.datetime(2026, 12, 14, 14, 40, 57),
+        "nick": "Shiron",
+        "attachments": [
+            {"url": "https://image.dcinside.com/download.php?no=abc&f_no=01a2-87b6.jpg", "name": "01a2-87b6.jpg"}
+        ],
+        "inline": [],
+    }
+    name = dcinside.build_filename(
+        detail["posted"], "Shiron", "100", 1, "팜술", "jpg"
+    )
+    (tmp_path / name).write_bytes(b"\xff\xd8" + b"0" * 500)
+    result = {"downloaded": 0, "failed": 0, "new_posts": 0, "errors": [], "board": "furry", "cancelled": False, "scanned": 0}
+    lines = []
+    session = FakeSession([])
+    cancelled = dcinside._save_post(
+        session,
+        str(tmp_path),
+        "furry",
+        "mgallery/",
+        {"no": "100"},
+        detail,
+        result,
+        sleep_request=(0, 0),
+        on_line=lines.append,
+    )
+    assert cancelled is False
+    assert result["downloaded"] == 0
+    assert session.calls == []
+    assert lines and lines[0].startswith("# ")
+
+
+def test_collect_skips_existing_post(tmp_path, monkeypatch):
+    existing = dcinside.build_filename(
+        datetime.datetime(2026, 12, 14, 14, 40, 57), "Shiron", "100", 1, "팜술", "jpg"
+    )
+    (tmp_path / existing).write_bytes(b"\xff\xd8" + b"0" * 500)
+    session = FakeSession(
+        [
+            ("/board/lists/", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=LIST_PAGE)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"},
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert result["ok"] is True
+    assert result["downloaded"] == 0
+    assert result["new_posts"] == 0
+    assert not any("/board/view/" in call["url"] for call in session.calls)
+
+
+def test_collect_rejects_empty_image_payload(tmp_path, monkeypatch):
+    session = FakeSession(
+        [
+            ("/board/lists/", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=LIST_PAGE)),
+            ("/board/view/", FakeResponse("https://gall.dcinside.com/x", text=VIEW_PAGE)),
+            ("download.php", FakeResponse("https://image.dcinside.com/download.php", content=b"")),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"},
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert result["downloaded"] == 0
+    assert result["failed"] == 2
+    assert result["ok"] is False
+    assert not [name for name in os.listdir(tmp_path) if name.endswith((".jpg", ".png"))]
+    assert any("빈 응답" in err["message"] for err in result["errors"])
+
+
+def test_cutoff_stops_paging(tmp_path, monkeypatch):
+    session = FakeSession(
+        [
+            ("/board/lists/", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=LIST_PAGE)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"},
+        str(tmp_path),
+        date_after="2026-12-15",
+        sleep_request=(0, 0),
+        max_pages=3,
+    )
+    assert result["scanned"] == 1
+    assert result["downloaded"] == 0
+    assert result["ok"] is True
+
+
+def test_metadata_indexes_as_post(tmp_path):
+    info = {
+        "category": "dcinside",
+        "id": 100,
+        "title": "팜술",
+        # 본문은 따로 남는다. 색인 제목은 본문이 아니라 제목이어야 한다.
+        "content": "그림그려야디 - dc official App",
+        "date": "2026-12-14T14:40:57",
+        "user": {"name": "Shiron", "id": "eevee2679"},
+        "post_url": "https://gall.dcinside.com/mgallery/board/view/?id=furry&no=100",
+    }
+    media = tmp_path / "2026-12-14 144057 - Shiron - dcinside - 100-1(팜술).jpg"
+    media.write_bytes(b"\xff\xd8" + b"0" * 500)
+    meta = tmp_path / ".metadata" / (media.name + ".json")
+    meta.parent.mkdir(parents=True)
+    meta.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+
+    posts = post_index.iter_source_posts(
+        str(tmp_path),
+        {"id": 1, "site": "dcinside", "key": "furry", "name": "수인 마이너 갤러리"},
+    )
+    assert len(posts) == 1
+    post = posts[0]
+    assert post["site"] == "dcinside"
+    assert post["post_id"] == "100"
+    assert post["post_url"] == info["post_url"]
+    assert post["posted_at"] == datetime.datetime(2026, 12, 14, 14, 40, 57)
+    assert post["uploader_name"] == "Shiron"
+    assert post["uploader_key"] == "eevee2679"
+    assert post["origin"] == "metadata"
+    assert post["title"] == "팜술"
+
+
+@pytest.mark.parametrize(
+    "url", ["https://gall.dcinside.com/board/lists/?id=furry", "https://gall.dcinside.com/mgallery/board/lists/?id=furry"]
+)
+def test_parse_target_reads_board_from_url_or_key(url):
+    assert dcinside.parse_target({"url": url})["board"] == "furry"
+    assert dcinside.parse_target({"key": "furry"})["board"] == "furry"
+
+
+def test_quick_download_routes_dcinside_urls_to_app_collector(tmp_path, monkeypatch):
+    """`/api/quick-download` 은 디시 URL 을 gallery-dl 이 아니라 앱 수집기로 넘긴다.
+
+    gallery-dl 의 dcinside 추출기는 게시물 하나만 처리하고 목록을 못 훑는다. 라우팅이
+    gallery-dl 로 되돌아가면 갤러리 URL 단발 수집이 조용히 한 페이지에서 끝난다.
+    """
+    from fastapi.testclient import TestClient
+
+    import server
+
+    calls = {}
+
+    def fake_collect_post(source, url, directory, **kwargs):
+        calls["url"] = url
+        calls["directory"] = directory
+        return {
+            "ok": True,
+            "downloaded": 2,
+            "failed": 0,
+            "scanned": 1,
+            "new_posts": 1,
+            "errors": [],
+            "board": "furry",
+        }
+
+    monkeypatch.setattr(dcinside, "collect_post", fake_collect_post)
+    monkeypatch.setattr(server, "_quick_download_directory", lambda payload: str(tmp_path))
+    client = TestClient(server.app, client=("127.0.0.1", 51234))
+    response = client.post(
+        "/api/quick-download",
+        json={"url": "https://gall.dcinside.com/board/view/?id=furry&no=100"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True
+    assert body["downloaded"] == 2
+    assert body["dcinside"]["board"] == "furry"
+    assert calls["url"].endswith("no=100")
+    assert calls["directory"] == str(tmp_path)
+
+
+def test_quick_download_gallery_url_stops_after_one_page(tmp_path, monkeypatch):
+    """목록 URL 단발 수집은 1페이지에서 끊는다.
+
+    날짜 기준이 없는 `collect` 는 기본 상한(20페이지=약 1000건)까지 훑는다. 단발
+    수집에서 그게 돌면 사용자가 URL 하나 붙여넣은 대가로 갤러리 전체를 받는다.
+    """
+    from fastapi.testclient import TestClient
+
+    import server
+
+    calls = {}
+
+    def fake_collect(source, directory, **kwargs):
+        calls.update(kwargs)
+        calls["directory"] = directory
+        return {
+            "ok": True,
+            "downloaded": 3,
+            "failed": 0,
+            "scanned": 50,
+            "new_posts": 2,
+            "errors": [],
+            "board": "furry",
+            "max_pages": kwargs.get("max_pages"),
+        }
+
+    monkeypatch.setattr(dcinside, "collect", fake_collect)
+    monkeypatch.setattr(server, "_quick_download_directory", lambda payload: str(tmp_path))
+    client = TestClient(server.app, client=("127.0.0.1", 51234))
+    response = client.post(
+        "/api/quick-download",
+        json={"url": "https://gall.dcinside.com/board/lists/?id=furry"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["downloaded"] == 3
+    assert calls["max_pages"] == 1
+
+
+def test_collect_reports_login_required(tmp_path, monkeypatch):
+    """로그인 페이지로 리다이렉트되면 성공이 아니라 명시적 오류로 남는다."""
+    session = FakeSession(
+        [
+            (
+                "/board/lists/",
+                FakeResponse("https://gall.dcinside.com/login/?r_url=%2Fboard", text="<html></html>"),
+            ),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"},
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert result["ok"] is False
+    assert result["errors"][0]["code"] == "login_required"
+
+
+def test_collect_reports_empty_list_instead_of_silent_success(tmp_path, monkeypatch):
+    """목록이 비면 신규 0건 '성공'이 아니라 empty_list 오류여야 한다."""
+    session = FakeSession(
+        [
+            (
+                "/board/lists/",
+                FakeResponse("https://gall.dcinside.com/board/lists/?id=noexist&page=1", text="<html></html>"),
+            ),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "noexist"},
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert result["ok"] is False
+    assert result["errors"][0]["code"] == "empty_list"
+
+
+def test_collect_paces_post_page_requests(tmp_path, monkeypatch):
+    """새 게시물 페이지 조회도 파일 다운로드와 같은 간격을 둔다."""
+    sleeps = []
+
+    def fake_sleep(sleep_request, cancelled):
+        sleeps.append(sleep_request)
+        return True
+
+    image = b"\xff\xd8" + b"0" * 500
+    session = FakeSession(
+        [
+            ("/board/lists/", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=LIST_PAGE)),
+            ("/board/view/", FakeResponse("https://gall.dcinside.com/x", text=VIEW_PAGE)),
+            ("download.php", FakeResponse("https://image.dcinside.com/download.php", content=image)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    monkeypatch.setattr(dcinside, "_sleep_between", fake_sleep)
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"},
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert result["downloaded"] == 2
+    # 파일 2건 + 게시물 페이지 1건
+    assert len(sleeps) == 3
+
+
+# --------------------------------------------- 목록 변형(검색·갤로그) 계약
+GALLOG_PAGE = """
+<ul class="cont_listbox">
+<li class="" data-no="2758">
+  <div class="cont"><div class="gall_linkbox">
+    <a class="link " href="https://gall.dcinside.com/board/view?id=programming&no=2945178" target="_blank">
+      <div class="galltit"><strong>일본 살면서 히라가나</strong></div>
+      <div class="nameday "><span class="gall_name"> 프로그래밍</span> <span class="date">2026.12.14</span></div>
+    </a>
+  </div></div>
+</li>
+<li class="" data-no="2751">
+  <div class="cont"><div class="gall_linkbox">
+    <a class="link " href="https://gall.dcinside.com/mgallery/board/view?id=mandb&amp;no=251817" target="_blank">
+      <div class="galltit"><strong>라간바드</strong><span class="comment_num">[3]</span></div>
+      <div class="nameday "><span class="gall_name"> 마운트<em class="icon_minor">M</em></span> <span class="date">2026.12.13</span></div>
+    </a>
+  </div></div>
+</li>
+</ul>
+"""
+
+
+def _list_rows(numbers, day="2026-12-14 14:40:57"):
+    rows = []
+    for no in numbers:
+        rows.append(
+            """
+<tr class="ub-content us-post" data-no="{no}" data-type="icon_pic">
+  <td class="gall_num">{no}</td>
+  <td class="gall_subject">일반</td>
+  <td class="gall_tit ub-word"><a href="/board/view/?id=furry&no={no}"><b>글 {no}</b></a></td>
+  <td class="gall_writer ub-writer" data-nick="Shiron" data-uid="eevee2679" data-ip="">
+  <td class="gall_date" title="{day}">26.12.14</td>
+  <td class="gall_count">10</td>
+  <td class="gall_recommend">1</td>
+</tr>
+""".format(
+                no=no, day=day
+            )
+        )
+    return "<table>" + "".join(rows) + "</table>"
+
+
+def test_parse_target_recognises_list_variants():
+    gallery = dcinside.parse_target(
+        "https://gall.dcinside.com/board/lists/?id=programming&page=3"
+    )
+    assert gallery["kind"] == "gallery"
+    assert gallery["board"] == "programming"
+    assert gallery["page_size"] == 50
+    # 페이지 번호는 우리가 정한다(붙여넣은 페이지부터 시작하지 않는다).
+    assert "page" not in gallery["params"]
+
+    minor = dcinside.parse_target("https://gall.dcinside.com/mgallery/board/lists/?id=mandb")
+    assert minor["prefix"] == "mgallery/"
+
+    search = dcinside.parse_target(
+        "https://gall.dcinside.com/board/lists/?id=programming&s_type=search_subject"
+        "&s_keyword=%ED%8C%8C%EC%9D%B4%EC%8D%AC"
+    )
+    assert search["kind"] == "search"
+    assert search["params"]["s_keyword"] == "파이썬"
+    assert search["page_size"] == 20
+
+    # 옛 링크의 s_type 은 현행 이름으로 옮긴다. 그대로 두면 디시가 무시하고 갤러리
+    # 전체 목록을 내려준다.
+    legacy = dcinside.parse_target(
+        "https://gall.dcinside.com/board/lists/?id=programming&s_type=search_title&s_keyword=파이썬"
+    )
+    assert legacy["params"]["s_type"] == "search_subject"
+
+    # 말머리·정렬처럼 목록에 붙는 조건은 종류를 바꾸지 않는다.
+    head = dcinside.parse_target(
+        "https://gall.dcinside.com/board/lists/?id=programming&search_head=%EC%9D%BC%EB%B0%98"
+    )
+    assert head["kind"] == "gallery"
+    assert head["params"]["search_head"] == "일반"
+
+    mobile = dcinside.parse_target("https://m.dcinside.com/board/programming")
+    assert mobile["board"] == "programming"
+
+    post = dcinside.parse_target(
+        "https://gall.dcinside.com/board/view/?id=programming&no=2945172"
+    )
+    assert post["kind"] == "post"
+    assert post["no"] == "2945172"
+
+
+def test_parse_target_reads_gallog_tabs():
+    posting = dcinside.parse_target("https://gallog.dcinside.com/control9701")
+    assert posting["kind"] == "gallog"
+    assert posting["uid"] == "control9701"
+    assert posting["path"] == "/posting"
+
+    assert dcinside.parse_target("https://gallog.dcinside.com/control9701/comment")["path"] == (
+        "/comment"
+    )
+
+    searched = dcinside.parse_target(
+        "https://gallog.dcinside.com/control9701/posting?keyword=%EC%9D%BC%EB%B3%B8&p=4"
+    )
+    assert searched["params"] == {"keyword": "일본"}
+    assert searched["path"] == "/posting"
+
+    from_key = dcinside.parse_target({"key": "gallog/control9701"})
+    assert from_key["kind"] == "gallog"
+    assert from_key["uid"] == "control9701"
+
+
+def test_target_url_rebuilds_page_and_keeps_conditions():
+    search = dcinside.parse_target(
+        "https://gall.dcinside.com/board/lists/?id=programming&s_type=search_subject&s_keyword=파이썬"
+    )
+    url = dcinside.target_url(search, 2)
+    assert url.startswith("https://gall.dcinside.com/board/lists/")
+    assert "id=programming" in url
+    assert "s_type=search_subject" in url
+    assert "page=2" in url
+    assert "%ED%8C%8C%EC%9D%B4%EC%8D%AC" in url
+    assert url.count("id=programming") == 1
+
+    gallog = dcinside.parse_target("https://gallog.dcinside.com/control9701/posting?keyword=일본")
+    assert dcinside.target_url(gallog, 3) == (
+        "https://gallog.dcinside.com/control9701/posting?keyword=%EC%9D%BC%EB%B3%B8&p=3"
+    )
+
+    assert dcinside.target_url(
+        {"kind": "gallery", "board": "furry", "prefix": "", "params": {}}, 2
+    ) == "https://gall.dcinside.com/board/lists/?id=furry&page=2"
+
+
+def test_describe_command_keeps_kind_readable():
+    assert dcinside.describe_command(
+        {"url": "https://gall.dcinside.com/board/lists/?id=furry"}, "D:/x"
+    ) == ["dcinside", "--board", "furry", "-D", "D:/x"]
+    searched = dcinside.describe_command(
+        {"url": "https://gall.dcinside.com/board/lists/?id=furry&s_type=search_subject&s_keyword=팜술"},
+        "D:/x",
+    )
+    assert searched[3:5] == ["--search", "search_subject=팜술"]
+    # 말머리로 좁힌 검색은 같은 검색어의 전체 검색과 다르므로 로그에 함께 적는다.
+    headed = dcinside.describe_command(
+        {
+            "url": "https://gall.dcinside.com/mgallery/board/lists/?id=furry&search_head=30"
+            "&s_type=search_name&s_keyword=.EC.96.B4.EC.8A.A4.EB.A6.84.EB.B9.9B"
+        },
+        "D:/x",
+    )
+    assert headed[3:5] == ["--search", "search_name=어스름빛 (말머리 30)"]
+    assert dcinside.describe_command(
+        {
+            "url": "https://gall.dcinside.com/mgallery/board/lists/?id=furry&search_head=0"
+            "&s_type=search_name&s_keyword=어스름빛"
+        },
+        "D:/x",
+    )[4] == "search_name=어스름빛"
+    assert dcinside.describe_command(
+        {"url": "https://gallog.dcinside.com/eevee2679/posting"}, "D:/x"
+    )[:3] == ["dcinside", "--gallog", "eevee2679/posting"]
+
+
+def test_parse_gallog_page_reads_mixed_galleries():
+    posts = dcinside.parse_gallog_page(GALLOG_PAGE)
+    assert posts is not None and len(posts) == 2
+    first, second = posts
+    assert first["no"] == "2945178"
+    assert first["board"] == "programming"
+    assert first["prefix"] == ""
+    assert first["title"] == "일본 살면서 히라가나"
+    assert first["posted"] == datetime.datetime(2026, 12, 14)
+    assert first["date_only"] is True
+    assert second["board"] == "mandb"
+    assert second["prefix"] == "mgallery/"
+    assert second["comments"] == 3
+    assert second["title"] == "라간바드"
+    # 목록 컨테이너가 없으면 불러온 페이지가 갤로그 목록이 아니다.
+    assert dcinside.parse_gallog_page("<html></html>") is None
+
+
+def test_older_than_compares_dates_only_when_time_is_unknown():
+    cutoff = datetime.datetime(2026, 12, 14, 10, 0, 0)
+    assert dcinside._older_than(datetime.datetime(2026, 12, 14), cutoff, True) is False
+    assert dcinside._older_than(datetime.datetime(2026, 12, 13), cutoff, True) is True
+    # 시각을 알면 그대로 비교한다.
+    assert dcinside._older_than(datetime.datetime(2026, 12, 14), cutoff, False) is True
+    assert dcinside._older_than(None, cutoff) is False
+
+
+def test_collect_search_pages_by_search_page_size(tmp_path, monkeypatch):
+    """검색 목록은 20건/쪽이다. 옛 `40건 미만=마지막` 규칙이면 1페이지에서 멈춘다."""
+    page_one = _list_rows(range(2001, 2021))
+    page_two = _list_rows(range(3001, 3006))
+    session = FakeSession(
+        [
+            ("page=2", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=2", text=page_two)),
+            ("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=page_one)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    for no in list(range(2001, 2021)) + list(range(3001, 3006)):
+        name = dcinside.build_filename(None, "Shiron", str(no), 1, "글", "jpg")
+        (tmp_path / name).write_bytes(b"\xff\xd8" + b"0" * 500)
+
+    result = dcinside.collect(
+        {
+            "site": "dcinside",
+            "key": "furry",
+            "url": "https://gall.dcinside.com/board/lists/?id=furry&s_type=search_subject&s_keyword=x",
+        },
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=3,
+    )
+    assert result["scanned"] == 25
+    assert result["downloaded"] == 0
+    assert result["kind"] == "search"
+    assert result["search"] == {"type": "search_subject", "keyword": "x"}
+    assert not [call for call in session.calls if "/board/view/" in call["url"]]
+    urls = [call["url"] for call in session.calls]
+    assert any("page=2" in url for url in urls)
+    assert not any("page=3" in url for url in urls)
+    assert all("s_type=search_subject" in url for url in urls)
+
+
+def test_collect_search_rejects_ignored_condition(tmp_path, monkeypatch):
+    """검색 조건이 무시되면 갤러리 전체가 내려온다. 그대로 받으면 검색 소스가 전체 수집이 된다."""
+    session = FakeSession(
+        [
+            (
+                "lists",
+                FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=_list_rows(range(4001, 4026))),
+            ),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {
+            "site": "dcinside",
+            "key": "furry",
+            "url": "https://gall.dcinside.com/board/lists/?id=furry&s_type=search_subject&s_keyword=x",
+        },
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert result["ok"] is False
+    assert [err["code"] for err in result["errors"]] == ["search_ignored"]
+    assert not [call for call in session.calls if "/board/view/" in call["url"]]
+
+
+def test_parse_target_translates_mobile_writer_search():
+    """모바일 작성자 검색은 `serval`·짧은 `s_type` 이다. 데스크톱 이름으로 옮긴다."""
+    mobile = dcinside.parse_target(
+        "https://m.dcinside.com/board/furry?s_type=name&serval=%EC%96%B4%EC%8A%A4%EB%A6%84%EB%B9%9B"
+        "&recommend=&headid="
+    )
+    assert mobile["kind"] == "search"
+    assert mobile["board"] == "furry"
+    assert mobile["params"] == {"s_type": "search_name", "s_keyword": "어스름빛"}
+    assert mobile["page_size"] == 20
+
+    memo = dcinside.parse_target(
+        "https://m.dcinside.com/board/furry?s_type=memo&serval=%EA%B7%B8%EB%A6%BC"
+    )
+    assert memo["params"]["s_type"] == "search_memo"
+
+    # 검색어가 비면 검색이 아니라 목록이다.
+    plain = dcinside.parse_target("https://m.dcinside.com/board/furry?s_type=name&serval=")
+    assert plain["kind"] == "gallery"
+
+
+def test_parse_target_decodes_dot_hex_keyword_and_keeps_head():
+    """디시가 만드는 점-헥스 검색어와 말머리(`search_head`)를 그대로 살린다."""
+    target = dcinside.parse_target(
+        "https://gall.dcinside.com/mgallery/board/lists/?id=furry&search_head=30"
+        "&s_type=search_name&s_keyword=.EC.96.B4.EC.8A.A4.EB.A6.84.EB.B9.9B"
+    )
+    assert target["kind"] == "search"
+    assert target["board"] == "furry"
+    assert target["prefix"] == "mgallery/"
+    assert target["params"] == {
+        "s_type": "search_name",
+        "s_keyword": "어스름빛",
+        "search_head": "30",
+    }
+    # 요청 URL 에는 글자 검색어가 퍼센트 인코딩으로 들어간다(점-헥스가 남지 않는다).
+    url = dcinside.target_url(target, 2)
+    assert "s_keyword=%EC%96%B4%EC%8A%A4%EB%A6%84%EB%B9%9B" in url
+    assert "search_head=30" in url and "page=2" in url
+    assert ".EC.96" not in url
+
+    # 모바일 링크의 `serval` 도 점-헥스로 온다.
+    mobile = dcinside.parse_target(
+        "https://m.dcinside.com/board/furry?s_type=name&serval=.EC.96.B4.EC.8A.A4.EB.A6.84.EB.B9.9B"
+    )
+    assert mobile["params"] == {"s_type": "search_name", "s_keyword": "어스름빛"}
+
+    # 해석할 수 없는 표기(UTF-8 이 아닌 바이트·평범한 검색어)는 손대지 않는다.
+    assert dcinside._decode_dot_hex(".FF.FF") == ".FF.FF"
+    assert dcinside._decode_dot_hex("어스름빛") == "어스름빛"
+    assert dcinside._decode_dot_hex("") == ""
+    assert dcinside.parse_target(
+        "https://gall.dcinside.com/mgallery/board/lists/?id=furry&s_type=search_subject"
+        "&s_keyword=팜술"
+    )["params"]["s_keyword"] == "팜술"
+
+
+def test_collect_search_retries_minor_gallery_path(tmp_path, monkeypatch):
+    """마이너 갤러리를 `/board/...` 로 요청하면 검색이 버려진다. `/mgallery/` 로 다시 훑는다."""
+    minor_rows = _list_rows(range(5001, 5021))
+    session = FakeSession(
+        [
+            (
+                "/mgallery/board/lists/",
+                FakeResponse("https://gall.dcinside.com/mgallery/board/lists/?id=furry&page=1", text=minor_rows),
+            ),
+            (
+                "board/lists/",
+                FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=_list_rows(range(6001, 6051))),
+            ),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    for no in range(5001, 5021):
+        name = dcinside.build_filename(None, "Shiron", str(no), 1, "글", "jpg")
+        (tmp_path / name).write_bytes(b"\xff\xd8" + b"0" * 500)
+    result = dcinside.collect(
+        {
+            "site": "dcinside",
+            "url": "https://m.dcinside.com/board/furry?s_type=name&serval=%EC%96%B4%EC%8A%A4%EB%A6%84%EB%B9%9B",
+        },
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert result["ok"] is True
+    assert result["kind"] == "search"
+    assert result["scanned"] == 20
+    assert result["errors"] == []
+    urls = [call["url"] for call in session.calls]
+    assert "/mgallery/board/lists/" in urls[-1]
+    # 검색 조건은 재시도에도 그대로 남는다.
+    assert "s_type=search_name" in urls[-1] and "s_keyword=" in urls[-1]
+
+
+def test_collect_search_reports_ignored_after_minor_retry(tmp_path, monkeypatch):
+    """마이너 경로로도 검색이 무시되면(검색 미지원 갤러리) 한 번만 재시도하고 알린다."""
+    full = _list_rows(range(7001, 7051))
+    session = FakeSession([("board/lists/", lambda url: FakeResponse(url, text=full))])
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {
+            "site": "dcinside",
+            "url": "https://m.dcinside.com/board/furry?s_type=name&serval=x",
+        },
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert result["ok"] is False
+    assert [err["code"] for err in result["errors"]] == ["search_ignored"]
+    assert len(session.calls) == 2
+
+
+def test_collect_gallog_downloads_across_galleries(tmp_path, monkeypatch):
+    image = b"\xff\xd8" + b"0" * 500
+    session = FakeSession(
+        [
+            (
+                "no=2945178",
+                FakeResponse("https://gall.dcinside.com/board/view/?id=programming&no=2945178", text=VIEW_PAGE),
+            ),
+            (
+                "no=251817",
+                FakeResponse("https://gall.dcinside.com/mgallery/board/view/?id=mandb&no=251817", text=VIEW_PAGE),
+            ),
+            ("download.php", FakeResponse("https://image.dcinside.com/download.php", content=image)),
+            (
+                "gallog.dcinside.com",
+                FakeResponse("https://gallog.dcinside.com/control9701/posting?p=1", text=GALLOG_PAGE),
+            ),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "gallog/control9701", "url": "https://gallog.dcinside.com/control9701/posting"},
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert result["ok"] is True
+    assert result["kind"] == "gallog"
+    assert result["gallog"] == "control9701"
+    assert result["downloaded"] == 4
+    files = sorted(name for name in os.listdir(tmp_path) if name.endswith((".jpg", ".png", ".gif")))
+    assert any(" - dcinside - 2945178-1(" in name for name in files)
+    assert any(" - dcinside - 251817-1(" in name for name in files)
+    # 마이너 갤러리 게시물은 `/mgallery/` 경로로 조회하고 Referer 도 그 주소다.
+    mandb = [call for call in session.calls if "download.php" in call["url"] and "no=251817" in call["headers"].get("Referer", "")]
+    assert mandb and "/mgallery/board/view/" in mandb[0]["headers"]["Referer"]
+    metas = {}
+    for meta in (tmp_path / ".metadata").iterdir():
+        info = json.loads(meta.read_text(encoding="utf-8"))
+        metas[info["board"]] = info
+    assert metas["programming"]["post_url"].endswith("?id=programming&no=2945178")
+    assert metas["mandb"]["post_url"].endswith("?id=mandb&no=251817")
+    assert "/mgallery/" in metas["mandb"]["post_url"]
+
+
+def test_collect_gallog_reports_unknown_page(tmp_path, monkeypatch):
+    session = FakeSession(
+        [
+            (
+                "gallog.dcinside.com",
+                FakeResponse("https://gallog.dcinside.com/eevee2679/guestbook?p=1", text="<html></html>"),
+            )
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {"site": "dcinside", "url": "https://gallog.dcinside.com/eevee2679/guestbook"},
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert result["ok"] is False
+    assert [err["code"] for err in result["errors"]] == ["unsupported_page"]
+
+
+def test_parse_gallog_page_distinguishes_empty_gallog_from_other_pages():
+    """공개 글이 0건인 갤로그도 정상 사용자다. 빈 목록과 남의 페이지를 구분한다."""
+    shell = (
+        '<div class="gallog_wrap width1160 posting">'
+        '<ul class="gallog_menu"><li><a href="/x">게시물</a></li></ul></div>'
+    )
+    assert dcinside.parse_gallog_page(shell) == []
+    assert dcinside.parse_gallog_page("<html></html>") is None
+
+
+def test_collect_gallog_reports_no_public_posts(tmp_path, monkeypatch):
+    """빈 갤로그는 오류가 아니라 신규 0건이다. 예전에는 `unsupported_page` 오류였다."""
+    session = FakeSession(
+        [
+            (
+                "gallog.dcinside.com",
+                FakeResponse(
+                    "https://gallog.dcinside.com/eevee2679/posting?p=1",
+                    text='<div class="gallog_wrap width1160 posting"></div>',
+                ),
+            )
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {"site": "dcinside", "url": "https://gallog.dcinside.com/eevee2679/posting"},
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=2,
+    )
+    assert result["ok"] is True
+    assert result["errors"] == []
+    assert result["downloaded"] == 0
+    assert "공개된 게시물이 없습니다" in result["note"]
+    # 빈 목록은 마지막 페이지다. 다음 쪽을 요청하지 않는다.
+    assert len(session.calls) == 1
+
+
+def test_parse_target_fills_missing_search_type():
+    """검색어만 있거나 모르는 `s_type` 이면 디시가 검색을 무시한다. 유효한 값으로 보낸다."""
+    keyword_only = dcinside.parse_target(
+        "https://gall.dcinside.com/board/lists/?id=furry&s_keyword=%ED%8C%9C%EC%88%A0"
+    )
+    assert keyword_only["kind"] == "search"
+    assert keyword_only["params"]["s_type"] == "search_subject"
+
+    unknown = dcinside.parse_target(
+        "https://gall.dcinside.com/board/lists/?id=furry&s_type=search_all&s_keyword=x"
+    )
+    assert unknown["params"]["s_type"] == "search_subject"
+
+    # 현행 값은 그대로 둔다.
+    kept = dcinside.parse_target(
+        "https://gall.dcinside.com/board/lists/?id=furry&s_type=search_memo&s_keyword=x"
+    )
+    assert kept["params"]["s_type"] == "search_memo"
+
+
+def test_collect_gallog_search_reads_service_code(tmp_path, monkeypatch):
+    """갤로그 검색은 숨은 `service_code` 없이는 빈 목록이 온다. 목록에서 읽어 붙인다."""
+    token_page = '<input type="hidden" name="service_code" value="21ac6e96ad15">' + GALLOG_PAGE
+    session = FakeSession(
+        [
+            (
+                "keyword=",
+                lambda url: FakeResponse(url, text=GALLOG_PAGE)
+                if "service_code=21ac6e96ad15" in url
+                else FakeResponse(url, text='<div class="gallog_wrap"></div>'),
+            ),
+            ("gallog.dcinside.com", FakeResponse("https://gallog.dcinside.com/control9701/posting?p=1", text=token_page)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    for no in ("2945178", "251817"):
+        name = dcinside.build_filename(None, "Shiron", no, 1, "글", "jpg")
+        (tmp_path / name).write_bytes(b"\xff\xd8" + b"0" * 500)
+    result = dcinside.collect(
+        {
+            "site": "dcinside",
+            "url": "https://gallog.dcinside.com/control9701/posting?keyword=%EC%9D%BC%EB%B3%B8",
+        },
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert result["ok"] is True
+    assert result["scanned"] == 2
+    assert result["downloaded"] == 0
+    searched = [call["url"] for call in session.calls if "keyword=" in call["url"]]
+    assert searched
+    assert all("service_code=21ac6e96ad15" in url for url in searched)
+
+
+def test_collect_gallog_search_without_token_reports_error(tmp_path, monkeypatch):
+    """토큰을 못 얻으면 조용히 0건으로 끝내지 않고 오류로 알린다."""
+    session = FakeSession(
+        [("gallog.dcinside.com", FakeResponse("https://gallog.dcinside.com/control9701/posting?p=1", text="<html></html>"))]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {
+            "site": "dcinside",
+            "url": "https://gallog.dcinside.com/control9701/posting?keyword=%EC%9D%BC%EB%B3%B8",
+        },
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert result["ok"] is False
+    assert [err["code"] for err in result["errors"]] == ["search_token"]
+
+
+def test_site_url_maps_gallog_and_search():
+    from core import site_url
+
+    assert site_url.url_to_site_key("https://gallog.dcinside.com/control9701/posting") == (
+        "dcinside",
+        "gallog/control9701",
+    )
+    assert site_url.make_url("dcinside", "gallog/control9701") == (
+        "https://gallog.dcinside.com/control9701/posting"
+    )
+    assert site_url.url_to_site_key("https://m.dcinside.com/board/programming") == (
+        "dcinside",
+        "programming",
+    )
+    assert site_url.url_to_site_key(
+        "https://gall.dcinside.com/board/lists/?id=furry&s_type=search_subject&s_keyword=x"
+    ) == ("dcinside", "furry")
+
+
+def test_quick_download_gallog_url_uses_list_collector(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import server
+
+    calls = {}
+
+    def fake_collect(source, directory, **kwargs):
+        calls.update(kwargs)
+        calls["directory"] = directory
+        return {
+            "ok": True,
+            "downloaded": 1,
+            "failed": 0,
+            "scanned": 20,
+            "new_posts": 1,
+            "errors": [],
+            "kind": "gallog",
+            "gallog": "control9701",
+        }
+
+    monkeypatch.setattr(dcinside, "collect", fake_collect)
+    monkeypatch.setattr(server, "_quick_download_directory", lambda payload: str(tmp_path))
+    client = TestClient(server.app, client=("127.0.0.1", 51234))
+    response = client.post(
+        "/api/quick-download",
+        json={"url": "https://gallog.dcinside.com/control9701/posting"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True
+    assert body["dcinside"]["gallog"] == "control9701"
+    assert calls["max_pages"] == 1
+
+
+
+def _notice_row(no, day):
+    """목록 맨 위에 붙는 공지 행. `data-type="icon_notice"` 이고 날짜가 몇 년 전이다."""
+    return """
+<tr class="ub-content us-post" data-no="{no}" data-type="icon_notice">
+  <td class="gall_num">{no}</td>
+  <td class="gall_subject">공지</td>
+  <td class="gall_tit ub-word"><a href="/board/view/?id=furry&no={no}"><b>공지 {no}</b></a></td>
+  <td class="gall_writer ub-writer" data-nick="운영자" data-uid="admin" data-ip="">
+  <td class="gall_date" title="{day}">19.09.22</td>
+  <td class="gall_count">10</td>
+  <td class="gall_recommend">1</td>
+</tr>
+""".format(no=no, day=day)
+
+
+def _list_page(numbers, day="2026-12-14 14:40:57", notices=()):
+    """게시물 행 + 공지 행이 섞인 목록 페이지."""
+    page = _list_rows(numbers, day)
+    for no, notice_day in notices:
+        page = page.replace("<table>", "<table>" + _notice_row(no, notice_day), 1)
+    return page
+
+
+def _seed_files(directory, numbers, day=None):
+    """이미 받은 글처럼 보이게 파일을 만든다(다운로드 없이 페이지 순회만 검증)."""
+    for no in numbers:
+        name = dcinside.build_filename(day, "Shiron", str(no), 1, "글", "jpg")
+        (directory / name).write_bytes(b"\xff\xd8" + b"0" * 500)
+
+
+def test_collect_walks_past_six_pages_until_cutoff(tmp_path, monkeypatch):
+    """날짜 기준을 지날 때까지 계속 훑는다. 옛 6페이지 상한이면 7페이지부터를 놓친다."""
+    newest = datetime.datetime(2026, 12, 14, 12, 0, 0)
+    pages = {}
+    for page in range(1, 9):
+        start = 10000 - (page - 1) * 50
+        numbers = list(range(start, start - 50, -1))
+        pages[page] = (numbers, newest - datetime.timedelta(days=page - 1))
+    routes = []
+    for page, (numbers, day) in pages.items():
+        routes.append(
+            (
+                "page=%d" % page,
+                FakeResponse(
+                    "https://gall.dcinside.com/board/lists/?id=furry&page=%d" % page,
+                    text=_list_rows(numbers, day=day.strftime("%Y-%m-%d %H:%M:%S")),
+                ),
+            )
+        )
+    session = FakeSession(routes)
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(tmp_path, [no for numbers, _day in pages.values() for no in numbers])
+
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"},
+        str(tmp_path),
+        # 7페이지 날짜를 기준으로 둔다. 8페이지는 그보다 오래되어 거기서 멈춘다.
+        date_after=(newest - datetime.timedelta(days=6)).strftime("%Y-%m-%d"),
+        sleep_request=(0, 0),
+    )
+    urls = [call["url"] for call in session.calls]
+    assert [page for page in range(1, 9) if any("page=%d" % page in url for url in urls)] == list(
+        range(1, 9)
+    )
+    assert not any("page=9" in url for url in urls)
+    assert result["scanned"] == 400
+    assert result["downloaded"] == 0
+    assert result["max_pages"] == dcinside.HARD_MAX_PAGES
+
+
+def test_collect_notice_rows_do_not_stop_paging(tmp_path, monkeypatch):
+    """공지는 몇 년 전 날짜다. 그것 때문에 1페이지에서 멈추면 과거 글을 영영 못 받는다."""
+    page_one = _list_page(
+        range(2001, 2050),
+        notices=(("320296", "2019-09-22 13:08:24"),),
+    )
+    page_two = _list_page(range(3001, 3006), day="2026-12-01 10:00:00")
+    session = FakeSession(
+        [
+            ("page=2", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=2", text=page_two)),
+            ("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=page_one)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(tmp_path, list(range(2001, 2050)) + list(range(3001, 3006)))
+
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"},
+        str(tmp_path),
+        date_after="2026-12-13",
+        sleep_request=(0, 0),
+    )
+    urls = [call["url"] for call in session.calls]
+    assert any("page=2" in url for url in urls)
+    # 공지는 수집 대상이 아니다(게시물 조회 자체를 하지 않는다).
+    assert not any("no=320296" in url for url in urls)
+    assert result["scanned"] == 54
+
+
+def test_collect_full_run_skips_notices_and_ends_on_last_page(tmp_path, monkeypatch):
+    """전체 수집(상한 없음)은 공지를 내려받지 않고 목록 끝에서 멈춘다."""
+    page_one = _list_page(
+        range(4001, 4050),
+        notices=(("320296", "2019-09-22 13:08:24"), ("2064307", "2023-12-17 01:19:29")),
+    )
+    page_two = _list_page(range(5001, 5006), day="2026-11-30 09:00:00")
+    session = FakeSession(
+        [
+            ("page=2", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=2", text=page_two)),
+            ("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=page_one)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(tmp_path, list(range(4001, 4050)) + list(range(5001, 5006)))
+
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"},
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=0,
+    )
+    urls = [call["url"] for call in session.calls]
+    assert any("page=2" in url for url in urls)
+    assert not any("no=320296" in url or "no=2064307" in url for url in urls)
+    assert result["scanned"] == 54
+    assert result["max_pages"] == dcinside.HARD_MAX_PAGES
+    assert "안전 상한" not in (result.get("note") or "")
+
+
+def test_collect_stops_when_the_same_page_repeats(tmp_path, monkeypatch):
+    """검색은 페이지 파라미터를 무시하고 같은 결과를 다시 준다. 상한이 없어도 순회는 멈춘다."""
+    same = _list_rows(range(2001, 2021))
+    session = FakeSession(
+        [
+            ("page=2", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=2", text=same)),
+            ("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=same)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(tmp_path, range(2001, 2021))
+
+    result = dcinside.collect(
+        {
+            "site": "dcinside",
+            "key": "furry",
+            "url": "https://gall.dcinside.com/board/lists/?id=furry&s_type=search_subject&s_keyword=x",
+        },
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=0,
+    )
+    list_calls = [call["url"] for call in session.calls if "lists" in call["url"]]
+    assert len(list_calls) == 2
+    assert result["scanned"] == 20
+    assert "반복" in (result["note"] or "")
+
+
+def test_page_cap_defaults_follow_date_range(tmp_path, monkeypatch):
+    """증분은 날짜 기준까지(HARD), 날짜 기준이 없는 수집은 기본 상한."""
+    page = _list_page(range(6001, 6002))
+    session = FakeSession([("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=page))])
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(tmp_path, [6001])
+
+    with_cutoff = dcinside.collect(
+        {"site": "dcinside", "key": "furry"}, str(tmp_path), date_after="2026-12-01", sleep_request=(0, 0)
+    )
+    without_cutoff = dcinside.collect(
+        {"site": "dcinside", "key": "furry"}, str(tmp_path), sleep_request=(0, 0)
+    )
+    assert with_cutoff["max_pages"] == dcinside.HARD_MAX_PAGES
+    assert without_cutoff["max_pages"] == dcinside.DEFAULT_MAX_PAGES
+
+def test_parse_day_reads_gallery_list_formats():
+    """목록 날짜 칸은 `26/12/14`·`13:22` 꼴이다. 못 읽으면 증분 컷오프가 안 걸린다."""
+    assert dcinside._parse_day("26/12/14") == datetime.datetime(2026, 12, 14)
+    assert dcinside._parse_day("26/12/14 13:22:31") == datetime.datetime(2026, 12, 14, 13, 22, 31)
+    clock = dcinside._parse_day("13:22")
+    today = datetime.datetime.now()
+    assert (clock.year, clock.month, clock.day) == (today.year, today.month, today.day)
+    assert (clock.hour, clock.minute) == (13, 22)
+    yearless = dcinside._parse_day("12.14")
+    assert (yearless.year, yearless.month, yearless.day) == (today.year, 12, 14)
+
+
+def test_collect_stops_at_cutoff_with_list_date_format(tmp_path, monkeypatch):
+    """목록 날짜가 `26/12/14` 형식이어도 컷오프가 걸려야 한다(`title` 없는 스킨 대비)."""
+    page_one = _list_rows(range(7001, 7051), day="26/12/14 08:00:00")
+    page_two = _list_rows(range(8001, 8051), day="26/11/20 08:00:00")
+    session = FakeSession(
+        [
+            ("page=2", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=2", text=page_two)),
+            ("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=page_one)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(tmp_path, list(range(7001, 7051)) + list(range(8001, 8051)))
+
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"},
+        str(tmp_path),
+        date_after="2026-12-01",
+        sleep_request=(0, 0),
+    )
+    list_calls = [call["url"] for call in session.calls if "lists" in call["url"]]
+    assert len(list_calls) == 2
+    assert result["scanned"] == 100
+
+
+def test_collect_retries_list_page_when_server_is_busy(tmp_path, monkeypatch):
+    """과거 페이지를 훑는 중 429·5xx 는 다시 시도한다. 한 번 받고 포기하면 빈 목록과 같아진다."""
+    monkeypatch.setattr(dcinside.time, "sleep", lambda *_args, **_kwargs: None)
+    page = _list_rows(range(9001, 9006))
+    busy = FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", status=429)
+    ok = FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=page)
+    answers = [busy, ok]
+
+    class BusySession(FakeSession):
+        def get(self, url, headers=None, timeout=None, **kwargs):
+            self.calls.append({"url": url, "headers": headers or {}})
+            return answers.pop(0) if answers else ok
+
+    session = BusySession([])
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(tmp_path, range(9001, 9006))
+
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"},
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert len(session.calls) == 2
+    assert result["scanned"] == 5
+    assert not result["errors"]
+
+
+def test_collect_reports_blocking_page(tmp_path, monkeypatch):
+    """200 + 차단 안내는 목록이 빈 것이 아니다. 신규 0건으로 조용히 넘기면 안 된다."""
+    session = FakeSession(
+        [
+            (
+                "lists",
+                FakeResponse(
+                    "https://gall.dcinside.com/board/lists/?id=furry&page=1",
+                    text="<html><body>비정상적인 접근이 감지되었습니다.</body></html>",
+                ),
+            )
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"}, str(tmp_path), sleep_request=(0, 0)
+    )
+    assert [error["code"] for error in result["errors"]] == ["blocked"]
+    assert "비정상적인 접근" in result["errors"][0]["message"]
+
+
+def test_collect_stops_when_pages_alternate(tmp_path, monkeypatch):
+    """A·B·A 로 번갈아 오는 목록도 상한까지 헛돌지 않고 멈춘다."""
+    first = _list_rows(range(1001, 1051))
+    second = _list_rows(range(2001, 2051))
+    session = FakeSession(
+        [
+            ("page=2", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=2", text=second)),
+            ("page=3", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=3", text=first)),
+            ("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=first)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(tmp_path, list(range(1001, 1051)) + list(range(2001, 2051)))
+
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"}, str(tmp_path), sleep_request=(0, 0), max_pages=0
+    )
+    list_calls = [call["url"] for call in session.calls if "lists" in call["url"]]
+    assert len(list_calls) == 3
+    assert "반복" in (result["note"] or "")
+
+
+def test_collect_stops_after_repeated_post_failures(tmp_path, monkeypatch):
+    """차단이 시작되면 남은 글을 모두 실패로 채우지 않고 5건에서 멈춘다."""
+    page = _list_rows(range(1101, 1151))
+    session = FakeSession(
+        [
+            ("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=page)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"}, str(tmp_path), sleep_request=(0, 0), max_pages=0
+    )
+    view_calls = [call["url"] for call in session.calls if "view" in call["url"]]
+    assert len(view_calls) == dcinside.MAX_CONSECUTIVE_FAILURES
+    assert result["errors"][-1]["code"] == "repeated_failure"
+    assert result["failed"] == dcinside.MAX_CONSECUTIVE_FAILURES
+    assert result["scanned"] == dcinside.MAX_CONSECUTIVE_FAILURES
+
+
+def test_collect_treats_empty_200_as_throttling(tmp_path, monkeypatch):
+    """디시는 요청이 몰리면 200 + 0바이트로 답한다. 목록 끝으로 오인해 조용히 끝내면 안 된다."""
+    monkeypatch.setattr(dcinside.time, "sleep", lambda *_args, **_kwargs: None)
+    session = FakeSession(
+        [
+            (
+                "lists",
+                FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=""),
+            ),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"}, str(tmp_path), sleep_request=(0, 0), max_pages=1
+    )
+    # 재시도(기본 2회)까지 모두 빈 응답이면 사유를 남긴다.
+    assert len(session.calls) == 3
+    assert result["errors"][0]["code"] == "network"
+    assert "빈 응답" in result["errors"][0]["message"]
