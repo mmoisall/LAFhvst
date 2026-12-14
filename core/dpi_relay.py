@@ -13,14 +13,19 @@ gallery-dl 은 자체 TLS 스택으로 별도 프로세스에서 돌기 때문�
 허용 목적지를 `HOST_SUFFIXES` 로 제한해 일반 프록시로 악용되지 않게 한다.
 """
 
+import os
 import socket
 import threading
 import time
 
+from . import site_url
+
 # 이 릴레이가 프록시할 수 있는 호스트 접미사(소문자). 차단 대상 사이트만 넣는다.
-HOST_SUFFIXES = ("gelbooru.com",)
-# 위 접미사의 gallery-dl 카테고리명(= `source.site` 값). `extractor.<site>.proxy` 키로 쓰인다.
-SITE_NAMES = ("gelbooru",)
+# pawchive.pw 는 파일 서버가 `file.pawchive.pw` 처럼 하위 도메인이라 접미사 매칭이 필요하다.
+HOST_SUFFIXES = ("gelbooru.com", "pawchive.pw")
+# 위 접미사의 gallery-dl 카테고리명. `extractor.<카테고리>.proxy` 키로 쓰인다.
+# kemono 소스는 카테고리가 pawchive 이므로 `site_url.gdl_categories` 로 옮겨서 맞춘다.
+SITE_NAMES = ("gelbooru", "pawchive")
 # 릴레이가 프록시할 수 있는 목적지 포트.
 ALLOWED_PORT = 443
 # 첫 페이로드를 자르는 위치. TLS 레코드 헤더 중간에서 끊는다.
@@ -68,17 +73,34 @@ class _RelayThread(threading.Thread):
         self.port = 0
 
     def bind(self) -> bool:
-        try:
-            server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            server.bind((self.host, self._port))
-            server.listen(32)
-            server.settimeout(0.5)
-        except OSError:
-            return False
-        self._server = server
-        self.port = server.getsockname()[1]
-        return True
+        """예약 포트가 이미 점유돼 있으면 임의 포트로 물러선다.
+
+        윈도우에서는 SO_REUSEADDR 만 걸면 사용 중인 포트에도 bind 가 성공한다. 그러면
+        기동은 성공한 것처럼 보이지만 연결은 먼저 잡고 있던 쪽(옛 인스턴스)이 받아서
+        그쪽 허용 목록 기준으로 403 을 돌려준다. 점유 충돌을 실제로 감지하려고
+        윈도우에서는 SO_EXCLUSIVEADDRUSE 를 쓰고, 실패하면 임의 포트로 다시 시도한다.
+        """
+        for port in (self._port, 0):
+            try:
+                server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+                if os.name == "nt" and exclusive is not None:
+                    server.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+                else:
+                    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                server.bind((self.host, port))
+                server.listen(32)
+                server.settimeout(0.5)
+            except OSError:
+                try:
+                    server.close()
+                except OSError:
+                    pass
+                continue
+            self._server = server
+            self.port = server.getsockname()[1]
+            return True
+        return False
 
     def stop(self) -> None:
         self._stopped.set()
@@ -241,10 +263,13 @@ def is_running() -> bool:
 
 def extractor_option(site: str) -> list[str]:
     """수집 명령에 붙일 gallery-dl 옵션. 해당 사이트가 아니면 빈 목록."""
-    name = str(site or "").strip().lower()
-    if name not in SITE_NAMES:
+    names = [name for name in site_url.gdl_categories(site) if name in SITE_NAMES]
+    if not names:
         return []
     url = proxy_url()
     if not url:
         return []
-    return ["-o", "extractor.%s.proxy=%s" % (name, url)]
+    options: list[str] = []
+    for name in names:
+        options.extend(["-o", "extractor.%s.proxy=%s" % (name, url)])
+    return options

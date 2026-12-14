@@ -340,6 +340,49 @@ def _shift_utc_timestamps(connection, tables) -> None:
     )
 
 
+# kemono 소스의 수집 도메인을 pawchive.pw 로 옮긴다. kemono.cr 의 파일 서버가 닫혀
+# 새 도메인으로 이주했기 때문이다. 한 번만 실행하고, pawchive 에 없는 discord 서버
+# 소스는 kemono.cr 에 남긴다(`/discord/server/` 경로는 추출기·API 모두 미지원).
+_KEMONO_DOMAIN_KEY = "kemono_domain_pawchive_v1"
+_KEMONO_LEGACY_HOSTS = ("kemono.cr", "kemono.su", "kemono.st", "kemono.party")
+_KEMONO_CANONICAL_PREFIX = "https://pawchive.pw/"
+
+
+def _rewrite_kemono_domain(connection, tables) -> int:
+    """기존 kemono 소스 URL 의 호스트를 pawchive.pw 로 바꾼다.
+
+    `key`·`directory_key` 는 사이트 안 경로라 그대로 두므로 수집 폴더와 색인은 바뀌지
+    않는다. 한 번 실행한 뒤 `schema_meta` 에 기록해 다시 돌지 않는다.
+    """
+    if "sources" not in tables:
+        return 0
+    connection.exec_driver_sql(
+        "CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT)"
+    )
+    applied = connection.exec_driver_sql(
+        "SELECT value FROM schema_meta WHERE key = ?", (_KEMONO_DOMAIN_KEY,)
+    ).fetchone()
+    if applied:
+        return 0
+    moved = 0
+    for host in _KEMONO_LEGACY_HOSTS:
+        for scheme in ("https", "http"):
+            prefix = "%s://%s/" % (scheme, host)
+            result = connection.exec_driver_sql(
+                "UPDATE sources SET url = replace(url, ?, ?) "
+                "WHERE url LIKE ? AND url NOT LIKE '%/discord/server/%'",
+                (prefix, _KEMONO_CANONICAL_PREFIX, prefix + "%"),
+            )
+            moved += int(getattr(result, "rowcount", 0) or 0)
+    connection.exec_driver_sql(
+        "INSERT INTO schema_meta (key, value) VALUES (?, ?)",
+        (_KEMONO_DOMAIN_KEY, str(moved)),
+    )
+    if moved:
+        _log.info("kemono 소스 URL 을 pawchive.pw 로 옮겼습니다: %d건", moved)
+    return moved
+
+
 def _migrate() -> None:
     with engine.begin() as connection:
         for table, columns in _MIGRATIONS.items():
@@ -367,6 +410,7 @@ def _migrate() -> None:
                 "CREATE INDEX IF NOT EXISTS " + name + " ON " + table + " (" + spec + ")"
             )
         _shift_utc_timestamps(connection, tables)
+        _rewrite_kemono_domain(connection, tables)
         # 노출 등급은 artist_tags(namespace='rating') 하나로 통일했다. 예전 계정 단위
         # 등급 컬럼이 남아 있으면 지운다(멱등).
         account_columns = {

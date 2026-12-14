@@ -157,7 +157,7 @@
     gelbooru: "https://gelbooru.com",
     sankaku: "https://sankakucomplex.com",
     baraag: "https://baraag.net",
-    kemono: "https://kemono.cr",
+    kemono: "https://pawchive.pw",
     "the-collection": "https://the-collection.booru.org",
     rule34: "https://rule34.xxx"
   };

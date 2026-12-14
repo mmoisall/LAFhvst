@@ -39,7 +39,13 @@ URL_TEMPLATES: dict[str, list[str]] = {
     "sankaku": ["https://chan.sankakucomplex.com/?tags={key}"],
     "fanbox": ["https://www.pixiv.net/fanbox/creator/{key}"],
     "nijie": ["https://nijie.info/members.php?id={key}"],
-    "kemono": ["https://kemono.cr/{key}"],
+    # kemono 계열 아카이브의 정식 도메인은 pawchive.pw 다(kemono.cr 의 파일 서버가
+    # 닫히고 이주). 개별 소스가 아직 kemono.cr URL 을 들고 있을 수 있으므로 두 템플릿을
+    # 모두 두고, 새 URL 생성에 쓰이는 첫 항목만 pawchive 로 둔다.
+    "kemono": [
+        "https://pawchive.pw/{key}",
+        "https://kemono.cr/{key}",
+    ],
 }
 
 SITE_PATTERNS: dict[str, list[str]] = {
@@ -63,7 +69,7 @@ SITE_PATTERNS: dict[str, list[str]] = {
     "sankaku": ["chan.sankakucomplex.com"],
     "fanbox": ["fanbox.cc"],
     "nijie": ["nijie.info"],
-    "kemono": ["kemono.cr", "kemono.su", "kemono.party"],
+    "kemono": ["pawchive.pw", "pawchive.st", "kemono.cr", "kemono.su", "kemono.party"],
 }
 
 SITE_HOME_URLS: dict[str, str] = {
@@ -87,7 +93,7 @@ SITE_HOME_URLS: dict[str, str] = {
     "sankaku": "https://chan.sankakucomplex.com",
     "fanbox": "https://www.fanbox.cc",
     "nijie": "https://nijie.info",
-    "kemono": "https://kemono.cr",
+    "kemono": "https://pawchive.pw",
 }
 
 SITE_ALIASES: dict[str, str] = {
@@ -99,8 +105,19 @@ SITE_ALIASES: dict[str, str] = {
     "kemono.cr": "kemono",
     "kemono.su": "kemono",
     "kemono.party": "kemono",
+    "pawchive": "kemono",
+    "pawchive.pw": "kemono",
+    "pawchive.st": "kemono",
     "r34": "rule34",
     "rule34.xxx": "rule34",
+}
+
+# 앱의 site 값과 gallery-dl 추출기 카테고리가 다른 경우의 대응.
+# kemono 소스는 pawchive.pw 로 수집되므로 실제 추출기는 `pawchive` 다. 아직 kemono.cr
+# URL 을 쓰는 소스(discord 서버)는 `kemono` 추출기가 처리하므로 둘 다 돌려준다.
+# `extractor.<카테고리>.*` 옵션(프록시/자격증명)은 이 이름으로 걸어야 적용된다.
+GDL_CATEGORIES: dict[str, list[str]] = {
+    "kemono": ["pawchive", "kemono"],
 }
 
 supported_sites = list(URL_TEMPLATES.keys())
@@ -109,6 +126,14 @@ supported_sites = list(URL_TEMPLATES.keys())
 def normalize_site(site) -> str:
     name = (site or "").strip().lower()
     return SITE_ALIASES.get(name, name)
+
+
+def gdl_categories(site) -> list[str]:
+    """앱 site → gallery-dl 추출기 카테고리 이름 목록."""
+    name = normalize_site(site)
+    if not name:
+        return []
+    return list(GDL_CATEGORIES.get(name, [name]))
 
 
 def site_home_url(site) -> str | None:

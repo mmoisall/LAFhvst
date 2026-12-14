@@ -82,3 +82,50 @@ def test_extractor_option_empty_when_stopped():
     dpi_relay.stop()
     assert dpi_relay.proxy_url() is None
     assert dpi_relay.extractor_option("gelbooru") == []
+
+
+
+def test_host_allowed_accepts_pawchive_hosts():
+    assert dpi_relay.host_allowed("pawchive.pw")
+    assert dpi_relay.host_allowed("file.pawchive.pw")
+    assert dpi_relay.host_allowed("n1.pawchive.pw")
+    assert not dpi_relay.host_allowed("pawchive.pw.evil.test")
+    assert not dpi_relay.host_allowed("notpawchive.pw")
+
+
+def test_kemono_sources_get_pawchive_relay_option(relay):
+    """kemono 소스는 추출기 카테고리가 pawchive 이므로 그 이름으로 옵션이 붙어야 한다.
+
+    레거시 kemono 추출기(kemono.cr)는 릴레이 허용 목록 밖이므로 옵션을 붙이지 않는다
+    (붙이면 CONNECT 가 403 으로 막혀 수집이 실패한다).
+    """
+    assert dpi_relay.extractor_option("kemono") == [
+        "-o",
+        "extractor.pawchive.proxy=" + relay,
+    ]
+
+
+def test_relay_moves_to_free_port_when_reserved_port_is_taken():
+    """예약 포트를 남이 잡고 있으면 임의 포트로 기동한다.
+
+    윈도우에서 SO_REUSEADDR 로 같은 포트에 겹쳐 bind 하면 기동은 성공한 것처럼 보이지만
+    연결은 먼저 잡고 있던 프로세스가 받는다. 그 프로세스가 구 허용 목록이면 pawchive
+    수집이 403 으로 실패하므로, 점유를 감지하고 다른 포트를 써야 한다.
+    """
+    squatter = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        squatter.bind(("127.0.0.1", 0))
+        squatter.listen(1)
+        taken = squatter.getsockname()[1]
+        url = dpi_relay.start(port=taken)
+        assert url, "점유된 포트에서도 릴레이는 기동해야 한다"
+        try:
+            assert int(url.rsplit(":", 1)[1]) != taken
+            assert dpi_relay.extractor_option("kemono") == [
+                "-o",
+                "extractor.pawchive.proxy=" + url,
+            ]
+        finally:
+            dpi_relay.stop()
+    finally:
+        squatter.close()

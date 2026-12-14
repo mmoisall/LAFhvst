@@ -149,6 +149,19 @@ def test_profile_proxy_becomes_extractor_option():
     assert option == ["-o", "extractor.e621.proxy=http://100.122.164.18:8888"]
 
 
+def test_profile_proxy_covers_both_kemono_categories():
+    """kemono 프로파일의 프록시는 pawchive 추출기와 레거시 kemono 추출기 모두에 걸린다."""
+    option = gdl_executor.profile_proxy_option(
+        {"site": "kemono", "proxy_url": "http://127.0.0.1:17845"}
+    )
+    assert option == [
+        "-o",
+        "extractor.pawchive.proxy=http://127.0.0.1:17845",
+        "-o",
+        "extractor.kemono.proxy=http://127.0.0.1:17845",
+    ]
+
+
 @pytest.mark.parametrize(
     "profile",
     [None, {}, {"site": "e621"}, {"site": "e621", "proxy_url": "  "}, {"proxy_url": "http://h:1"}],

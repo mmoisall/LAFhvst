@@ -10,7 +10,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import browser_manager, dpi_relay, error_logger, metadata, models, utils
+from . import browser_manager, dpi_relay, error_logger, metadata, models, site_url, utils
 from .database import get_session
 
 _ERROR_CODE_RE = re.compile(r"(?:code|error[_\s-]?code)[\s:=#-]*(\d{2,6})", re.IGNORECASE)
@@ -1288,18 +1288,22 @@ def _sleep_request_value(band, sleep_request) -> tuple | None:
 def profile_proxy_option(profile) -> list[str]:
     """프로파일 `proxy_url` → gallery-dl extractor 옵션.
 
-    `extractor.<site>.proxy` 는 config 파일의 같은 키를 덮어쓰므로, 프로파일 프록시가
+    `extractor.<카테고리>.proxy` 는 config 파일의 같은 키를 덮어쓰므로, 프로파일 프록시가
     사이트 기본 프록시(`data/gallery-dl.conf`)보다 우선한다. 수집 요청과 파일 다운로드가
-    같은 세션을 쓰므로 양쪽에 함께 걸린다. `site` 값이 gallery-dl 카테고리명과 다르면
-    이 옵션은 무시되고 config 값이 그대로 쓰인다(부작용 없음).
+    같은 세션을 쓰므로 양쪽에 함께 걸린다. 앱의 site 값과 추출기 카테고리가 다른
+    사이트(kemono → pawchive)는 `site_url.gdl_categories` 로 편다. 그 이름이
+    gallery-dl 카테고리와 다르면 이 옵션은 무시되고 config 값이 그대로 쓰인다(부작용 없음).
     """
     if not profile:
         return []
     proxy_url = str(profile.get("proxy_url") or "").strip()
-    site = str(profile.get("site") or "").strip().lower()
-    if not proxy_url or not site:
+    categories = site_url.gdl_categories(profile.get("site"))
+    if not proxy_url or not categories:
         return []
-    return ["-o", "extractor.%s.proxy=%s" % (site, proxy_url)]
+    options: list[str] = []
+    for category in categories:
+        options.extend(["-o", "extractor.%s.proxy=%s" % (category, proxy_url)])
+    return options
 
 
 async def _wait_for_profile(group_id, wait_cap_seconds: int) -> dict | None:

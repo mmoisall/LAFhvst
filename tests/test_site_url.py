@@ -65,3 +65,33 @@ def test_inkbunny_subpaths_resolve_to_user_not_subpath():
         "inkbunny",
         "BChalk",
     )
+
+
+def test_kemono_canonical_domain_is_pawchive():
+    """kemono 소스의 정식 수집 도메인은 pawchive.pw 다.
+
+    kemono.cr 의 파일 서버가 닫혀 pawchive 로 이주했다. 새 URL 생성은 pawchive 로 하고,
+    아직 kemono.cr URL 을 든 소스(discord 서버)도 같은 사이트·키로 읽혀야 한다.
+    """
+    key = "patreon/user/69196524"
+    assert site_url.make_url("kemono", key) == "https://pawchive.pw/" + key
+    assert site_url.site_home_url("kemono") == "https://pawchive.pw"
+    assert site_url.url_to_site_key("https://pawchive.pw/" + key) == ("kemono", key)
+    assert site_url.url_to_site_key("https://kemono.cr/" + key) == ("kemono", key)
+
+
+def test_pawchive_hosts_resolve_to_kemono():
+    assert site_url.normalize_site("pawchive.pw") == "kemono"
+    assert site_url.normalize_site("pawchive") == "kemono"
+    assert site_url.url_to_site_key("https://pawchive.pw/fanbox/user/80321961") == (
+        "kemono",
+        "fanbox/user/80321961",
+    )
+
+
+def test_kemono_exposes_both_gallery_dl_categories():
+    """추출기는 pawchive, 레거시 URL 은 kemono 다. 프록시 옵션은 두 이름에 모두 건다."""
+    assert site_url.gdl_categories("kemono") == ["pawchive", "kemono"]
+    assert site_url.gdl_categories("pawchive.pw") == ["pawchive", "kemono"]
+    assert site_url.gdl_categories("twitter") == ["twitter"]
+    assert site_url.gdl_categories("") == []

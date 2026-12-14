@@ -29,7 +29,7 @@ SITE_DOMAINS = {
     "gelbooru": "gelbooru.com",
     "instagram": "www.instagram.com",
     "inkbunny": "inkbunny.net",
-    "kemono": "kemono.cr",
+    "kemono": "pawchive.pw",
     "naver": "blog.naver.com",
     "naverwebtoon": "comic.naver.com",
     "pixiv": "www.pixiv.net",
