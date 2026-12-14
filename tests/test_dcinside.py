@@ -1949,6 +1949,85 @@ def test_deep_scan_ignores_short_page_as_the_end(tmp_path, monkeypatch):
     assert result["next_page"] == 3
 
 
+def test_list_end_is_read_from_the_page_clamp(tmp_path, monkeypatch):
+    """디시는 범위를 넘는 페이지를 빈 목록이 아니라 마지막 페이지로 되돌려 준다. 되돌려
+    받은 번호가 요청보다 작으면 그 쪽이 목록의 끝이다(마지막 쪽을 다시 훑지 않는다)."""
+    session = FakeSession(
+        [
+            (
+                # 2쪽을 요청했는데 1쪽이 돌아왔다 = 요청이 범위를 넘었다.
+                "page=2",
+                FakeResponse(
+                    "https://gall.dcinside.com/mgallery/board/lists/?id=furry&page=1",
+                    text=_list_rows(range(12000, 11950, -1)),
+                ),
+            ),
+            (
+                "lists",
+                FakeResponse(
+                    "https://gall.dcinside.com/mgallery/board/lists/?id=furry&page=1",
+                    text=_list_rows(range(12000, 11950, -1)),
+                ),
+            ),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(tmp_path, list(range(11951, 12001)))
+
+    result = dcinside.collect(
+        _search_source(),
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=0,
+        resume_page=1,
+        page_budget=900,
+    )
+    assert result["pages"] == 1
+    assert result["reached_end"] is True
+    assert result["next_page"] == 0
+    assert "마지막 페이지" in (result["note"] or "")
+
+
+def test_empty_deep_page_is_not_the_end_of_the_walk(tmp_path, monkeypatch):
+    """깊은 페이지가 목록 표식 없이 비어 오는 것은 끝이 아니라 일시 차단이다. 끝으로
+    처리하면 실행기가 `__scan_done` 을 세워 아카이브가 중간에서 굳는다."""
+    session = FakeSession(
+        [
+            # 목록 틀은 있으나 행이 없는 응답(차단 문구도 없음). 200 + 0바이트는 `_fetch`
+            # 가 재시도 끝에 network 로 올리므로, 여기서는 "빈 목록"만 재현한다.
+            (
+                "page=2",
+                FakeResponse(
+                    "https://gall.dcinside.com/mgallery/board/lists/?id=furry&page=2",
+                    text=_list_rows([]),
+                ),
+            ),
+            (
+                "lists",
+                FakeResponse(
+                    "https://gall.dcinside.com/mgallery/board/lists/?id=furry&page=1",
+                    text=_list_rows(range(12000, 11950, -1)),
+                ),
+            ),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(tmp_path, list(range(11951, 12001)))
+
+    result = dcinside.collect(
+        _search_source(),
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=0,
+        resume_page=1,
+        page_budget=900,
+    )
+    codes = [entry.get("code") for entry in result["errors"]]
+    assert "empty_page" in codes
+    assert result["reached_end"] is False
+    assert result["next_page"] == 2
+
+
 def test_deep_scan_keeps_search_when_no_filters(tmp_path, monkeypatch):
     """필터가 없는 검색 소스는 갤러리 전체가 되어 버리므로 검색 그대로 둔다."""
     session = FakeSession(

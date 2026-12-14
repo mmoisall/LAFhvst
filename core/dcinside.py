@@ -368,6 +368,22 @@ def view_url(board: str, prefix: str, no) -> str:
     return "%s/%sboard/view/?id=%s&no=%s" % (ROOT, prefix or "", board, no)
 
 
+def served_page(url) -> int:
+    """응답이 실제로 보여준 목록 페이지 번호.
+
+    디시는 범위를 넘는 페이지를 빈 목록 대신 **마지막 페이지**로 되돌려 준다(실측:
+    `page=99999` → `page=40042`). 그래서 되돌려 받은 번호가 요청보다 작으면 그
+    페이지가 목록의 끝이다. 빈 목록을 기다리며 수만 쪽을 내려갈 필요가 없다.
+    """
+    match = re.search(r"[?&](?:page|p)=(\d+)", str(url or ""))
+    if not match:
+        return 0
+    try:
+        return int(match.group(1))
+    except ValueError:
+        return 0
+
+
 def board_prefix(url) -> str:
     """목록 응답 URL에서 마이너 갤러리 여부를 읽는다."""
     return "mgallery/" if "/mgallery/" in (url or "") else ""
@@ -1357,6 +1373,16 @@ def collect(
             )
             break
 
+        # 범위를 넘는 페이지를 요청하면 디시는 마지막 페이지로 되돌려 준다. 되돌려 받은
+        # 번호가 요청보다 작으면 그 쪽이 목록의 끝이다. 이 신호를 보지 않으면 마지막
+        # 쪽을 한 번 더 훑고 나서야(반복 페이지 가드) 끝났다고 판단하게 된다.
+        if kind != KIND_GALLOG:
+            served = served_page(response.url)
+            if served and served < page:
+                result["note"] = "목록 마지막 페이지(%d쪽)까지 훑었습니다." % served
+                reached_end = True
+                break
+
         page_prefix = board_prefix(response.url) or (target.get("prefix") or "")
         if kind == KIND_GALLOG:
             rows = parse_gallog_page(response.text)
@@ -1409,6 +1435,21 @@ def collect(
                             "message": "목록에서 게시물을 찾지 못했습니다(갤러리 ID·로그인 상태 확인).",
                         }
                     )
+            # 역스캔 중 깊은 페이지가 목록 표식 없이 비어 오면 목록의 끝이 아니라 일시
+            # 차단·오류다. 여기서 끝으로 처리하면 수만 쪽짜리 아카이브가 중간에서
+            # "완료"로 굳고, 실행기가 `__scan_done` 을 세워 다시는 내려가지 않는다.
+            # 진짜 끝은 위의 페이지 되돌림이 알려준다.
+            if page > 1 and kind == KIND_GALLERY:
+                result["errors"].append(
+                    {
+                        "code": "empty_page",
+                        "message": (
+                            "목록 %d쪽이 빈 응답입니다(차단·일시 오류). 다음 실행에서 "
+                            "이어받습니다." % page
+                        ),
+                    }
+                )
+                break
             # 역스캔이 마지막 페이지를 지나면 빈 목록(오류 없음)이 온다. 그게 목록의 끝이다.
             reached_end = True
             break

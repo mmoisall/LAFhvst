@@ -1406,7 +1406,7 @@ def _dcinside_error_kind(errors) -> str:
         for entry in (errors or [])
         if isinstance(entry, dict)
     }
-    if codes & {"blocked", "repeated_failure", "empty_list"}:
+    if codes & {"blocked", "repeated_failure", "empty_list", "empty_page"}:
         return "rate_limit"
     if any(code.startswith("http_429") for code in codes):
         return "short_rate"
