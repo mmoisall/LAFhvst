@@ -251,6 +251,43 @@
     });
   }
 
+  // --- 썸네일 프레임 비율 ----------------------------------------------------
+  // 예전에는 카드 인덱스로 4:5·16:9 를 번갈아 지정했다. 이미지와 무관한 값이라
+  // 세로 이미지를 가로 프레임에 넣으면 71%까지, 가로 이미지를 세로 프레임에 넣으면
+  // 57%까지 잘려 나갔다. 이제 이미지가 로드되면 실제 가로/세로 비율로 프레임을 잡아
+  // 원본에 가깝게 보여 준다. 파노라마·세로 스크롤 캡처 같은 극단 비율만 아래 범위로
+  // 자른다(그대로 두면 카드 하나가 화면을 넘는다).
+  var THUMB_RATIO_MIN = 0.56;
+  var THUMB_RATIO_MAX = 1.91;
+
+  function applyThumbRatio(img) {
+    var frame = img.closest ? img.closest(".rec-thumb-frame") : null;
+    if (!frame || !img.naturalWidth || !img.naturalHeight) {
+      return;
+    }
+    var ratio = img.naturalWidth / img.naturalHeight;
+    ratio = Math.min(THUMB_RATIO_MAX, Math.max(THUMB_RATIO_MIN, ratio));
+    frame.style.setProperty("--thumb-ar", ratio.toFixed(4));
+  }
+
+  function trackThumbRatios(root) {
+    var container = root || document;
+    var imgs = container.querySelectorAll(".rec-thumb-frame img.rec-thumb");
+    Array.prototype.forEach.call(imgs, function (img) {
+      if (img.dataset.ratioBound) {
+        return;
+      }
+      img.dataset.ratioBound = "1";
+      img.addEventListener("load", function () {
+        applyThumbRatio(img);
+      });
+      // 캐시에서 즉시 끝난 이미지는 load 가 다시 오지 않는다.
+      if (img.complete) {
+        applyThumbRatio(img);
+      }
+    });
+  }
+
   // --- 인증된 썸네일 --------------------------------------------------------
   // 원격(페어링) 접속에서는 `/api/posts/{id}/thumbnail` 도 기기 토큰을 요구하고,
   // `<img src>` 로는 헤더를 붙일 수 없어 401 이 된다. 바이트를 받아 objectURL 로 물리는
@@ -353,8 +390,6 @@
       var pct = Math.max(6, Math.round(Math.max(0, Math.min(1, rankValue)) * 100));
       gauge = '<div class="rec-gauge" title="종합 랭킹 ' + pct + '%"><span style="width:' + pct + '%"></span></div>';
     }
-    // Magazine visual rhythm: mix 4:5 portrait and 16:9 landscape frames
-    var ratioClass = (index % 5 === 1 || index % 5 === 3) ? "ratio-16-9" : "ratio-4-5";
     var titleText = post.title ? String(post.title).trim() : "";
     var titleHtml = titleText
       ? '<p class="rec-card-title">' + esc(titleText) + "</p>"
@@ -364,7 +399,7 @@
     var mediaPart = post.media_count > 1 ? (" · 미디어 " + post.media_count + "장") : "";
 
     return '<div class="rec-card-wrap">' +
-      '<article class="rec-card ' + ratioClass + '" tabindex="0" role="button" data-post="' + post.id +
+      '<article class="rec-card" tabindex="0" role="button" data-post="' + post.id +
       '" aria-label="' + esc((post.uploader_name || post.uploader) + " " + (titleText || post.post_id)) + '">' +
       '<div class="rec-thumb-frame">' +
       rank + mediaBadge +
@@ -819,6 +854,7 @@
       (stats.last_indexed_at ? " · 마지막 색인 " + fmtDate(stats.last_indexed_at) : "");
 
     bindMissingMedia(document);
+    trackThumbRatios(document);
     hydrateMedia(document);
   }
 

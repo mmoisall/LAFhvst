@@ -108,11 +108,9 @@
           <div class="home-recent-head">
             <h2>최근 수집</h2>
             <div class="home-recent-tools">
-              <div class="trend-toggle" role="group" aria-label="최근 수집 정렬">
-                <button class="btn btn-sm active" type="button" data-recent-sort="posted">게시일</button>
-                <button class="btn btn-sm" type="button" data-recent-sort="collected">수집한 순</button>
-              </div>
-              <span class="muted" id="recentMeta">게시일 최신순</span>
+              <button class="btn btn-sm" type="button" id="recentSortBtn"
+                aria-label="최근 수집 정렬: 게시일 최신순">게시일 최신순</button>
+              <span class="muted" id="recentMeta" hidden></span>
               <button class="btn" id="recommendOpenBtn" type="button">추천 페이지 ↗</button>
             </div>
           </div>
@@ -1654,7 +1652,7 @@
   <script src="js/logs.js?v=85"></script>
   <script src="js/trash.js?v=86"></script>
   <script src="js/peer.js?v=84"></script>
-  <script src="js/home.js?v=98"></script>
+  <script src="js/home.js?v=99"></script>
   <script src="js/update.js?v=84"></script>
   <script src="js/remote.js?v=84"></script>
   <script src="js/install.js?v=84"></script>

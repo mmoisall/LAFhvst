@@ -668,14 +668,31 @@
       "</span></a>";
   }
 
+  // 정렬 라벨은 토글 버튼이 들고 있다. 버튼 하나로 두 상태를 오가므로 지금 상태를 글자로
+  // 보여 줘야 하고, 옆 메타에는 "몇 건"만 남긴다.
+  function recentSortLabel(mode) {
+    return mode === "collected" ? "수집한 순" : "게시일 최신순";
+  }
+
   function syncRecentMeta() {
+    var label = recentSortLabel(state.recentSort);
+    var button = byId("recentSortBtn");
+    if (button) {
+      button.textContent = label;
+      // 지금 정렬과, 눌렀을 때 넘어갈 정렬을 스크린리더에도 남긴다.
+      button.setAttribute(
+        "aria-label",
+        "최근 수집 정렬: " + label + " (누르면 " +
+          recentSortLabel(state.recentSort === "collected" ? "posted" : "collected") + ")"
+      );
+    }
     var meta = byId("recentMeta");
     if (!meta) {
       return;
     }
-    var label = state.recentSort === "collected" ? "수집한 순" : "게시일 최신순";
     var shown = state.recentItems.length;
-    meta.textContent = shown ? shown + "건 · " + label : label;
+    meta.textContent = shown ? shown + "건" : "";
+    meta.hidden = !shown;
   }
 
   // 한 페이지 = 행을 꽉 채운 타일 묶음. 서버가 준 전체 건수로 페이지 수를 만든다 —
@@ -1244,29 +1261,25 @@
         });
       });
     }
-    // 최근 수집 정렬: 게시일 ↔ 수집한 순. 선택은 다음 방문까지 남긴다.
+    // 최근 수집 정렬: 게시일 ↔ 수집한 순. 버튼 하나가 두 상태를 오가고, 선택은 다음
+    // 방문까지 남긴다. 버튼 라벨은 syncRecentMeta 가 지금 상태로 맞춘다.
     state.recentSort = readRecentSort();
-    var sortButtons = document.querySelectorAll("[data-recent-sort]");
-    Array.prototype.forEach.call(sortButtons, function (button) {
-      button.classList.toggle("active", button.dataset.recentSort === state.recentSort);
-      button.addEventListener("click", function () {
-        var mode = button.dataset.recentSort === "collected" ? "collected" : "posted";
-        if (mode === state.recentSort) {
-          return;
-        }
+    var sortButton = byId("recentSortBtn");
+    syncRecentMeta();
+    if (sortButton) {
+      sortButton.addEventListener("click", function () {
+        var mode = state.recentSort === "collected" ? "posted" : "collected";
         state.recentSort = mode;
         try {
           window.localStorage.setItem(RECENT_SORT_STORAGE, mode);
         } catch (error) {
           /* 저장 실패는 무시(사생활 모드) */
         }
-        Array.prototype.forEach.call(sortButtons, function (b) {
-          b.classList.toggle("active", b === button);
-        });
+        syncRecentMeta();
         // 정렬이 바뀌면 "최근"의 기준 자체가 바뀐다 — 페이지를 처음으로 되돌린다.
         loadRecent(undefined, 0);
       });
-    });
+    }
     var recentPrev = byId("recentPrev");
     if (recentPrev) {
       recentPrev.addEventListener("click", function () {
