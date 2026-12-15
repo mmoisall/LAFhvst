@@ -47,6 +47,19 @@
     return (list || []).join(", ");
   }
 
+  // 태그 칸을 실제로 고쳤는지. 편집 창의 저장만 분류 태그 역방향(작가 값 갱신)을 걸기
+  // 위한 판정이라, 순서·대소문자만 다른 값은 "그대로"로 본다.
+  function tagsChanged(before, after) {
+    function normalize(list) {
+      return (list || []).map(function (token) {
+        return String(token).trim().toLowerCase();
+      }).filter(function (token) {
+        return token.length > 0;
+      }).sort().join("\u0000");
+    }
+    return normalize(before) !== normalize(after);
+  }
+
   // 생애주기 상태(서버 enum). 실행 상태(run_status)와 별개 — 수집 여부를 결정한다.
   var SOURCE_STATUSES = ["ACTIVE", "ENDED", "DELETED"];
 
@@ -1433,6 +1446,11 @@
     };
     if (!payload.name) {
       payload.name = payload.url;
+    }
+    // 태그를 고친 저장만 등급·지역을 작가 값으로 되돌린다(역방향 미러). 서버는 이
+    // 플래그가 없으면 예전처럼 작가 값으로 소스 태그를 덮어쓴다.
+    if (current.target && current.target.id) {
+      payload.adopt_tags = tagsChanged(current.target.tag_list, payload.tag_list);
     }
     // 상태는 바뀐 경우에만 보낸다 — 값이 같아도 보내면 자동 판정 사유("auto: ...")가 지워진다.
     var statusSelect = byId("entityStatus");

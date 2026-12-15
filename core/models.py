@@ -699,6 +699,116 @@ def update_app_settings(values: dict) -> dict:
     return get_app_settings()
 
 
+def library_root(session) -> str:
+    """저장소 루트 폴더의 경로(가장 먼저 만든 루트). 루트가 없으면 빈 문자열.
+
+    루트 폴더 이름이 곧 절대 경로다(``folder_context`` 의 ``save_path`` 도 이 값에서
+    출발한다). ``[DELETED]`` 처럼 루트 밖에 있는 경로를 계산할 때 쓴다.
+    """
+    row = (
+        session.execute(
+            select(Folder).where(Folder.parent_id.is_(None)).order_by(Folder.id)
+        )
+        .scalars()
+        .first()
+    )
+    return (row.name or "").strip() if row is not None else ""
+
+
+def _tag_hint(name: str) -> str:
+    """분류 태그의 한국어 보조 표기(``region:kr`` → ``한국``). 없으면 빈 문자열.
+
+    자동완성 목록에서 ``region:kr`` 만 보여주면 어떤 지역인지 알기 어렵다.
+    등급(``rating:safe``)은 토큰 자체로 읽히므로 표기를 붙이지 않는다.
+    """
+    from . import artists
+
+    text = utils.parse_tag(name)["name"]
+    if not utils.is_region_tag(text):
+        return ""
+    try:
+        value = artists.normalize_region(text[len(utils.REGION_TAG_PREFIX):])
+    except ValueError:
+        return ""
+    return artists.region_label(value) if value else ""
+
+
+def tag_catalog(session) -> list[dict]:
+    """태그 입력 자동완성 어휘 — 실제로 쓰인 태그 + 분류 태그 고정 어휘.
+
+    ``tag_list`` 는 폴더·소스 양쪽에 있으므로 합쳐 빈도를 센다(자동완성 정렬 순서).
+    분류 태그는 아직 안 쓴 값도 제안한다 — 사용자가 ``region:한국`` 같은 별칭 규칙을
+    몰라도 고정 표기(``region:kr``)를 고를 수 있게. ``count`` 0 은 미사용을 뜻한다.
+    """
+    from . import artists
+
+    counts: dict[str, dict] = {}
+    rows = session.execute(select(Folder.tag_list).union_all(select(Source.tag_list)))
+    for raw in rows.scalars():
+        for token in utils.split_tags(raw):
+            # 상속 접미사(.ih/.iih)는 의미가 달라서 따로 센다 — `news` 와 `news.ih` 는
+            # 다른 제안 항목이고, 둘 다 입력할 수 있어야 한다.
+            key = token.strip().lower()
+            if not key:
+                continue
+            entry = counts.get(key)
+            if entry is None:
+                counts[key] = {"name": token, "count": 1}
+            else:
+                entry["count"] += 1
+    for prefix, values in (
+        (artists.RATING_TAG_PREFIX, artists.RATING_VALUES),
+        (artists.REGION_TAG_PREFIX, artists.REGION_VALUES),
+    ):
+        for value in values:
+            counts.setdefault(prefix + value, {"name": prefix + value, "count": 0})
+    catalog = [
+        {
+            "name": entry["name"],
+            "count": entry["count"],
+            "hint": _tag_hint(entry["name"]),
+        }
+        for entry in counts.values()
+    ]
+    catalog.sort(key=lambda item: (-item["count"], item["name"]))
+    return catalog
+
+
+def source_post_tags(session, source_id, limit: int = 80) -> dict:
+    """소스 하나의 게시물(post_index) 태그 빈도 — 편집 창 자동완성의 지역 어휘.
+
+    ``/api/tags`` 는 손으로 넣은 태그 7개뿐이라, 쓰지도 않은 소스의 태그를 제안하지
+    않는다. 반면 ``post_index`` 에는 1,500여 글이 3,800가지 태그를 달고 있다
+    (``anthro``·``ケモノ``·``R-18``). 그 소스의 게시물에 실제로 붙은 태그만 후보로
+    주면 빈도순 어휘가 손대지 않아도 생긴다.
+    """
+    rows = (
+        session.execute(select(PostIndex.tags).where(PostIndex.source_id == int(source_id)))
+        .scalars()
+        .all()
+    )
+    counts: dict[str, dict] = {}
+    for raw in rows:
+        try:
+            tags = json.loads(raw) if raw else []
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(tags, list):
+            continue
+        for tag in tags:
+            name = str(tag).strip()
+            if not name:
+                continue
+            key = name.lower()
+            entry = counts.get(key)
+            if entry is None:
+                counts[key] = {"name": name, "count": 1}
+            else:
+                entry["count"] += 1
+    ordered = sorted(counts.values(), key=lambda item: (-item["count"], item["name"]))
+    return {"posts": len(rows), "tags": ordered[: max(1, int(limit))]}
+
+
 def folder_chain(session, folder_id, cache: dict | None = None):
     """루트→리프 순서의 폴더 체인.
 
@@ -1775,6 +1885,11 @@ def update_source(session, source_id, payload: dict) -> dict | None:
         source.log_level = payload["log_level"]
     if payload.get("tag_list") is not None:
         source.tag_list = artists.normalize_tag_list(payload["tag_list"])
+        if payload.get("adopt_tags"):
+            # 편집 창에서 고친 분류 태그를 작가 값으로 되돌린다. 아래
+            # `sync_source_tags` 가 작가 값을 소스에 다시 덮어쓰므로, 순서를 뒤집으면
+            # 방금 고친 값이 그 자리에서 사라진다.
+            artists.adopt_source_tags(session, source)
     if "memo" in payload:
         source.memo = payload["memo"]
     if payload.get("status") is not None:

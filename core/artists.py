@@ -2099,6 +2099,225 @@ def sync_source_tags(session, source) -> bool:
     return True
 
 
+def _adopted_values(raw, prefix, canonical) -> list[str]:
+    """소스 태그에서 **직접 넣은** 분류 값만 뽑는다 — 상속 표기(.ih/.iih)는 뺀다.
+
+    상속 표기는 부모 폴더에서 물려받은 표시지 이 소스의 값이 아니다. 그대로 읽으면
+    자식 소스 하나를 저장할 때마다 부모의 지역이 그 작가 값으로 굳는다.
+    """
+    values: list[str] = []
+    for token in utils.split_tags(raw):
+        canonicalized = canonical(token)
+        if canonicalized is None:
+            continue
+        if utils.parse_tag(canonicalized)["scope"] != "self":
+            continue
+        value = canonicalized[len(prefix) :]
+        if value not in values:
+            values.append(value)
+    return values
+
+
+def adopt_source_tags(session, source, *, commit: bool = False) -> dict:
+    """소스 태그 칸에 직접 넣은 등급·지역을 작가 값으로 **되돌린다**(미러의 역방향).
+
+    ``sync_source_tags`` 는 저장할 때마다 작가 값을 소스 태그에 덮어쓴다. 역방향이
+    없으면 편집 창에서 ``region:jp`` 로 고쳐도 저장 순간 ``region:kr`` 로 되돌아가
+    사용자에게는 입력이 씹히는 것처럼 보인다(작가를 못 찾는 소스는 그대로 남는다).
+
+    이 함수는 **부르는 쪽이 명시할 때만** 돈다. 소스 저장 경로 전체에 걸면 "작가 값이
+    소스 태그를 이긴다"는 기존 계약이 깨지고, 프로그램이 만든 소스(동기화·이관)까지
+    남의 작가 값을 바꾼다.
+
+    토큰이 **없을 때는 아무것도 지우지 않는다** — 태그 칸을 비웠다는 사실만으로 작가
+    값을 지우면 그 작가의 다른 소스에서까지 값이 같이 사라진다. 해제는 ``clear_region``
+    ·``clear_rating`` 으로만 한다.
+    """
+    result: dict = {"artist": None, "region": [], "rating": None, "changed": False}
+    artist = _artist_for_source(session, source)
+    if artist is None:
+        return result
+    result["artist"] = artist.name
+    raw = getattr(source, "tag_list", None)
+    regions = _adopted_values(raw, REGION_TAG_PREFIX, canonical_region_token)
+    if regions:
+        values = collapse_region_values(regions)
+        if set(values) != set(artist_regions(session, artist)):
+            set_region(session, artist, values, source="human")
+            result["region"] = values
+            result["changed"] = True
+    rating = strongest_rating(
+        _adopted_values(raw, RATING_TAG_PREFIX, canonical_rating_token)
+    )
+    if rating is not None and rating != artist_rating(session, artist, source="human"):
+        set_rating(session, artist, rating, source="human")
+        result["rating"] = rating
+        result["changed"] = True
+    if commit:
+        session.commit()
+    return result
+
+
+# --- 태그 화면(GET /api/artists) -------------------------------------------
+def source_counts(session) -> dict[int, int]:
+    """작가 id → 그 작가로 매칭되는 소스 개수.
+
+    ``sources`` 에 artist_id 컬럼이 없으므로 계정 표기·표시 이름으로 맞춘다
+    (``_sync_classification_tags`` 와 같은 규칙). 화면과 미러가 서로 다른 소속을
+    보여 주면 안 된다.
+    """
+    from .models import Source
+
+    targets = list(session.execute(select(Artist)).scalars().all())
+    by_pair, by_key = _source_artist_map(session, targets)
+    counts: dict[int, int] = {}
+    for source in session.execute(select(Source)).scalars().all():
+        matched = _match_artist(source, by_pair, by_key)
+        if matched is not None:
+            counts[int(matched.id)] = counts.get(int(matched.id), 0) + 1
+    return counts
+
+
+def region_vocabulary() -> list[dict]:
+    """지역 선택 목록 — 국가 → 대륙 → 묶음 순서(``REGION_VALUES`` 순서 그대로)."""
+    return [
+        {
+            "value": value,
+            "label": region_label(value),
+            "level": region_level(value),
+            "continent": region_continent(value),
+        }
+        for value in REGION_VALUES
+    ]
+
+
+def tag_board(session) -> dict:
+    """작가 태그 화면 한 장분 — 목록·어휘·집계·검토 대기열.
+
+    지역·등급은 ``artist_tags`` 만 읽는다(소스 태그는 미러라 함께 세면 두 번 센다).
+    검토 대기열은 지역 제안만 내보낸다. 등급의 ``source='auto'`` 행은 집계로 붙은
+    확정값이라 검토 대상이 아니다 — 큐에 넣으면 160건이 쌓여 아무도 보지 않는다.
+    """
+    from .models import ArtistAccount
+
+    rows = list(session.execute(select(Artist).order_by(Artist.id)).scalars().all())
+    regions: dict[int, list[str]] = {}
+    ratings: dict[int, str] = {}
+    for tag in session.execute(select(ArtistTag)).scalars().all():
+        if tag.source != "human":
+            continue
+        if tag.namespace == REGION_NAMESPACE:
+            regions.setdefault(int(tag.artist_id), []).append(tag.value)
+        elif tag.namespace == RATING_NAMESPACE:
+            ratings[int(tag.artist_id)] = tag.value
+    account_counts = {
+        int(artist_id): int(count)
+        for artist_id, count in session.execute(
+            select(ArtistAccount.artist_id, func.count()).group_by(ArtistAccount.artist_id)
+        ).all()
+    }
+    source_count = source_counts(session)
+    pending = list(pending_tags(session))
+    pending_by_artist: dict[int, list[dict]] = {}
+    for tag in pending:
+        pending_by_artist.setdefault(int(tag.artist_id), []).append(
+            {"tag_id": tag.id, "value": tag.value, "label": region_label(tag.value)}
+        )
+    items = []
+    for artist in rows:
+        values = regions.get(int(artist.id), [])
+        items.append(
+            {
+                "id": artist.id,
+                "name": artist.name,
+                "status": artist.status,
+                "region": values,
+                "region_labels": [region_label(value) for value in values],
+                "rating": ratings.get(int(artist.id)),
+                "source_count": source_count.get(int(artist.id), 0),
+                "account_count": account_counts.get(int(artist.id), 0),
+                "pending": pending_by_artist.get(int(artist.id), []),
+            }
+        )
+    names = {int(artist.id): artist.name for artist in rows}
+    return {
+        "items": items,
+        "regions": region_vocabulary(),
+        "ratings": list(RATING_VALUES),
+        "counts": {
+            "artists": len(items),
+            "unclassified": sum(1 for item in items if not item["region"]),
+            "regions": region_counts(session),
+            "ratings": rating_counts(session),
+        },
+        "pending": [
+            {
+                "tag_id": tag.id,
+                "artist_id": tag.artist_id,
+                "artist": names.get(int(tag.artist_id), ""),
+                "value": tag.value,
+                "label": region_label(tag.value),
+                "confidence": tag.confidence,
+            }
+            for tag in pending
+        ],
+    }
+
+
+def artist_tag_row(session, artist) -> dict:
+    """작가 하나의 지역·등급 — 화면 한 행 갱신용(집계는 목록을 다시 받아 맞춘다)."""
+    values = artist_regions(session, artist)
+    return {
+        "id": artist.id,
+        "name": artist.name,
+        "region": values,
+        "region_labels": [region_label(value) for value in values],
+        "rating": artist_rating(session, artist, source="human"),
+    }
+
+
+def set_region_for(session, artist_id, values) -> Artist | None:
+    """작가 id 로 지역 교체 — 빈 목록은 해제(미분류)다. 작가가 없으면 None."""
+    artist = session.get(Artist, int(artist_id))
+    if artist is None:
+        return None
+    if _region_input(values):
+        set_region(session, artist, values, commit=True)
+    else:
+        clear_region(session, artist, commit=True)
+    return artist
+
+
+def set_rating_for(session, artist_id, value) -> Artist | None:
+    """작가 id 로 등급 교체 — 미분류 표기는 해제다. 작가가 없으면 None.
+
+    어휘 밖 값은 ``normalize_rating`` 이 ``ValueError`` 로 거절한다(호출자가 400).
+    """
+    artist = session.get(Artist, int(artist_id))
+    if artist is None:
+        return None
+    if normalize_rating(value) is None:
+        clear_rating(session, artist, commit=True)
+    else:
+        set_rating(session, artist, value, commit=True)
+    return artist
+
+
+def resolve_pending(session, tag_id, *, approve: bool) -> str | None:
+    """검토 대기열 한 건 처리 — 지역 제안만 다룬다.
+
+    승인 결과는 ``approve_region_proposal`` 의 판정 문자열 그대로다
+    (approved / implied / confirmed). 반려는 행 삭제라 ``"rejected"``.
+    """
+    tag = session.get(ArtistTag, int(tag_id))
+    if tag is None or tag.namespace != REGION_NAMESPACE or tag.source != "auto":
+        return None
+    if not approve:
+        reject_tag(session, tag, commit=True)
+        return "rejected"
+    return approve_region_proposal(session, tag, commit=True)
+
+
 # --- legacy_artist_sheet.csv 임포터 -----------------------------------------
 # 매핑(사용자 확정): a.a→kr+ACTIVE, a.b→asia-etc+ACTIVE(일본계 판별 시 jp,
 # 상충 신호면 태그 없음), a.c→west+ACTIVE, aa(ECT)→지역 없음+ACTIVE,

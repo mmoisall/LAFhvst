@@ -406,9 +406,15 @@ class SourcePayload(BaseModel):
     cyc: int | None = None
     log_level: str | None = None
     tag_list: list[str] | None = None
+    # 편집 창에서 태그를 고친 경우에만 True. 지정하면 등급·지역 태그를 작가 값으로
+    # 되돌린다(미러 역방향). 생략하면 작가 값이 소스 태그를 이기는 기존 규칙 그대로다.
+    adopt_tags: bool = False
     memo: str | None = None
     # 생애주기 상태 enum. 실행 상태(run_status)는 API 로 바꾸지 않는다.
     status: Literal["ACTIVE", "ENDED", "DELETED"] | None = None
+    # 종료 소스 '확인완료' 표시. true 면 확인 시각을 남기고, false 면 되돌린다.
+    # 상태(수집 여부)는 건드리지 않는다.
+    confirmed: bool | None = None
     recent_file_date: str | None = None
     recent_file_mtime: str | None = None
     recent_run_at: str | None = None
@@ -416,6 +422,18 @@ class SourcePayload(BaseModel):
     profile_group_id: int | None = None
     profile_id: int | None = None
     move_files: bool = False
+
+
+class ArtistRegionPayload(BaseModel):
+    """작가 지역 교체 입력. 빈 목록은 해제(미분류)다."""
+
+    values: list[str] = []
+
+
+class ArtistRatingPayload(BaseModel):
+    """작가 등급 교체 입력. None/미분류 표기는 해제다."""
+
+    value: str | None = None
 
 
 class ProfilePayload(BaseModel):
@@ -2069,6 +2087,102 @@ def list_all_folders() -> list[dict]:
     session = _session()
     try:
         return models.all_folders_flat(session)
+    finally:
+        session.close()
+
+
+@app.get("/api/tags")
+def list_tags() -> list[dict]:
+    """태그 입력 자동완성 어휘 — 실제 사용 빈도 + 분류 태그(등급·지역) 고정 어휘."""
+    session = _session()
+    try:
+        return models.tag_catalog(session)
+    finally:
+        session.close()
+
+
+@app.get("/api/sources/{source_id}/post-tags")
+def source_post_tags(source_id: int, limit: int = 80) -> dict:
+    """편집 창 자동완성용 — 그 소스 게시물에 실제로 붙은 태그(``post_index``)."""
+    session = _session()
+    try:
+        if session.get(models.Source, source_id) is None:
+            raise HTTPException(status_code=404, detail="source not found")
+        return models.source_post_tags(session, source_id, limit=limit)
+    finally:
+        session.close()
+
+
+@app.get("/api/artists")
+def list_artists(request: Request) -> dict:
+    """작가 태그 화면 — 지역·등급·검토 대기열(``artists.tag_board``)."""
+    _require_scope(request, "view")
+    session = _session()
+    try:
+        return artists.tag_board(session)
+    finally:
+        session.close()
+
+
+@app.put("/api/artists/{artist_id}/region")
+def put_artist_region(
+    artist_id: int, payload: ArtistRegionPayload, request: Request
+) -> dict:
+    """작가 지역 교체(빈 목록은 해제). 소스 태그 미러는 ``set_region`` 이 맞춘다."""
+    _require_scope(request, "manage")
+    session = _session()
+    try:
+        artist = artists.set_region_for(session, artist_id, payload.values)
+        if artist is None:
+            raise HTTPException(status_code=404, detail="artist not found")
+        return artists.artist_tag_row(session, artist)
+    finally:
+        session.close()
+
+
+@app.put("/api/artists/{artist_id}/rating")
+def put_artist_rating(
+    artist_id: int, payload: ArtistRatingPayload, request: Request
+) -> dict:
+    """작가 등급 교체(미분류 표기는 해제). 어휘 밖 값은 400."""
+    _require_scope(request, "manage")
+    session = _session()
+    try:
+        try:
+            artist = artists.set_rating_for(session, artist_id, payload.value)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        if artist is None:
+            raise HTTPException(status_code=404, detail="artist not found")
+        return artists.artist_tag_row(session, artist)
+    finally:
+        session.close()
+
+
+@app.post("/api/artists/pending/{tag_id}/approve")
+def approve_artist_pending(tag_id: int, request: Request) -> dict:
+    """검토 대기열의 지역 제안 승인 — 판정 문자열(approved/implied/confirmed)을 돌려준다."""
+    _require_scope(request, "manage")
+    session = _session()
+    try:
+        verdict = artists.resolve_pending(session, tag_id, approve=True)
+        if verdict is None:
+            raise HTTPException(status_code=404, detail="pending tag not found")
+        return {"ok": True, "verdict": verdict}
+    finally:
+        session.close()
+
+
+@app.post("/api/artists/pending/{tag_id}/reject")
+def reject_artist_pending(tag_id: int, request: Request) -> dict:
+    """검토 대기열의 지역 제안 반려(행 삭제)."""
+    _require_scope(request, "manage")
+    session = _session()
+    try:
+        verdict = artists.resolve_pending(session, tag_id, approve=False)
+        if verdict is None:
+            raise HTTPException(status_code=404, detail="pending tag not found")
+        return {"ok": True, "verdict": verdict}
     finally:
         session.close()
 

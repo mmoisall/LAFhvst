@@ -174,8 +174,20 @@
     </section>
 
     <section id="view-db" class="tab-panel">
-      <header class="panel-header">
+      <header class="panel-header has-menu">
         <h1>Database</h1>
+        <div class="header-menu-wrap">
+          <button id="dbHeaderMoreBtn" class="btn icon-btn" type="button" title="더보기"
+            aria-label="더보기" aria-haspopup="true" aria-expanded="false">⋮</button>
+          <div id="dbHeaderMoreMenu" class="header-menu" role="menu" aria-label="DB 도구">
+            <button id="dbDeletedOpenBtn" class="btn" role="menuitem" type="button"
+              title="삭제됨([DELETED]) 저장소 열기 (탐색기)">🗂️ <span class="btn-label">삭제됨 저장소</span></button>
+            <button id="dbConsoleOpenBtn" class="btn" role="menuitem" type="button"
+              title="소스 콘솔 — 등록된 소스를 표로 검색·정렬">🗒️ <span class="btn-label">소스 콘솔</span></button>
+            <button id="dbArtistOpenBtn" class="btn" role="menuitem" type="button"
+              title="작가 태그 — 지역·등급 분류와 검토 대기열">🏷️ <span class="btn-label">작가 태그</span></button>
+          </div>
+        </div>
       </header>
 
       <div id="dbToolbar" class="db-toolbar">
@@ -232,6 +244,83 @@
           </div>
         </div>
       </div>
+
+      <!-- 소스 콘솔: 예전 홈 최상위 패널을 DB 탭 부가기능으로 내렸다.
+           행을 누르면 그 소스의 편집 모달이 열린다. -->
+      <div id="dbSourceConsole" class="console-panel hidden">
+        <div class="console-toolbar">
+          <input id="consoleSearch" class="search-input" type="text"
+            placeholder="이름 · 핸들 · URL 검색" autocomplete="off">
+          <select id="consoleSite" class="folder-move-select" aria-label="사이트 필터"></select>
+          <select id="consoleStatus" class="folder-move-select" aria-label="상태 필터"></select>
+          <select id="consoleSort" class="folder-move-select" aria-label="정렬">
+            <option value="name">이름순</option>
+            <option value="site">사이트순</option>
+            <option value="run">최근 수집순</option>
+            <option value="status">상태순</option>
+          </select>
+          <button id="consoleCloseBtn" class="btn" type="button">닫기</button>
+        </div>
+        <p class="muted" id="consoleSummary">-</p>
+        <div class="table-wrap">
+          <table id="consoleTable" class="console-table">
+            <thead>
+              <tr>
+                <th>소스</th><th>사이트</th><th>주기</th><th>상태</th><th>최근 수집</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p class="muted empty-tip hidden" id="consoleEmpty">조건에 맞는 소스가 없습니다.</p>
+      </div>
+
+      <!-- 작가 태그: 지역·등급의 저장 위치는 artist_tags 이고 소스 태그(tag_list)는
+           미러다. 그래서 값을 고치는 곳은 여기 하나뿐이고, 저장하면 미러까지 맞춘다. -->
+      <div id="dbArtistPanel" class="console-panel hidden">
+        <div class="console-toolbar">
+          <input id="artistSearch" class="search-input" type="text"
+            placeholder="작가 이름 · 지역 검색" autocomplete="off">
+          <select id="artistRegionFilter" class="folder-move-select" aria-label="지역 필터"></select>
+          <select id="artistSort" class="folder-move-select" aria-label="정렬">
+            <option value="name">이름순</option>
+            <option value="region">지역순</option>
+            <option value="rating">등급순</option>
+            <option value="sources">소스 많은 순</option>
+          </select>
+          <button id="artistCloseBtn" class="btn" type="button">닫기</button>
+        </div>
+        <p class="muted" id="artistSummary">-</p>
+        <div id="artistPending" class="artist-pending hidden"></div>
+        <div class="table-wrap">
+          <table id="artistTable" class="console-table artist-table">
+            <thead>
+              <tr>
+                <th>작가</th><th>지역</th><th>등급</th><th>소스</th><th>계정</th><th>상태</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p class="muted empty-tip hidden" id="artistEmpty">조건에 맞는 작가가 없습니다.</p>
+        <datalist id="artistRegionList"></datalist>
+      </div>
+    </section>
+
+    <section id="view-posts" class="tab-panel">
+      <header class="panel-header">
+        <h1>Posts</h1>
+      </header>
+      <div class="posts-toolbar">
+        <select id="postsSourceSelect" class="folder-move-select" title="아이템" aria-label="아이템"></select>
+        <input id="postsSearchInput" class="search-input" type="text" placeholder="제목·본문·댓글 검색">
+        <button id="postsRefreshBtn" class="btn icon-btn" type="button" title="새로고침" aria-label="새로고침">↻</button>
+        <span id="postsCount" class="posts-count" role="status" aria-live="polite"></span>
+      </div>
+      <div id="postsList" class="posts-list"></div>
+      <p id="postsEmpty" class="empty-tip hidden">본문·댓글 기록이 없습니다. 수집이 한 번 돌면 채워집니다.</p>
+      <button id="postsMoreBtn" class="btn posts-more hidden" type="button">더 보기</button>
+      <aside id="postsDetail" class="posts-detail hidden" aria-live="polite" aria-label="게시물 본문과 댓글"></aside>
     </section>
 
     <section id="view-profiles" class="tab-panel">

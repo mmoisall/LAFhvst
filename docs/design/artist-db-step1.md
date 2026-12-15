@@ -149,3 +149,31 @@ with open('backups/mirror-cmb-alt-manifest-20261211-2024.csv', encoding='utf-8')
 `[1]`·`[A]`·`[K]`·`[W]`·`[[3D` 는 `[Artist]` 통합으로 근거가 사라진 옛 구분이다. `[Artist]` 이관과 같은 방식으로 작가 폴더를 트리 루트로 올리고 빈 그룹 디렉터리를 지웠다 — `[cmb]` 28개, `[alt]` 6개 이동, 파일 수 43,581 / 10,635 불변(경로가 한 단계 짧아졌을 뿐 누락·추가·크기 불일치 0). 그룹 이름이 작가 폴더 이름과 겹치지 않아 치환 충돌은 없었다.
 
 `[Artist]` 안으로 더 옮길지는 미정이다. 옮기면 `_ X_co` 28개가 `[Artist]` 의 DB 폴더 66개와 짝이 맞지 않는 미등록 디렉터리로 섞이고, `[alt]` 의 5개는 동명 작가 폴더에 병합되면서 옛 이름의 소스 폴더가 병렬로 늘어난다(`_ Nundang` 기준 하위 15개 중 11개가 `[Artist]` 의 이름과 다름).
+
+## 6. 태그 조회·편집 경로 (2026-12-14)
+
+### 미러 방향
+
+진실은 `artist_tags`(namespace `region`/`rating`)이고 `sources.tag_list` 는 파생 사본이다. 저장할 때 `artists.sync_source_tags` 가 작가 값으로 소스를 덮는다(`update_source` 도 이름·사이트·키·태그를 받으면 마지막에 다시 부른다).
+
+역방향은 `artists.adopt_source_tags` 이고 **부르는 쪽이 명시할 때만** 돈다(`payload["adopt_tags"]`). 소스 저장 경로 전체에 걸면 위 계약이 깨지고, 동기화·이관이 만든 소스까지 남의 작가 값(지역·등급)을 바꾼다. 프런트는 편집 창에서 태그 칸을 손으로 고쳤을 때만 플래그를 세운다(`modals.js`).
+
+- 상속 표기(`.ih`/`.iih`)는 adopt 대상이 아니다. 부모에서 물려받은 표시일 뿐이라 값으로 굳히면 자식 소스 하나를 저장할 때마다 부모 지역이 그 작가 값이 된다(`_adopted_values` 가 `scope != 'self'` 를 뺀다).
+- 토큰 부재는 해제가 아니다. 태그 칸을 비워도 작가 값은 남는다 — 해제는 `clear_region`/`clear_rating` 몫이다.
+
+### HTTP
+
+| 엔드포인트 | 하는 일 |
+| --- | --- |
+| `GET /api/tags` | 자동완성 어휘 — `folders`·`sources` 의 `tag_list` 빈도 + 아직 안 쓴 분류 태그(`count` 0) |
+| `GET /api/sources/{id}/post-tags` | 편집 창 보조 어휘 — 그 소스 게시물의 `post_index` 태그(태그를 안 싣는 사이트는 빈 배열) |
+| `GET /api/artists` | 작가 보드 — 지역·등급·검토 대기열(`artists.tag_board`) |
+| `PUT /api/artists/{id}/region` · `/rating` | 확정 값 교체(빈 목록·미분류 표기는 해제), 소스 미러는 `set_region`/`set_rating` 이 맞춘다 |
+| `POST /api/artists/pending/{tag_id}/approve` · `/reject` | `auto` 제안 승인(human 전환) / 반려(행 삭제) |
+
+### 화면
+
+- DB 헤더 `⋮` → 작가 태그(`frontend/js/artists.js`): 대기열 승인·반려, 지역 필터(`지역 전체`/`지역 없음`/값별), 이름·지역 검색, 정렬(이름·지역·등급·소스).
+- 태그 입력 자동완성(`frontend/js/modals.js`): 접두사 일치 우선 → 부분 일치, 지역 태그는 한국어 이름 병기, `↑`/`↓`·`Enter`·`Tab`·`Esc`.
+- 상속 범위 토글(`.tag-scope`): 입력 칸 아래 `자체`/`1단계`/`전체` 세 버튼. 고른 값은 다음에 고르는 태그의 접미사(`""`/`.ih`/`.iih`)이고, 캐럿이 안에 있는 이미 친 토큰의 접미사도 즉시 바꾼다(겹쳐 붙이지 않고 뗀 뒤 다시 붙인다). 목록에서 고른 이름에 이미 접미사가 있으면 토글이 `자체`일 때만 그것을 존중한다. 판정 정본은 `utils.parse_tag`·`resolve_effective_tags` 이고 화면은 접미사만 다룬다(`tests/ui_tag_scope.test.js` 가 문자열 일치까지 확인).
+- 태그 facet 필터(`#dbTagFilters`, `frontend/js/db.js`): 칩 클릭 = 포함(AND), `Shift`/`Alt`+클릭 = 제외. 판정은 `effective_tags`(상속 포함) 정확 일치이고 이름·메모 부분일치는 보지 않는다.
