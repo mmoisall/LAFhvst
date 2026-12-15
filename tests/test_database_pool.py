@@ -130,7 +130,7 @@ def test_alt_sync_runs_without_open_connection(temp_source, monkeypatch):
     """대체경로 동기화(파일 I/O) 구간에는 DB 커넥션을 쥐고 있지 않다."""
     seen: dict = {}
 
-    def fake_sync(base_dir, config, kind, force=False):
+    def fake_sync(base_dir, config, kind, force=False, root_dir=""):
         seen["in_use"] = database.pool_snapshot()["in_use"]
         return {"kind": kind, "mode": "hardlink", "errors": [], "linked": 0, "copied": 0, "skipped": 0}
 

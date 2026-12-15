@@ -27,21 +27,32 @@ def _as_list(value):
     return [text] if text else []
 
 
-def resolve_targets(config, base_dir, kind):
-    """대체경로 대상 디렉터리 목록을 계산한다(기본값 = base_dir_alt / base_dir_cmb)."""
+def resolve_targets(config, base_dir, kind, root_dir=""):
+    """대체경로 대상 디렉터리 목록을 계산한다.
+
+    아이템 config 값의 해석(``root_dir`` = 설정의 종류별 루트, 비면 미설정):
+
+    - 값 없음: ``<원본>_alt``/``<원본>_cmb`` (루트 미설정 시 예전과 같은 규칙)
+    - ``default``: ``<루트>/<아이템 폴더명>`` (루트가 없으면 ``<원본>_alt``)
+    - 상대 경로(``dup``): ``<루트>/dup`` (루트가 없으면 ``<원본>/dup``)
+    - 절대 경로: 그대로
+    """
     config = config or {}
     key = "alt_paths" if kind == "alt" else "cmb_paths"
     raw = _as_list(config.get(key))
     suffix = "_alt" if kind == "alt" else "_cmb"
+    fallback = base_dir.rstrip("\\/") + suffix
+    root = os.path.normpath(str(root_dir).strip()) if str(root_dir or "").strip() else ""
     if not raw:
-        return [os.path.normpath(base_dir.rstrip("\\/") + suffix)]
+        return [os.path.normpath(fallback)]
     result = []
     for item in raw:
         text = item.strip()
         if not text or text.lower() == "default":
-            text = base_dir.rstrip("\\/") + suffix
-        if not os.path.isabs(text):
-            text = os.path.join(base_dir, text)
+            name = os.path.basename(os.path.normpath(base_dir)) if base_dir else ""
+            text = os.path.join(root, name) if root and name else fallback
+        elif not os.path.isabs(text):
+            text = os.path.join(root or base_dir, text)
         result.append(os.path.normpath(text))
     # dedupe, 원본과 동일한 대상 제외
     out = []
@@ -97,7 +108,7 @@ def _link_or_copy(src, dst, mode):
 
 def _iter_files(root):
     for base, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d != utils.METADATA_DIRNAME]
+        dirs[:] = [d for d in dirs if d not in utils.EXCLUDED_DIRNAMES]
         for name in files:
             lowered = name.lower()
             if lowered.endswith(".part") or lowered.endswith(".json.tmp"):
@@ -138,13 +149,13 @@ def _unique_flat_name(target_dir, rel_path, src_path):
     return candidate, "prefix"
 
 
-def sync(base_dir, config, kind, force=False):
+def sync(base_dir, config, kind, force=False, root_dir=""):
     """대체경로 동기화. 반환: 리포트 dict."""
     config = config or {}
     mode = str(config.get("alt_mode") or "hardlink").lower()
     if mode not in ALT_MODES:
         mode = "hardlink"
-    targets = resolve_targets(config, base_dir, kind)
+    targets = resolve_targets(config, base_dir, kind, root_dir)
     report = {
         "kind": kind,
         "mode": mode,
@@ -204,10 +215,10 @@ def sync(base_dir, config, kind, force=False):
     return report
 
 
-def prune(base_dir, config, kind):
+def prune(base_dir, config, kind, root_dir=""):
     """원본에 없는 대체경로 파일을 제거한다(수동 트리거 전용)."""
     config = config or {}
-    targets = resolve_targets(config, base_dir, kind)
+    targets = resolve_targets(config, base_dir, kind, root_dir)
     report = {"kind": kind, "removed": 0, "errors": []}
     if not os.path.isdir(base_dir):
         report["errors"].append("원본 폴더가 없습니다.")

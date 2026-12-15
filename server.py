@@ -23,11 +23,12 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 import scheduler
 from core import (
     alt_paths,
+    artists,
     browser_manager,
     browser_watcher,
     database,
@@ -148,6 +149,10 @@ DEFAULT_SETTINGS = {
     "itemMetadataYaml": False,
     "itemTitleAsName": True,
     "itemNameUpdateOnCollect": True,
+    # 대체경로(alt/cmb) 루트. 비우면 `<원본 폴더>_alt`/`_cmb` 파생값을 쓴다.
+    # 아이템 값이 default/상대 경로면 이 루트 아래로 해석된다(core/alt_paths.resolve_targets).
+    "altRootDir": "",
+    "cmbRootDir": "",
     "twitterCanonicalKeys": True,
     "twitterAuthLockMinutes": 45,
     "recommendRangeDays": 30,
@@ -2849,6 +2854,12 @@ def _alt_base_dir(kind, item):
     return item.get("save_path")
 
 
+def _alt_root_dir(kind) -> str:
+    """대체경로 종류별 전역 루트(설정값). 비어 있으면 파생 기본값을 쓴다."""
+    key = "altRootDir" if kind == "alt" else "cmbRootDir"
+    return str(SETTINGS.get(key) or "").strip()
+
+
 def _alt_status_for(item_type, item_id) -> dict:
     session = _session()
     try:
@@ -2861,8 +2872,14 @@ def _alt_status_for(item_type, item_id) -> dict:
             "item_id": item_id,
             "item_type": item_type,
             "base_dir": base,
-            "alt_targets": alt_paths.resolve_targets(config, base or "", "alt"),
-            "cmb_targets": alt_paths.resolve_targets(config, base or "", "cmb"),
+            "alt_root_dir": _alt_root_dir("alt"),
+            "cmb_root_dir": _alt_root_dir("cmb"),
+            "alt_targets": alt_paths.resolve_targets(
+                config, base or "", "alt", _alt_root_dir("alt")
+            ),
+            "cmb_targets": alt_paths.resolve_targets(
+                config, base or "", "cmb", _alt_root_dir("cmb")
+            ),
             "mode": config.get("alt_mode", "hardlink"),
             "schedule": config.get("alt_schedule", "manual"),
             "interval_hours": config.get("alt_interval_hours"),
@@ -2898,7 +2915,7 @@ def _run_alt_sync(item_type, item_id, kind, force) -> dict:
     kinds = ["alt", "cmb"] if kind == "both" else [kind]
     results = []
     for k in kinds:
-        report = alt_paths.sync(base, config, k, force=force)
+        report = alt_paths.sync(base, config, k, force=force, root_dir=_alt_root_dir(k))
         results.append(report)
         for err in report.get("errors", [])[:5]:
             error_logger.log(
@@ -2954,7 +2971,10 @@ async def alt_prune_source(
         session.close()
     kinds = ["alt", "cmb"] if kind == "both" else [kind]
     reports = [
-        await asyncio.to_thread(alt_paths.prune, base, config, k) for k in kinds
+        await asyncio.to_thread(
+            alt_paths.prune, base, config, k, root_dir=_alt_root_dir(k)
+        )
+        for k in kinds
     ]
     return {"ok": True, "reports": reports}
 
@@ -2967,8 +2987,12 @@ def _metadata_targets(item_type, item, include_alt=True) -> list[str]:
     if base:
         targets.append(base)
         if include_alt:
-            targets.extend(alt_paths.resolve_targets(config, base, "alt"))
-            targets.extend(alt_paths.resolve_targets(config, base, "cmb"))
+            targets.extend(
+                alt_paths.resolve_targets(config, base, "alt", _alt_root_dir("alt"))
+            )
+            targets.extend(
+                alt_paths.resolve_targets(config, base, "cmb", _alt_root_dir("cmb"))
+            )
     seen = set()
     out = []
     for path in targets:
@@ -3585,18 +3609,18 @@ def _relocate_alt_paths(config: dict, old_dir: str, new_dir: str) -> list[dict]:
         return []
     moves = []
     for kind, key, suffix in (("alt", "alt_paths", "_alt"), ("cmb", "cmb_paths", "_cmb")):
-        before = alt_paths.resolve_targets(config, old_norm, kind)
+        root = _alt_root_dir(kind)
+        before = alt_paths.resolve_targets(config, old_norm, kind, root)
         entries = config.get(key)
         if isinstance(entries, (list, tuple)):
             updated = []
             for entry in entries:
                 text = str(entry).strip()
-                if not text or text.lower() == "default":
+                if not text or text.lower() == "default" or not os.path.isabs(text):
+                    # default·상대 경로는 문자열을 그대로 두면 새 이름 기준으로 다시 해석된다.
                     updated.append(entry)
                     continue
-                resolved = os.path.normpath(
-                    text if os.path.isabs(text) else os.path.join(old_norm, text)
-                )
+                resolved = os.path.normpath(text)
                 if (
                     resolved == old_norm + suffix
                     or resolved.startswith(old_norm + os.sep)
@@ -3606,7 +3630,7 @@ def _relocate_alt_paths(config: dict, old_dir: str, new_dir: str) -> list[dict]:
                 else:
                     updated.append(entry)
             config[key] = updated
-        after = alt_paths.resolve_targets(config, new_norm, kind)
+        after = alt_paths.resolve_targets(config, new_norm, kind, root)
         for old_target, new_target in zip(before, after):
             if old_target == new_target:
                 continue

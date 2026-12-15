@@ -199,6 +199,8 @@
       if (nameOnCollect) {
         nameOnCollect.checked = settings.itemNameUpdateOnCollect !== false;
       }
+      setVal("altRootDirInput", settings.altRootDir || "");
+      setVal("cmbRootDirInput", settings.cmbRootDir || "");
       var metaYaml = document.getElementById("metaYamlToggle");
       if (metaYaml) {
         metaYaml.checked = settings.itemMetadataYaml === true;
@@ -397,6 +399,10 @@
         ? document.getElementById("itemTitleAsNameToggle").checked : true,
       itemNameUpdateOnCollect: document.getElementById("itemNameUpdateOnCollectToggle")
         ? document.getElementById("itemNameUpdateOnCollectToggle").checked : true,
+      altRootDir: document.getElementById("altRootDirInput")
+        ? document.getElementById("altRootDirInput").value.trim() : "",
+      cmbRootDir: document.getElementById("cmbRootDirInput")
+        ? document.getElementById("cmbRootDirInput").value.trim() : "",
       kdeBackfillOnFirstRun: document.getElementById("kdeBackfillToggle")
         ? document.getElementById("kdeBackfillToggle").checked : true,
       kdeClusterMinutes: document.getElementById("kdeClusterInput")
@@ -871,38 +877,74 @@
     }
   }
 
+  // 행 하나를 그린다. 확인필요/확인완료는 같은 모양이되 동작 버튼 묶음만 다르다
+  // (자리 이동 비용을 줄이려고 순서는 링크 → DB 위치 → 폴더 열기로 고정).
+  function sourceStatusRow(item, confirmed) {
+    var autoReason = autoStatusReason(item.status_reason);
+    var meta = [
+      autoReason ? "자동 판정" : "직접 지정",
+      autoReason || item.status_reason || SOURCE_STATUS_LABEL[item.status] || item.status
+    ];
+    if (item.status_changed_at) {
+      meta.push(fmtDateTime(item.status_changed_at) + " 변경");
+    }
+    if (confirmed && item.confirmed_at) {
+      meta.push(fmtDateTime(item.confirmed_at) + " 확인");
+    }
+    return '<div class="trash-row">' +
+      '<div class="trash-main">' +
+      "<b>" + escapeHtml(sourceStatusHeadline(item)) + "</b>" +
+      '<span class="trash-meta">' + escapeHtml(meta.join(" · ")) + "</span>" +
+      "</div>" +
+      '<div class="trash-actions">' +
+      sourceStatusOpenButtons(item) +
+      (confirmed ? sourceStatusConfirmedButtons(item) : sourceStatusConfirmButton(item)) +
+      sourceStatusSelect(item.id, item.status) +
+      "</div></div>";
+  }
+
   function renderSourceStatuses(items) {
     var list = document.getElementById("sourceStatusList");
     var empty = document.getElementById("sourceStatusEmpty");
     var status = document.getElementById("sourceStatusText");
+    var confirmedList = document.getElementById("sourceConfirmedList");
+    var confirmedEmpty = document.getElementById("sourceConfirmedEmpty");
+    var confirmedCount = document.getElementById("sourceConfirmedCount");
+    var group = document.getElementById("sourceConfirmedGroup");
     if (!list) {
       return;
     }
-    list.innerHTML = (items || []).map(function (item) {
-      var autoReason = autoStatusReason(item.status_reason);
-      var meta = [
-        autoReason ? "자동 판정" : "직접 지정",
-        autoReason || item.status_reason || SOURCE_STATUS_LABEL[item.status] || item.status
-      ];
-      if (item.status_changed_at) {
-        meta.push(fmtDateTime(item.status_changed_at) + " 변경");
+    var need = [];
+    var done = [];
+    (items || []).forEach(function (item) {
+      if (!item) {
+        return;
       }
-      return '<div class="trash-row">' +
-        '<div class="trash-main">' +
-        "<b>" + escapeHtml(sourceStatusHeadline(item)) + "</b>" +
-        '<span class="trash-meta">' + escapeHtml(meta.join(" · ")) + "</span>" +
-        "</div>" +
-        '<div class="trash-actions">' +
-        sourceStatusOpenButtons(item) +
-        sourceStatusConfirmButton(item) +
-        sourceStatusSelect(item.id, item.status) +
-        "</div></div>";
+      (item.confirmed_at ? done : need).push(item);
+    });
+    list.innerHTML = need.map(function (item) {
+      return sourceStatusRow(item, false);
     }).join("");
+    if (confirmedList) {
+      confirmedList.innerHTML = done.map(function (item) {
+        return sourceStatusRow(item, true);
+      }).join("");
+    }
+    if (confirmedCount) {
+      confirmedCount.textContent = String(done.length);
+    }
+    // 확인완료가 없으면 접이식 묶음 자체를 감춘다(빈 제목만 남으면 고장으로 보인다).
+    if (group) {
+      group.classList.toggle("hidden", !done.length);
+    }
+    if (confirmedEmpty) {
+      confirmedEmpty.classList.toggle("hidden", Boolean(done.length));
+    }
     if (status) {
-      status.textContent = items && items.length ? items.length + "개" : "";
+      status.textContent = need.length ? need.length + "개" : "";
     }
     if (empty) {
-      empty.classList.toggle("hidden", Boolean(items && items.length));
+      empty.classList.toggle("hidden", Boolean(need.length));
     }
   }
 
@@ -951,6 +993,10 @@
   function openSourceLocation(button) {
     var sourceId = button.getAttribute("data-source-reveal");
     if (!sourceId) {
+      return;
+    }
+    // 탐색기 열기는 로컬(loopback) 전용이라 원격 기기에서는 403 이다. 부르기 전에 막는다.
+    if (window.RemoteMode && window.RemoteMode.blockLocalOnly()) {
       return;
     }
     var restore = function () {
@@ -1043,6 +1089,16 @@
         var confirmBtn = event.target.closest("button[data-source-confirm]");
         if (confirmBtn) {
           confirmSource(confirmBtn);
+          return;
+        }
+        var undoBtn = event.target.closest("button[data-source-unconfirm]");
+        if (undoBtn) {
+          undoConfirmSource(undoBtn);
+          return;
+        }
+        var archiveBtn = event.target.closest("button[data-source-archive]");
+        if (archiveBtn) {
+          archiveSource(archiveBtn);
         }
       });
     }
@@ -1123,6 +1179,7 @@
   // 보이는 탭만 지금 초기화하고, 나머지는 그 탭을 처음 열 때 초기화한다.
   var LAZY_MODULES = {
     home: "Home",
+    posts: "Posts",
     profiles: "Profiles",
     rules: "Rules",
     log: "Logs",

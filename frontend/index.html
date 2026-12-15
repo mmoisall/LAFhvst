@@ -772,6 +772,27 @@
           </label>
         </section>
 
+        <section class="settings-card" id="altRootCard">
+          <header class="settings-card-head">
+            <h2>대체경로 루트 (alt/cmb)</h2>
+            <p class="field-help">아이템 대체경로가 default·상대 경로일 때 시작점으로 쓰는 폴더입니다.</p>
+          </header>
+          <div class="settings-grid">
+            <label class="setting-row">
+              <span class="label-help">alt 루트<span class="help-icon" role="button" tabindex="0" data-help="alt 동기화의 기준 폴더입니다. 아이템 alt 값이 default 면 이 루트 아래 아이템 이름 폴더로, dup 같은 상대 경로면 이 루트 아래 dup 로 복제됩니다. 비우면 예전처럼 원본 폴더 옆 원본이름_alt 를 씁니다.">?</span></span>
+              <input type="text" id="altRootDirInput" placeholder="예: D:\LAF\[alt]">
+            </label>
+            <label class="setting-row">
+              <span class="label-help">cmb 루트<span class="help-icon" role="button" tabindex="0" data-help="cmb(평탄화 병합) 동기화의 기준 폴더입니다. 아이템 cmb 값이 default 면 이 루트 아래 아이템 이름 폴더로, 상대 경로면 그 이름의 하위 폴더로 모읍니다. 비우면 예전처럼 원본이름_cmb 를 씁니다.">?</span></span>
+              <input type="text" id="cmbRootDirInput" placeholder="예: D:\LAF\[cmb]">
+            </label>
+          </div>
+          <p class="field-help">
+            아이템 값 해석 — <code>default</code> → <code>루트\아이템 이름</code> · 상대 경로(<code>dup</code>) → <code>루트\dup</code> · 절대 경로는 그대로 · 비우면 <code>원본폴더_alt</code>/<code>_cmb</code>.
+            루트를 바꿔도 기존 폴더는 자동으로 옮기지 않습니다(다음 동기화가 새 위치에 만듭니다).
+          </p>
+        </section>
+
         <section class="settings-card">
           <header class="settings-card-head">
             <h2>gallery-dl 기본 세팅</h2>

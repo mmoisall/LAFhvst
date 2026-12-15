@@ -159,8 +159,11 @@ METADATA_DIRNAME = ".metadata"
 # 갤러리 뷰어가 소스 폴더 안에 만드는 축소본 캐시. 원본과 같은 트리에 있지만 수집물이
 # 아니고, 파일명이 원본에서 파생돼(`a.jpg` → `a.jpg.jpg`) 게시물 ID 추출에 실패한다.
 # 색인·폴더 집계·대체경로 동기화가 이 폴더를 원본으로 세면 같은 작품이 두 게시물이 된다.
-THUMBS_DIRNAME = "laf_gallery_thumbs"
-EXCLUDED_DIRNAMES = frozenset({METADATA_DIRNAME, THUMBS_DIRNAME})
+THUMBS_DIRNAME = ".laf_gallery_thumbs"
+# 갤러리 뷰어는 점 붙은 이름으로 폴더를 만든다. 점 없는 이름은 이 상수가 잘못 적혀
+# 있던 시절의 값이라, 그때 만들어진 폴더가 남아 있어도 원본으로 세지 않도록 함께 둔다.
+THUMBS_DIRNAMES = frozenset({THUMBS_DIRNAME, "laf_gallery_thumbs"})
+EXCLUDED_DIRNAMES = frozenset({METADATA_DIRNAME}) | THUMBS_DIRNAMES
 
 
 def list_image_files(directory: str, limit: int | None = None) -> list[dict]:

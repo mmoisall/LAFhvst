@@ -95,6 +95,7 @@ YAML 토글 상속 버그 수정, 온라인 E2E 검증 완료.
 ### 1-6. 대체경로(alt/cmb)
 - `core/alt_paths.py`: alt=하위구조 유지 / cmb=평탄화 병합, **하드링크→복사 폴백**, 증분, cmb 충돌(동일=오래된 유지/상이=접두어)
 - 아이템 config: `alt_paths`, `cmb_paths`, `alt_mode`, `alt_schedule`(manual/on_run/n_hours), `alt_interval_hours`
+- 전역 루트 설정 `altRootDir`/`cmbRootDir`(Settings 카드 `대체경로 루트`). 아이템 값 해석: `default`→`<루트>/<아이템 이름>`, 상대 경로(`dup`)→`<루트>/dup`, 절대 경로는 그대로, 비움→`<원본>_alt`/`_cmb`(루트 미설정 시와 같은 규칙)
 - 부모 변경 시 **실제 폴더 이동**(`models._move_real_directory`, rename→복사)
 - API: `/alt-sync`, `/alt-prune`, `/alt-status`; 스케줄러 N시간 틱
 
