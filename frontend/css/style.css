@@ -1605,6 +1605,17 @@ body.home-view .app {
   border-color: var(--accent, #7dd3fc);
 }
 
+/* 아이콘 + 이름을 한 덩어리로 묶어 화살표만 오른쪽 끝에 남긴다. */
+.quick-link-label {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .discord-link {
   display: flex;
   align-items: center;

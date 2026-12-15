@@ -238,7 +238,11 @@
       commentsHtml(detail) +
       '<div class="post-detail-actions">' +
         (url ? '<a class="btn" href="' + esc(url) + '" target="_blank" rel="noreferrer">원문 열기</a>' : "") +
-        '<span class="post-detail-source">' + esc(detail.source_name || detail.site || "") + "</span>" +
+        '<span class="post-detail-source">' +
+          (detail.site && window.DBExplorer && window.DBExplorer.siteChipHtml
+            ? window.DBExplorer.siteChipHtml(detail.site) + " "
+            : "") +
+          esc(detail.source_name || detail.site || "") + "</span>" +
       "</div>";
     box.classList.remove("hidden");
     if (window.API && window.API.attachImages) {

@@ -242,7 +242,8 @@
 
     var label = document.createElement("span");
     label.className = "site-concurrency-name";
-    label.textContent = name;
+    // 사이트 이름만 두면 어느 사이트인지 매번 읽어야 한다 — 아이콘 + 이름.
+    label.innerHTML = siteIcon(name) + escapeHtml(name);
 
     var input = document.createElement("input");
     input.type = "number";
@@ -704,6 +705,14 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
+  }
+
+  // 사이트 이름 앞의 아이콘. 마크업은 db.js 칩 렌더러 하나만 쓴다.
+  function siteIcon(site) {
+    if (!site || !window.DBExplorer || !window.DBExplorer.siteChipHtml) {
+      return "";
+    }
+    return window.DBExplorer.siteChipHtml(site) + " ";
   }
 
   function fmtDateTime(value) {

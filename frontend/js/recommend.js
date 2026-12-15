@@ -16,16 +16,6 @@
     modalMedia: null
   };
 
-  var SITE_COLORS = {
-    twitter: "var(--site-twitter)",
-    pixiv: "var(--site-pixiv)",
-    tumblr: "var(--site-tumblr)",
-    bluesky: "var(--site-bluesky)",
-    deviantart: "var(--site-deviantart)",
-    instagram: "var(--site-instagram)",
-    e621: "var(--site-e621)"
-  };
-
   function byId(id) {
     return document.getElementById(id);
   }
@@ -282,9 +272,40 @@
   }
 
   // ------------------------------------------------------------------ render
+  // 이 페이지는 db.js 를 싣지 않으므로 칩 아이콘을 직접 만든다. 번들 아이콘
+  // (frontend/icons/sites/<site>.png)은 정적 파일이라 파비콘 요청 실패와 무관하다.
+  // 없는 사이트는 파일이 404 로 떨어지고, 아래 capture 리스너가 img 만 걷어낸다.
+  document.addEventListener("error", function (event) {
+    var img = event.target;
+    if (img && img.tagName === "IMG" && img.getAttribute("data-site-fallback") === "1") {
+      img.remove();
+    }
+  }, true);
+
+  function siteIcon(site) {
+    var key = String(site || "").toLowerCase().replace(/[^a-z0-9._-]/g, "");
+    if (!key) {
+      return "";
+    }
+    return '<img class="site-chip-img" alt="" loading="lazy" data-site-fallback="1"' +
+      ' src="icons/sites/' + esc(key) + '.png">';
+  }
+
+  // 필터 알약용 아이콘. style.css 의 `.site-chip-img` 는 칩 타일 안에서 절대 배치라
+  // 알약(글자 옆)에서는 다른 클래스로 둔다.
+  function pillSiteIcon(site) {
+    var key = String(site || "").toLowerCase().replace(/[^a-z0-9._-]/g, "");
+    if (!key) {
+      return "";
+    }
+    return '<img class="pill-site-icon" alt="" loading="lazy" data-site-fallback="1"' +
+      ' src="icons/sites/' + esc(key) + '.png">';
+  }
+
   function siteChip(site) {
     var name = String(site || "unknown").toLowerCase();
-    return '<span class="site-chip" data-site="' + esc(name) + '">' + esc(name) + "</span>";
+    return '<span class="site-chip" data-site="' + esc(name) + '">' +
+      siteIcon(name) + esc(name) + "</span>";
   }
 
   function tagsMarkup(post, maxCount) {
@@ -669,11 +690,10 @@
       ];
       sites.forEach(function (site) {
         var count = siteCounts[site];
-        var dotColor = SITE_COLORS[String(site).toLowerCase()] || "var(--accent)";
         var isActive = currentSite === site ? "active" : "";
         pillHtml.push(
           '<button type="button" class="filter-pill ' + isActive + '" data-site="' + esc(site) + '">' +
-          '<span class="site-dot" style="background:' + dotColor + '"></span>' +
+          pillSiteIcon(site) +
           esc(site) + (count != null ? " (" + count + ")" : "") +
           "</button>"
         );

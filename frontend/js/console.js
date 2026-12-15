@@ -92,6 +92,16 @@
     return rows;
   }
 
+  function siteCell(site) {
+    if (!site) {
+      return "-";
+    }
+    if (window.DBExplorer && window.DBExplorer.siteChipHtml) {
+      return window.DBExplorer.siteChipHtml(site) + " " + esc(site);
+    }
+    return esc(site);
+  }
+
   function render() {
     var table = byId("consoleTable");
     var body = table ? table.querySelector("tbody") : null;
@@ -109,7 +119,7 @@
         '<td class="console-name">' + esc(item.name || item.key) +
         (item.key ? ' <span class="muted console-mono">@' + esc(item.key) + "</span>" : "") +
         "</td>" +
-        '<td class="console-site">' + esc(item.site || "-") + "</td>" +
+        '<td class="console-site">' + siteCell(item.site) + "</td>" +
         "<td>" + esc(CYC_LABEL[item.cyc] || "-") + "</td>" +
         '<td><span class="console-badge' + tone + '">' + esc(item.status || "-") + "</span></td>" +
         '<td class="console-mono">' + esc(fmtStamp(item.recent_run_at)) + "</td>" +

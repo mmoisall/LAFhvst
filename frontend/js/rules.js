@@ -23,6 +23,14 @@
     }
   }
 
+  // 규칙 카드의 사이트 표기용 아이콘(렌더러는 db.js 하나).
+  function siteIcon(site) {
+    if (!site || !window.DBExplorer || !window.DBExplorer.siteChipHtml) {
+      return "";
+    }
+    return window.DBExplorer.siteChipHtml(site) + " ";
+  }
+
   function siteLabel(site) {
     var map = { twitter: "트위터", pixiv: "픽시브", tumblr: "텀블러", instagram: "인스타그램" };
     return site ? (map[site] || site) : "전체 사이트";
@@ -45,7 +53,7 @@
         '<span class="status-badge ' + (rule.is_active ? "profile-status-normal" : "profile-status-blocked") + '">' +
           (rule.is_active ? "활성" : "비활성") + "</span>" +
       "</header>" +
-      '<p class="muted profile-meta">' + escapeHtml(siteLabel(rule.site)) + "</p>" +
+      '<p class="muted profile-meta">' + siteIcon(rule.site) + escapeHtml(siteLabel(rule.site)) + "</p>" +
       '<div class="keyword-chips">' + patterns + "</div>" +
       '<p class="muted profile-foot">' + target + "</p>" +
       '<div class="card-actions">' +

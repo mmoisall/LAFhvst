@@ -446,10 +446,11 @@
   }
 
   // ------------------------------------------------- 접힘 묶음(구성/분포)
-  function barRow(label, value, max, tone) {
+  // `site` 는 사이트 분포 줄에서만 넘어온다(주기 구성 줄은 라벨이 사이트가 아니다).
+  function barRow(label, value, max, tone, site) {
     var ratio = max ? value / max : 0;
     return '<div class="home-bar-row">' +
-      '<span class="home-bar-label">' + esc(label) + "</span>" +
+      '<span class="home-bar-label">' + (site ? siteChip(site) : "") + esc(label) + "</span>" +
       gauge(ratio, tone || "cool") +
       '<span class="home-bar-num">' + fmtNumber(value) + "</span>" +
       "</div>";
@@ -495,7 +496,7 @@
     }
     var max = rows.reduce(function (acc, row) { return Math.max(acc, row.count || 0); }, 1);
     box.innerHTML = rows.map(function (row) {
-      return barRow(row.site || "기타", row.count || 0, max);
+      return barRow(row.site || "기타", row.count || 0, max, "", row.site);
     }).join("");
     if (meta) {
       meta.textContent = "상위 " + rows.length + "개 사이트";
@@ -575,12 +576,58 @@
         ? ""
         : '<button class="btn btn-sm danger" type="button" data-stop-id="' + esc(item.id) +
           '" title="수집 정지">■</button>';
-      return '<div class="queue-item">' +
-        (isRunning ? '<span class="mini-spinner"></span>' : '') +
-        '<span class="queue-name">' + esc(item.name || item.id) + '</span>' +
-        (isRunning ? queueProgress(item) : '') +
-        badge + stopBtn + '</div>';
+      // 아이콘은 이름 앞에 둔다. 트위터 아이콘(✕)이 '진행'·'정지' 버튼 옆에 붙으면 닫기 버튼으로 읽힌다.
+      var head = '<span class="queue-line">' +
+        siteChip(item.site) +
+        '<span class="queue-name">' + esc(item.name || item.id) + "</span></span>";
+      var body = isRunning
+        ? queueFacts(item)
+        : (deferredUntil
+          ? '<span class="queue-meta"><span>' + esc(deferredUntil) + "</span></span>"
+          : "");
+      return '<div class="queue-item' + (isRunning ? " is-live" : "") + '"' +
+        ' data-source-id="' + esc(item.id) + '"' +
+        (isRunning ? ' data-elapsed="' + (item.elapsed || 0) + '"' : "") +
+        (isRunning && item.typical_seconds
+          ? ' data-typical="' + item.typical_seconds + '"'
+          : "") +
+        (isRunning && item.eta != null ? ' data-eta="' + item.eta + '"' : "") +
+        ' role="button" tabindex="0"' +
+        ' title="' + esc(item.name || item.id) + ' — 소스 요약 보기">' +
+        (isRunning ? queueRing(item) : '<span class="queue-ring is-idle"></span>') +
+        '<span class="queue-main">' + head + body + "</span>" +
+        badge + stopBtn + "</div>";
     }).join("");
+  }
+
+  // 서버 스냅숏은 3초 간격이다. 그 사이에 시계가 멈춰 보이면 "안 도는 것"처럼 읽히므로
+  // 1초마다 제자리에서 숫자만 올린다(마크업을 다시 만들지 않아 포커스가 유지된다).
+  function tickQueueClocks() {
+    var box = byId("liveQueueList");
+    if (!box || document.hidden) {
+      return;
+    }
+    var rows = box.querySelectorAll(".queue-item[data-elapsed]");
+    for (var i = 0; i < rows.length; i += 1) {
+      var row = rows[i];
+      var elapsed = (parseInt(row.getAttribute("data-elapsed"), 10) || 0) + 1;
+      row.setAttribute("data-elapsed", String(elapsed));
+      var label = row.querySelector("[data-elapsed-label]");
+      if (label) {
+        label.textContent = fmtShortClock(elapsed) + " 경과";
+      }
+      var typical = parseInt(row.getAttribute("data-typical"), 10) || 0;
+      var ring = row.querySelector(".queue-ring");
+      if (!ring || !typical || ring.classList.contains("is-indeterminate")) {
+        continue;
+      }
+      var percent = Math.max(0, Math.min(99, Math.round((elapsed * 100) / typical)));
+      ring.style.setProperty("--pct", percent);
+      var text = ring.querySelector(".queue-ring-text");
+      if (text) {
+        text.textContent = percent + "%";
+      }
+    }
   }
 
   function bindQueueStop() {
@@ -627,8 +674,9 @@
     valueEl.textContent = seconds > 0 ? fmtRemaining(seconds) : "지금";
     var running = (first.state === "running");
     if (metaEl) {
-      metaEl.textContent = (first.name || "") +
-        (first.label ? " · " + first.label : "") +
+      metaEl.innerHTML = (first.site ? siteChip(first.site) + " " : "") +
+        esc(first.name || "") +
+        (first.label ? " · " + esc(first.label) : "") +
         (running ? " (진행 중)" : "");
     }
   }
@@ -671,7 +719,7 @@
       return '<div class="profile-row">' +
         '<div class="profile-top">' +
         '<span>' + esc(p.name || ("#" + p.id)) +
-        (p.site ? ' <span class="muted">(' + esc(p.site) + ")</span>" : "") + "</span>" +
+        (p.site ? " " + siteChip(p.site) : "") + "</span>" +
         '<span class="badge ' + statusClass + '">' + esc(statusText) + "</span>" +
         "</div>" +
         '<div class="progress-bar"><div class="progress-fill" style="width:' + ratio +
@@ -735,7 +783,7 @@
         ? '<span class="home-tile-count">' + item.media_count + "</span>"
         : "") +
       '<span class="home-tile-meta">' +
-      '<span class="home-tile-site">' + esc(item.site) + "</span>" +
+      '<span class="home-tile-site">' + siteChip(item.site) + "</span>" +
       '<span class="home-tile-time">' + esc(fmtWhen(recentWhen(item))) + "</span>" +
       "</span></a>";
   }

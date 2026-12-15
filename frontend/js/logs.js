@@ -30,6 +30,14 @@
     }
   }
 
+  // 사이트 이름 앞에 붙는 아이콘. 렌더러는 db.js 하나만 둔다(폴백 순서가 갈라지지 않게).
+  function siteIcon(site) {
+    if (!site || !window.DBExplorer || !window.DBExplorer.siteChipHtml) {
+      return "";
+    }
+    return window.DBExplorer.siteChipHtml(site) + " ";
+  }
+
   function fmtTime(value) {
     if (!value) {
       return "-";
@@ -251,7 +259,7 @@
         "<div><dt>최초</dt><dd>" + escapeHtml(fmtTime(log.created_at)) + "</dd></div>" +
       "</dl>" +
       (log.resolution ? '<p class="log-detail-resolution">해결: ' + escapeHtml(log.resolution) + "</p>" : "") +
-      (keySite ? '<p class="field-help">자격증명 이슈: ' + escapeHtml(keySite) + "</p>" : "") +
+      (keySite ? '<p class="field-help">자격증명 이슈: ' + siteIcon(keySite) + escapeHtml(keySite) + "</p>" : "") +
       '<div class="log-actions log-detail-actions">' + actionButtons(log) + "</div>";
     box.classList.remove("hidden");
     var rows = document.querySelectorAll(".log-row.selected");
@@ -313,7 +321,7 @@
     if (keySite) {
       actions += '<button class="btn btn-sm" type="button" data-action="site-keys" data-site="' +
         escapeHtml(keySite) + '" title="' + escapeHtml(keySite) +
-        ' 자격증명 입력 (앱 config)">🔑 ' + escapeHtml(keySite) + " 키</button>";
+        ' 자격증명 입력 (앱 config)">🔑 ' + siteIcon(keySite) + escapeHtml(keySite) + " 키</button>";
     }
     actions += '<button class="btn btn-sm" type="button" data-action="guide" title="해결 가이드">💡</button>';
     actions += '<button class="btn btn-sm danger" type="button" data-action="delete" title="삭제">🗑️</button>';

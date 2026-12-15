@@ -305,11 +305,11 @@
   font-weight: 700;
 }
 
-.site-dot {
-  width: var(--sz-8);
-  height: var(--sz-8);
-  border-radius: 50%;
-  display: inline-block;
+/* 사이트 필터 알약의 아이콘. 알약은 inline-flex + gap 이라 크기만 정하면 된다. */
+.pill-site-icon {
+  width: var(--sz-12);
+  height: var(--sz-12);
+  object-fit: contain;
   flex: none;
 }
 
@@ -951,6 +951,7 @@ img.is-missing {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 4px;
   padding: var(--sp-2) var(--sp-6);
   border-radius: var(--rec-radius-xs);
   font-size: var(--fs-2xs);
@@ -959,6 +960,17 @@ img.is-missing {
   letter-spacing: 0.03em;
   color: var(--rec-text-pure);
   background: var(--bg-surface-3);
+  flex: none;
+}
+
+/* style.css 의 .site-chip-img 는 DB 칩용(절대 배치)이다. 추천 페이지 칩은 글자 옆에
+   아이콘을 세워야 하므로 정적 배치·고정 크기로 덮는다. */
+.site-chip .site-chip-img {
+  position: static;
+  inset: auto;
+  width: 12px;
+  height: 12px;
+  object-fit: contain;
   flex: none;
 }
 

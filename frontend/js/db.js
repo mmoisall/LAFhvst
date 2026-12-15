@@ -814,7 +814,11 @@
           ">" + escapeHtml(label) + "</a></div></td>";
       }
       case "site":
-        return "<td class=\"col-site\">" + escapeHtml(item.type === "folder" ? "-" : (item.site || "-")) + "</td>";
+        // 사이트는 이름만 두면 어느 사이트인지 매번 읽어야 한다 — 아이콘 + 이름.
+        return '<td class="col-site">' + (item.type === "folder"
+          ? "-"
+          : siteChipHtml(item.site, item.url) + " " + escapeHtml(item.site || "-")) +
+          "</td>";
       case "key":
         if (item.type === "folder") {
           return "<td class=\"col-key\">-</td>";
@@ -3706,14 +3710,18 @@
     getColumnDef: columnDef,
     goToSource: goToSource,
     goToFolder: goToFolder,
-    siteChipHtml: siteChipHtml
+    siteChipHtml: siteChipHtml,
+    statusBadge: statusBadge
   };
   window.DB = window.DBExplorer;
+  // 화면마다 사이트 칩 마크업을 다시 만들지 않도록 전역 이름도 하나 둔다(홈·로그·규칙 등).
+  window.siteChip = siteChipHtml;
   // 홈 타일처럼 다른 화면도 같은 확대 뷰를 쓴다(중복 구현 방지).
   window.MediaLightbox = {
     open: openLightbox,
     close: closeLightbox,
     step: stepLightbox,
+    stepGroup: stepLightboxGroup,
     isOpen: function () { return lbState.items.length > 0; }
   };
 })(window, document);
