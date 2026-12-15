@@ -818,6 +818,45 @@
     return item.site ? item.site + " - " + name : name;
   }
 
+  // 행의 '부모 폴더' — 다운로드 폴더를 담고 있는 폴더(`save_path`)다. 이름만으로는 어느
+  // 폴더에 있던 소스인지 드러나지 않아 확인 대상과 확인완료를 오갈 때 헷갈렸다.
+  // 루트 경로는 모든 소스가 공유해 구분에 도움이 안 되므로 루트 아래 이름만 보여 주고,
+  // 전체 경로는 title 에 둔다(좁은 화면에서 경로가 행을 잡아먹지 않게).
+  function sourceStatusFolderLabel(item) {
+    var parent = String((item && item.save_path) || "").trim();
+    if (!parent) {
+      return "";
+    }
+    var root = String((item && item.root_name) || "").trim();
+    if (!root) {
+      return parent;
+    }
+    // root_name 은 `D:/LAF/[HVST]` 처럼 슬래시, save_path 는 역슬래시로 온다.
+    var flat = function (text) {
+      return text.replace(/\\/g, "/").replace(/\/+$/, "");
+    };
+    var base = flat(root);
+    if (flat(parent) === base) {
+      return parent;
+    }
+    if (flat(parent).indexOf(base + "/") === 0) {
+      // 구분자 치환은 글자 수를 바꾸지 않으므로 원본에서 같은 위치를 잘라 낸다(역슬래시 유지).
+      return parent.slice(base.length + 1);
+    }
+    return parent;
+  }
+
+  function sourceStatusFolderLine(item) {
+    var label = sourceStatusFolderLabel(item);
+    if (!label) {
+      return "";
+    }
+    var parent = String((item && item.save_path) || "").trim();
+    return '<span class="trash-folder" title="' +
+      escapeHtml(parent ? "부모 폴더: " + parent : "저장 폴더를 찾을 수 없습니다") + '">' +
+      escapeHtml(label) + "</span>";
+  }
+
   // 트위터 키(`핸들 (id)`·숫자 ID)는 url 컬럼이 비어 있다. DB 목록과 같은 규칙을 쓰도록
   // db.js 의 sourceUrl 을 빌려 쓰고, 없을 때만 url 컬럼으로 물러난다.
   function sourceStatusUrl(item) {
@@ -915,8 +954,9 @@
     }
     return '<div class="trash-row">' +
       '<div class="trash-main">' +
-      "<b>" + escapeHtml(sourceStatusHeadline(item)) + "</b>" +
+      "<b>" + siteIcon(item.site) + escapeHtml(sourceStatusHeadline(item)) + "</b>" +
       '<span class="trash-meta">' + escapeHtml(meta.join(" · ")) + "</span>" +
+      sourceStatusFolderLine(item) +
       "</div>" +
       '<div class="trash-actions">' +
       sourceStatusOpenButtons(item) +

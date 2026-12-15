@@ -5508,6 +5508,8 @@ body.remote-mode #serverModeBtn {
 .trash-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .trash-main b { font-size: 10.5pt; }
 .trash-meta { color: var(--muted); font-size: 9pt; overflow-wrap: anywhere; }
+/* 종료 소스 행의 부모 폴더 — 어느 폴더에 있던 소스인지. 경로가 길어 줄바꿈을 허용한다. */
+.trash-folder { color: var(--muted); font-size: 8.5pt; opacity: 0.8; overflow-wrap: anywhere; }
 .trash-actions { display: flex; gap: 6px; flex: 0 0 auto; }
 /* 다음 정리에서 사라질 항목 — 지금 복원할 수 있다는 걸 눈에 띄게 둔다. */
 .trash-row-prunable { border-color: var(--danger, #ef4444); }

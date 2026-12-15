@@ -129,3 +129,41 @@ def test_rows_keep_one_shape_whatever_the_name_length():
     assert "flex: 1 1 auto" not in block
     assert "@media" not in block
     assert "#sourceStatusList a.btn-sm" in style
+
+
+def test_rows_show_the_parent_folder():
+    """행에는 다운로드 폴더를 담고 있는 '부모 폴더'가 보여야 한다.
+
+    이름만으로는 어느 폴더에 있던 소스인지 알 수 없어, 확인 대상과 확인완료를 오갈 때
+    같은 소스인지 판단할 근거가 없었다. 부모 폴더는 `save_path` 그 자체다
+    (다운로드 폴더 = save_path + `<사이트> - <키> - <이름>`).
+    """
+    script = _read("js", "app.js")
+    row = script[script.index("function sourceStatusRow("):script.index("function renderSourceStatuses(")]
+    # 확인필요·확인완료가 같은 행 함수를 쓰므로 한 곳에만 붙이면 양쪽에 다 붙는다.
+    assert "sourceStatusFolderLine(item)" in row
+    label = script[script.index("function sourceStatusFolderLabel("):script.index("function sourceStatusFolderLine(")]
+    assert "item.save_path" in label
+    # 루트(`root_name`)는 모든 소스가 공유하므로 잘라 내고 그 아래 폴더 이름만 남긴다.
+    assert "item.root_name" in label
+    line = script[script.index("function sourceStatusFolderLine("):script.index("// 트위터 키")]
+    # 잘린 이름만으로는 위치를 못 찾으므로 툴팁에 잘리지 않은 전체 경로를 남긴다.
+    assert '"부모 폴더: " + parent' in line
+
+
+def test_parent_folder_style_wraps_instead_of_overflowing():
+    """경로는 이름보다 길다 — 줄바꿈을 허용하지 않으면 좁은 화면에서 행을 밀어낸다."""
+    style = _read("css", "style.css")
+    assert ".trash-folder {" in style
+    block = style[style.index(".trash-folder {"):]
+    block = block[:block.index("}")]
+    assert "overflow-wrap: anywhere" in block
+
+
+def test_row_folder_fields_come_from_the_source_payload(local_client):
+    """행이 읽는 두 필드는 API 가 실제로 내려 주는 값이어야 한다(없으면 빈 줄만 남는다)."""
+    created = local_client.post("/api/sources", json={"name": "folder-a", "url": "https://example.com/folder-a"})
+    assert created.status_code == 201, created.text
+    body = local_client.get(f"/api/sources/{created.json()['id']}").json()
+    assert body["save_path"]
+    assert "root_name" in body
