@@ -162,6 +162,7 @@ var SHELL_ASSETS = [
   "js/watcher.js",
   "js/logs.js",
   "js/trash.js",
+  "js/source-card.js",
   "js/home.js",
   "js/update.js",
   "js/recommend.js",

@@ -1093,14 +1093,17 @@
     feed.innerHTML = shown.map(function (item) {
       var text = item.text || "";
       var isNew = (item.new_files || 0) > 0;
-      return "<li>" +
+      return "<li" + (item.source_id
+        ? ' class="home-feed-row" data-source-id="' + esc(item.source_id) + '"' +
+          ' role="button" tabindex="0" title="소스 요약 보기"'
+        : "") + ">" +
         '<span class="home-feed-at" title="' + esc(item.at || "") + '">' +
         esc(fmtWhen(item.at)) + "</span>" +
         '<span class="home-feed-kind' + (item.tone ? " is-" + esc(item.tone) : "") + '"' +
         ' title="' + esc(item.kind) + '">' + esc(item.kind) + "</span>" +
         '<span class="home-feed-body">' +
-        '<span class="home-feed-src">' + esc(item.source || "-") + (item.site
-          ? ' <span class="muted">· ' + esc(item.site) + "</span>" : "") + "</span>" +
+        '<span class="home-feed-src">' + esc(item.source || "-") +
+        (item.site ? " " + siteChip(item.site) : "") + "</span>" +
         (text
           ? '<span class="home-feed-text' + (isNew ? " is-new" : "") + '">' + esc(text) + "</span>"
           : "") +
@@ -1452,6 +1455,73 @@
         event.preventDefault();
         openRecentLightbox(parseInt(card.getAttribute("data-tile-index"), 10) || 0);
       });
+    }
+    bindSourceCardLinks();
+  }
+
+  // 소스 요약 카드로 가는 두 입구(실행 행·활동 피드). 둘 다 data-source-id 만 붙는다.
+  function bindSourceCardLinks() {
+    var openCard = function (event) {
+      var node = event.target.closest
+        ? event.target.closest("[data-source-id]")
+        : null;
+      if (!node) {
+        return;
+      }
+      // 정지 버튼은 자기 일만 한다(행 클릭으로 새지 않게).
+      if (event.target.closest("[data-stop-id]")) {
+        return;
+      }
+      if (event.type === "keydown" &&
+        event.key !== "Enter" && event.key !== " ") {
+        return;
+      }
+      if (event.type === "keydown") {
+        event.preventDefault();
+      }
+      if (!window.SourceCard || !window.SourceCard.open) {
+        return;
+      }
+      window.SourceCard.open(node.getAttribute("data-source-id"));
+    };
+    ["liveQueueList", "activityFeed"].forEach(function (id) {
+      var box = byId(id);
+      if (!box) {
+        return;
+      }
+      box.addEventListener("click", openCard);
+      box.addEventListener("keydown", openCard);
+    });
+
+    // 사이트 슬롯은 소스 하나가 아니라 묶음이다 — 소스 콘솔을 그 사이트로 걸러 연다.
+    var slots = byId("siteSlots");
+    if (slots) {
+      slots.addEventListener("click", function (event) {
+        var slot = event.target.closest
+          ? event.target.closest("[data-slot-site]")
+          : null;
+        if (!slot || !window.SourceConsole) {
+          return;
+        }
+        openSiteSources(slot.getAttribute("data-slot-site"));
+      });
+    }
+  }
+
+  function openSiteSources(site) {
+    if (!site || !window.SourceConsole || !window.SourceConsole.open) {
+      return;
+    }
+    if (window.Router && window.Router.go) {
+      window.Router.go("db");
+    } else if (window.Nav && window.Nav.switchPage) {
+      window.Nav.switchPage("db");
+    }
+    window.SourceConsole.open();
+    var select = byId("consoleSite");
+    if (select) {
+      select.value = site;
+      select.dispatchEvent(new window.Event("change"));
     }
   }
 

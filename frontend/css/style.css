@@ -6290,3 +6290,200 @@ body.remote-mode #serverModeBtn {
     padding-bottom: calc(var(--sp-16) + var(--safe-bottom));
   }
 }
+
+/* ------------------------------------------------------------ 소스 요약 카드 */
+/* 홈 타임라인의 실행 행·활동 피드에서 소스를 누르면 뜬다. 대표 이미지가 먼저 보이고
+   그 아래에 지표·경로·바로가기가 붙는다(편집 폼이 아니라 읽기 화면). */
+.source-card .modal-head-row h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  font-size: var(--fs-xl);
+  min-width: 0;
+}
+
+.source-card .sc-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-hero {
+  position: relative;
+  border-radius: var(--radius-2xl);
+  overflow: hidden;
+  background: var(--panel-2);
+  border: var(--bw-thin) solid var(--border);
+}
+
+.sc-hero-main {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+/* 대표 이미지는 잘라내지 않는다(세로로 긴 페이지 그림이 중앙만 남으면 무슨 그림인지 알 수 없다). */
+.sc-hero-img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+}
+
+.sc-hero-thumbs {
+  position: absolute;
+  right: var(--sp-8);
+  bottom: var(--sp-8);
+  display: flex;
+  gap: var(--sp-6);
+}
+
+.sc-thumb {
+  width: var(--sz-44);
+  height: var(--sz-44);
+  padding: 0;
+  border: var(--bw-thin) solid var(--chip-border, rgba(255, 255, 255, 0.28));
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--panel);
+  cursor: zoom-in;
+}
+
+.sc-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.sc-hero-empty {
+  display: grid;
+  place-items: center;
+  min-height: var(--sz-120);
+}
+
+.sc-hero-fallback {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+.sc-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  margin: var(--sp-10) 0 var(--sp-4);
+  font-size: var(--fs-2xs);
+  color: var(--muted);
+}
+
+.sc-key {
+  font-family: var(--font-mono, monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: var(--sp-8);
+  margin: var(--sp-10) 0 0;
+}
+
+.sc-facts div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2, 2px);
+  min-width: 0;
+}
+
+.sc-facts dt {
+  font-size: var(--fs-3xs);
+  color: var(--muted);
+}
+
+.sc-facts dd {
+  margin: 0;
+  font-size: var(--fs-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-6);
+  margin-top: var(--sp-12);
+}
+
+.sc-chip {
+  padding: var(--sp-1) var(--sp-8);
+  border-radius: var(--radius-pill);
+  border: var(--bw-thin) solid var(--border);
+  background: var(--panel-2);
+  font-size: var(--fs-2xs);
+  color: var(--muted);
+}
+
+.sc-chip.is-tag {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.sc-paths {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  margin-top: var(--sp-12);
+}
+
+.sc-path {
+  display: flex;
+  gap: var(--sp-8);
+  font-size: var(--fs-2xs);
+  min-width: 0;
+}
+
+.sc-path-label {
+  flex: none;
+  color: var(--muted);
+  min-width: var(--sz-34);
+}
+
+.sc-path-value {
+  font-family: var(--font-mono, monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-memo {
+  margin: var(--sp-12) 0 0;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.source-card-foot {
+  flex-wrap: wrap;
+}
+
+/* 활동 피드 행도 누를 수 있다(소스 요약). */
+.home-feed-row {
+  cursor: pointer;
+  border-radius: var(--radius-md);
+}
+
+.home-feed-row:hover {
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.home-feed-row:focus-visible {
+  outline: var(--bw-thick) solid var(--accent);
+  outline-offset: 1px;
+}
