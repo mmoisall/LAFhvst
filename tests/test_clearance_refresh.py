@@ -42,7 +42,8 @@ def test_clearance_needed_uses_cookie_file_age(tmp_path):
     stale = browser_manager.CLEARANCE_MAX_AGE_SECONDS + 60
     os.utime(path, (os.path.getatime(path), os.path.getmtime(path) - stale))
     assert browser_manager.clearance_needed(path) is True
-    assert browser_manager.clearance_age(path) >= stale
+    # mtime 은 float 초로 저장되므로 뺄셈 결과가 stale 보다 수 마이크로초 작을 수 있다.
+    assert browser_manager.clearance_age(path) >= stale - 1
 
 
 def test_is_challenge_title():
