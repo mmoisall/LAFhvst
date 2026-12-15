@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-title" content="LAFhvst">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <script>/* 테마 FOUC 방지: 첫 페인트 전에 data-theme 적용 (js/theme.js 참조) */try{var __lafTheme=localStorage.getItem("lafhvst-theme");if(__lafTheme){document.documentElement.setAttribute("data-theme",__lafTheme);}}catch(e){}</script>
-  <link rel="stylesheet" href="css/style.css?v=103">
+  <link rel="stylesheet" href="css/style.css?v=114">
   <link rel="stylesheet" href="css/themes.css?v=84">
 </head>
 <body>
@@ -543,14 +543,20 @@
         <section class="settings-card" id="sourceStatusCard">
           <header class="settings-card-head">
             <h2>종료 소스</h2>
-            <p class="field-help">수집이 멈춘 소스(종료·계정 소실)를 여기서 확인하고 상태를 바꿉니다. X 핸들 확인이 3회 연속 실패하면 자동으로 '계정 소실'로 표시하고 확인을 멈춥니다. '정상'으로 두면 다음 주기부터 수집합니다.</p>
+            <p class="field-help">수집이 멈춘 소스(종료·계정 소실)를 여기서 확인하고 상태를 바꿉니다. X 핸들 확인이 3회 연속 실패하면 자동으로 '계정 소실'로 표시하고 확인을 멈춥니다. '정상'으로 두면 다음 주기부터 수집합니다. 행의 '확인'을 누르면 그 소스를 휴지통에 보관합니다(다운로드한 파일은 지우지 않습니다).</p>
           </header>
           <div class="watcher-actions">
-            <button id="sourceStatusRefreshBtn" class="btn" type="button">새로고침</button>
+            <button id="sourceStatusToggleBtn" class="btn" type="button" aria-expanded="false" aria-controls="sourceStatusBody">목록 보기</button>
+            <button id="sourceStatusRefreshBtn" class="btn hidden" type="button">새로고침</button>
             <span id="sourceStatusText" class="muted"></span>
           </div>
-          <div id="sourceStatusList" class="trash-list"></div>
-          <p id="sourceStatusEmpty" class="empty-tip">수집이 멈춘 소스가 없습니다.</p>
+          <div id="sourceStatusBody" class="hidden">
+            <div id="sourceStatusList" class="trash-list"></div>
+            <p id="sourceStatusEmpty" class="empty-tip">수집이 멈춘 소스가 없습니다.</p>
+          </div>
+          <div class="watcher-actions source-status-foot">
+            <a class="btn" href="trash" target="_blank" rel="noopener" title="휴지통 관리 페이지를 새 탭에서 엽니다">휴지통</a>
+          </div>
         </section>
 
         <section class="settings-card">
@@ -1468,13 +1474,13 @@
   <script src="js/rules.js?v=84"></script>
   <script src="js/watcher.js?v=84"></script>
   <script src="js/logs.js?v=85"></script>
-  <script src="js/trash.js?v=84"></script>
+  <script src="js/trash.js?v=85"></script>
   <script src="js/peer.js?v=84"></script>
   <script src="js/home.js?v=90"></script>
   <script src="js/update.js?v=84"></script>
   <script src="js/remote.js?v=84"></script>
   <script src="js/install.js?v=84"></script>
-  <script src="js/app.js?v=92"></script>
+  <script src="js/app.js?v=94"></script>
   <script>
     // PWA: 보안 컨텍스트(https/localhost)에서만 등록된다.
     // 릴레이 서브패스(`/h/<host_id>/`)에서는 그 하위에서 등록해 스코프를 맞춘다.

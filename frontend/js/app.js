@@ -821,12 +821,54 @@
         'title="' + escapeHtml(url) + '" aria-label="소스 링크 열기">링크 열기</a>'
       : '<button class="btn btn-sm" type="button" disabled ' +
         'title="이 소스에는 열 주소가 없습니다" aria-label="소스 링크 열기">링크 열기</button>';
-    return '<button class="btn btn-sm" type="button" data-source-reveal="' + id + '" ' +
-      'title="저장 폴더를 탐색기로 엽니다" aria-label="소스 폴더 열기">폴더 열기</button>' +
-      link +
+    return link +
       // 로그 탭의 '소스 위치로 이동'과 같은 경로(DB 탭 전환 + 해당 소스로 이동)를 쓴다.
       '<button class="btn btn-sm" type="button" data-source-locate="' + id + '" ' +
-      'title="DB 탭에서 이 소스를 찾아갑니다" aria-label="소스 DB 위치">DB 위치</button>';
+      'title="DB 탭에서 이 소스를 찾아갑니다" aria-label="소스 DB 위치">DB 위치</button>' +
+      '<button class="btn btn-sm" type="button" data-source-reveal="' + id + '" ' +
+      'title="저장 폴더를 탐색기로 엽니다" aria-label="소스 폴더 열기">폴더 열기</button>';
+  }
+
+  // '확인'은 이 소스를 휴지통에 보관한다. DELETE 가 먼저 백업 스냅샷을 만들고 DB 행만
+  // 지우므로(다운로드한 파일은 그대로) '삭제'가 아니라 '보관'으로 안내한다.
+  function sourceStatusConfirmButton(item) {
+    return '<button class="btn btn-sm danger" type="button" data-source-confirm="' +
+      escapeHtml(item.id) + '" data-source-name="' + escapeHtml(sourceStatusHeadline(item)) + '" ' +
+      'title="이 소스를 휴지통에 보관합니다(다운로드한 파일은 그대로 남습니다)" ' +
+      'aria-label="소스를 휴지통에 보관">확인</button>';
+  }
+
+  // 설정 목록은 기본 접힘이다. 펼 때만 조회하고(설정 탭을 오갈 때마다 나가던 요청 제거),
+  // 접힌 채로는 Nav 의 refresh 호출도 요청을 만들지 않는다.
+  var sourceStatusExpanded = false;
+  var sourceStatusLoaded = false;
+
+  function setSourceStatusExpanded(next) {
+    sourceStatusExpanded = Boolean(next);
+    var body = document.getElementById("sourceStatusBody");
+    var toggle = document.getElementById("sourceStatusToggleBtn");
+    var refresh = document.getElementById("sourceStatusRefreshBtn");
+    var status = document.getElementById("sourceStatusText");
+    if (body) {
+      body.classList.toggle("hidden", !sourceStatusExpanded);
+    }
+    if (toggle) {
+      toggle.setAttribute("aria-expanded", sourceStatusExpanded ? "true" : "false");
+      toggle.textContent = sourceStatusExpanded ? "목록 접기" : "목록 보기";
+    }
+    if (refresh) {
+      refresh.classList.toggle("hidden", !sourceStatusExpanded);
+    }
+    if (!sourceStatusExpanded && status) {
+      status.textContent = "";
+    }
+  }
+
+  function toggleSourceStatuses() {
+    setSourceStatusExpanded(!sourceStatusExpanded);
+    if (sourceStatusExpanded && !sourceStatusLoaded) {
+      refreshSourceStatuses();
+    }
   }
 
   function renderSourceStatuses(items) {
@@ -852,6 +894,7 @@
         "</div>" +
         '<div class="trash-actions">' +
         sourceStatusOpenButtons(item) +
+        sourceStatusConfirmButton(item) +
         sourceStatusSelect(item.id, item.status) +
         "</div></div>";
     }).join("");
@@ -865,7 +908,7 @@
 
   function refreshSourceStatuses() {
     var list = document.getElementById("sourceStatusList");
-    if (!list || !window.API || !window.API.getSources) {
+    if (!sourceStatusExpanded || !list || !window.API || !window.API.getSources) {
       return;
     }
     var status = document.getElementById("sourceStatusText");
@@ -923,6 +966,36 @@
     });
   }
 
+  // '확인' — DELETE /api/sources/{id} 가 먼저 휴지통 스냅샷을 만들고 DB 행만 지운다
+  // (다운로드한 파일은 그대로 남는다). 실수로 누르면 목록에서 사라지므로 한 번 묻는다.
+  function confirmSource(button) {
+    var sourceId = button.getAttribute("data-source-confirm");
+    if (!sourceId) {
+      return;
+    }
+    var name = button.getAttribute("data-source-name") || "이 소스";
+    var question = name + " 소스를 휴지통에 보관할까요?\n" +
+      "다운로드한 파일은 그대로 남고, 30일 안에 휴지통에서 복원할 수 있습니다.";
+    if (!window.confirm(question)) {
+      return;
+    }
+    button.disabled = true;
+    window.API.deleteSource(sourceId).then(function () {
+      Toast.show("휴지통에 보관했습니다.", "success");
+      refreshSourceStatuses();
+      // 설정의 휴지통 카드가 펼쳐져 있으면 방금 보관한 항목까지 다시 읽는다.
+      if (window.TrashPanel && window.TrashPanel.refreshIfOpen) {
+        window.TrashPanel.refreshIfOpen();
+      }
+      if (window.DBExplorer && window.DBExplorer.refresh) {
+        window.DBExplorer.refresh();
+      }
+    }).catch(function (error) {
+      button.disabled = false;
+      Toast.show(error.message || "휴지통에 보관하지 못했습니다.", "error");
+    });
+  }
+
   // DB 탭으로 옮겨 그 소스를 하이라이트한다(logs.js 의 locate-source 와 같은 경로).
   function locateSourceInDb(button) {
     var sourceId = button.getAttribute("data-source-locate");
@@ -940,6 +1013,10 @@
   }
 
   function bindSourceStatusTools() {
+    var toggle = document.getElementById("sourceStatusToggleBtn");
+    if (toggle) {
+      toggle.addEventListener("click", toggleSourceStatuses);
+    }
     var refresh = document.getElementById("sourceStatusRefreshBtn");
     if (refresh) {
       refresh.addEventListener("click", refreshSourceStatuses);
@@ -961,6 +1038,11 @@
         var locate = event.target.closest("button[data-source-locate]");
         if (locate) {
           locateSourceInDb(locate);
+          return;
+        }
+        var confirmBtn = event.target.closest("button[data-source-confirm]");
+        if (confirmBtn) {
+          confirmSource(confirmBtn);
         }
       });
     }

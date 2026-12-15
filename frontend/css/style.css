@@ -4728,3 +4728,37 @@ body.remote-mode #serverModeBtn {
 #sourceStatusList .trash-actions { flex: 1 1 100%; min-width: 0; flex-wrap: wrap; justify-content: flex-start; }
 #sourceStatusList a.btn-sm { display: inline-flex; align-items: center; text-decoration: none; }
 #sourceStatusList .btn-sm:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* 카드 하단의 '휴지통' 버튼 줄 — 목록과 떨어뜨려 실수로 누르지 않게 한다. */
+.source-status-foot { margin-top: 12px; }
+.source-status-foot a.btn { display: inline-flex; align-items: center; text-decoration: none; }
+
+/* 휴지통 관리 페이지(trash.html) — 셸과 달리 단일 카드 문서라 폭만 잡아 준다. */
+.trash-page {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: var(--sp-24) var(--sp-20) calc(var(--sp-32) + var(--safe-bottom));
+}
+.trash-page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-bottom: 6px;
+}
+.trash-page-head h1 {
+  margin: 0 0 6px;
+  font-size: 15pt;
+  letter-spacing: -0.01em;
+}
+.trash-page-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.trash-page-actions a.btn { display: inline-flex; align-items: center; text-decoration: none; }
+.trash-page .trash-row { flex-wrap: wrap; align-items: flex-start; }
+.trash-page .trash-main { flex: 1 1 100%; }
+.trash-page .trash-actions { flex: 1 1 100%; min-width: 0; flex-wrap: wrap; }
+@media (min-width: 640px) {
+  .trash-page .trash-row { flex-wrap: nowrap; align-items: center; }
+  .trash-page .trash-main { flex: 1 1 auto; }
+  .trash-page .trash-actions { flex: 0 0 auto; }
+}

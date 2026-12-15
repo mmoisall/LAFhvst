@@ -157,6 +157,16 @@
     });
   }
 
+  // 다른 화면(종료 소스 행의 '확인')이 보관 직후 이 목록을 다시 읽게 한다.
+  // 접힌 상태에서는 읽지 않는다 — "펼 때 한 번만 조회한다"는 규칙을 그대로 둔다.
+  window.TrashPanel = {
+    refreshIfOpen: function () {
+      if (expanded) {
+        load();
+      }
+    }
+  };
+
   function init() {
     var refresh = byId("trashRefreshBtn");
     var list = byId("trashList");

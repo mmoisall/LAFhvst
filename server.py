@@ -879,6 +879,7 @@ _REMOTE_PUBLIC_PATHS = {
     "/index.html",
     "/pair.html",
     "/recommend",
+    "/trash",
     "/manifest.webmanifest",
     "/sw.js",
     "/favicon.ico",
@@ -1129,7 +1130,7 @@ async def static_cache_control(request: Request, call_next):
     path = request.url.path
     if request.method == "GET" and (
         path.endswith(".html")
-        or path in ("/", "/recommend")
+        or path in ("/", "/recommend", "/trash")
         or path.startswith(_SHELL_CACHE_PREFIXES)
     ):
         response.headers["Cache-Control"] = "no-cache"
@@ -7500,6 +7501,16 @@ async def friends_request_collect(request: Request, friend_id: int, payload: Fri
 def recommend_page() -> FileResponse:
     """추천 페이지(새 탭용 독립 문서)."""
     return FileResponse(os.path.join(FRONTEND_DIR, "recommend.html"), media_type="text/html")
+
+
+@app.get("/trash")
+def trash_page() -> FileResponse:
+    """휴지통 관리 페이지(새 탭용 독립 문서).
+
+    설정 카드의 목록은 접힌 드롭다운이라, 백업을 훑고 복원하려면 화면 폭을 다 쓰는
+    문서가 낫다. `/api/trash*` 는 그대로 manage 스코프를 요구한다(문서만 공개).
+    """
+    return FileResponse(os.path.join(FRONTEND_DIR, "trash.html"), media_type="text/html")
 
 
 app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
