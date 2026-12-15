@@ -307,10 +307,14 @@ def log_errors(source_id, errors, created_at=None) -> int:
             code = None
         # 카테고리는 건별로 분류한다. 429/88 같은 한도 초과가 "error" 로 뭉개지지 않게.
         category = classify_category([{"code": code, "message": message}])
+        # gallery-dl 이 스스로 지연 재시도로 회복한 경고(`Using 1s delay.`)는 실패가 아니다.
+        # ERROR 로 쌓으면 미해결 목록이 같은 경고로 가득 찬다(30줄이 30행이 됐다).
+        # WARN + 경과 안내로 접고, 지연 값이 달라도 한 행에 반복 횟수로 누적한다.
+        recovered = models.is_recovered_rate_message(message)
         # 같은 오류가 이미 미해결로 열려 있으면 행을 늘리지 않고 반복 횟수를 올린다
         # (재시도·재수집마다 동일 오류가 새 행으로 쌓이는 것을 막는다).
         log(
-            "ERROR",
+            "WARN" if recovered else "ERROR",
             category,
             message,
             source_id=source_id,
@@ -318,6 +322,7 @@ def log_errors(source_id, errors, created_at=None) -> int:
             error_code=code,
             created_at=created_at,
             merge_open=True,
+            transient=recovered,
         )
         count += 1
     return count

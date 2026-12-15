@@ -34,11 +34,21 @@ def _utcnow() -> datetime:
 
 
 _WS_RE = re.compile(r"\s+")
+# gallery-dl 이 스스로 지연 재시도로 넘긴 속도 제한 경고(`... 429 Too Many Requests. Using 1s delay.`).
+# 이 줄은 실패도 한도 초과도 아니다. 지연 값이 매번 달라(1s~30s) fingerprint 가 갈라지므로
+# 숫자를 정규화해 한 줄로 접는다(2026-12-14 deviantart 경고 30줄 → ERROR 30행 + 31시간 쿨다운).
+RECOVERED_RATE_RE = re.compile(r"using\s+\d+(?:\.\d+)?\s*m?s\s+delay", re.IGNORECASE)
+
+
+def is_recovered_rate_message(message) -> bool:
+    """gallery-dl 이 지연 재시도로 회복한 한도 경고인지(실패 아님)."""
+    return bool(RECOVERED_RATE_RE.search(str(message or "")))
 
 
 def normalize_log_message(message) -> str:
-    """로그 메시지 정규화(공백 축약). fingerprint 계산과 백필이 함께 쓴다."""
-    return _WS_RE.sub(" ", str(message or "").strip())
+    """로그 메시지 정규화(공백 축약·회복 경고의 지연 값 제거). fingerprint 계산과 백필이 함께 쓴다."""
+    text = _WS_RE.sub(" ", str(message or "").strip())
+    return RECOVERED_RATE_RE.sub("using <delay> delay", text)
 
 
 def log_fingerprint(scope, category, error_code, message) -> str:

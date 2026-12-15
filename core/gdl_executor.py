@@ -874,12 +874,21 @@ _RATE_LIMIT_RE = re.compile(
 )
 
 
+def is_recovered_rate_text(text) -> bool:
+    """gallery-dl 이 스스로 지연 재시도로 넘긴 한도 경고(`... Using 1s delay.`)인지.
+
+    실패가 아니다. 한도 초과로 보면 성공한 런이 error 로 뒤집히고 프로필에 최대 8배
+    쿨다운과 24시간 백오프가 붙는다(2026-12-14 deviantart 429 경고 30줄 → 31시간 쿨다운).
+    """
+    return models.is_recovered_rate_message(text)
+
+
 def is_rate_limit_text(text: str) -> bool:
     if not text:
         return False
     value = str(text)
-    if _RECOVERED_RATE_RE.search(value):
-        return False  # gallery-dl 이 스스로 지연 재시도로 넘긴 경고
+    if is_recovered_rate_text(value):
+        return False
     return bool(_RATE_LIMIT_RE.search(value))
 
 
@@ -903,10 +912,6 @@ _AUTH_RE = re.compile(
     re.IGNORECASE,
 )
 _SHORT_RATE_RE = re.compile(r"\b429\b")
-# gallery-dl 이 스스로 회복한 속도 제한 경고(`... 429 Too Many Requests. Using 1s delay.`)는
-# 실패가 아니다. 이 줄을 한도 초과로 보면 성공한 런이 error 로 뒤집히고, 프로필에 최대
-# 8배 쿨다운과 24시간 백오프가 붙는다(2026-12-12 deviantart 429 경고 2건).
-_RECOVERED_RATE_RE = re.compile(r"using\s+\d+(?:\.\d+)?\s*m?s\s+delay", re.IGNORECASE)
 
 
 def classify_error(errors) -> str:
@@ -919,6 +924,10 @@ def classify_error(errors) -> str:
         else:
             code = ""
             text = str(entry)
+        if is_recovered_rate_text(text):
+            # gallery-dl 이 스스로 지연 재시도로 회복한 경고는 실패도 한도 초과도 아니다.
+            # 여기서 429 로 판정하면 성공한 런이 페널티(쿨다운/백오프)를 받는다.
+            continue
         if code == "429" or _SHORT_RATE_RE.search(text):
             kinds.add("short_rate")
         if code == "88" or is_rate_limit_text(text):

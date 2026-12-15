@@ -1001,6 +1001,19 @@ async def _verify_post(url, profile, site, pacing) -> bool | None:
     return bool(parse_listing(outcome.get("payload")))
 
 
+def _is_unsupported(outcome: dict) -> bool:
+    """gallery-dl 에 그 사이트 목록 추출기가 없어 실패했는지(`Unsupported URL`).
+
+    재시도해도 결과가 같은 실패다. `idle` 로 되돌리면 7일 스킵 규칙이 걸리지 않아
+    매 스윕에서 같은 실패를 반복한다(디시 게시물 목록이 그랬다).
+    """
+    for entry in outcome.get("errors") or []:
+        message = entry.get("message") if isinstance(entry, dict) else entry
+        if "unsupported url" in str(message or "").lower():
+            return True
+    return False
+
+
 async def run_source(source_id: int, *, trigger: str = "scheduler") -> dict:
     """소스 1개를 감사한다. 슬롯·예산 판정은 호출자(스케줄러 틱)가 먼저 한다."""
     started = _now()
@@ -1110,10 +1123,14 @@ async def run_source(source_id: int, *, trigger: str = "scheduler") -> dict:
 
     finished = _now()
     if not outcome.get("ok"):
+        # 목록 추출기가 없는 사이트는 감사할 방법이 없다. idle 로 두면 매 스윕에서 같은
+        # 실패를 반복하므로(디시 게시물 목록) unsupported 로 넘겨 한동안 후보에서 뺀다.
+        unsupported = _is_unsupported(outcome)
         await asyncio.to_thread(
             _set_source_audit,
             int(source_id),
-            audit_state="idle",
+            audit_state="unsupported" if unsupported else "idle",
+            audit_unsupported_at=finished if unsupported else None,
             audit_last_requests=requests,
         )
         if outcome.get("rate_limited"):
@@ -1134,10 +1151,11 @@ async def run_source(source_id: int, *, trigger: str = "scheduler") -> dict:
             ),
             scope="system",
             source_id=int(source_id),
+            transient=unsupported,
         )
         return {
             "source_id": int(source_id),
-            "status": "error",
+            "status": "unsupported" if unsupported else "error",
             "pass": plan["pass"],
             "requests": requests,
             "errors": outcome.get("errors") or [],

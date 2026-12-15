@@ -996,6 +996,98 @@ def test_run_source_skips_site_collected_internally(tmp_path, monkeypatch):
             session.close()
 
 
+def test_run_source_marks_unsupported_url_as_unsupported(tmp_path, monkeypatch):
+    """`Unsupported URL` 감사 실패는 7일 스킵 대상으로 넘긴다.
+
+    idle 로 되돌리면 unsupported 쿨다운이 걸리지 않아 매 스윕에서 같은 실패를 반복한다
+    (디시 게시물 목록이 gallery-dl 추출기에 없어 매 주기 실패했다).
+    """
+    import asyncio
+
+    site = "audit-unsupported-site"
+    _clear_missing(site)
+    _clear_egress(site)
+    source_dir = tmp_path / "lib" / "unsup - who"
+    source_dir.mkdir(parents=True)
+    (source_dir / ("%s 000000 - who - %s - %s-1(f).jpg" % ("2026-02-10", site, "900"))).write_bytes(
+        b"payload-900"
+    )
+
+    session = _session()
+    try:
+        source = models.create_source(
+            session,
+            {
+                "name": "audit-unsupported",
+                "url": "https://example.invalid/board/lists/?id=furry",
+                "site": site,
+                "key": "who",
+                "cyc_option": 1,
+            },
+        )
+        source_id = int(source["id"])
+        quota = models._get_egress_quota(session, *models.egress_key_for_site(site))
+        quota.capacity = 500
+        quota.usage_count = 0
+        quota.observations = 60
+        session.commit()
+    finally:
+        session.close()
+
+    original_load = post_audit._load_source
+
+    def fake_load(sid):
+        data = original_load(sid)
+        if data:
+            data["download_directory"] = str(source_dir)
+            data["save_path"] = str(tmp_path / "lib")
+        return data
+
+    calls = []
+
+    async def fake_list(url, **kwargs):
+        calls.append(url)
+        return {
+            "ok": False,
+            "returncode": 1,
+            "timeout": False,
+            "rate_limited": False,
+            "requests": 1,
+            "payload": None,
+            "errors": [{"code": None, "message": "Unsupported URL '%s'" % url}],
+        }
+
+    monkeypatch.setattr(post_audit, "_load_source", fake_load)
+    monkeypatch.setattr(gdl_executor, "list_source_posts", fake_list)
+
+    try:
+        result = asyncio.run(post_audit.run_source(source_id, trigger="test"))
+
+        assert result["status"] == "unsupported", result
+        state = post_audit._source_audit_state(source_id)
+        assert state["audit_state"] == "unsupported"
+        assert state["audit_unsupported_at"] is not None
+
+        # 쿨다운 동안은 후보에서 빠지므로 다음 호출은 요청 전에 끝난다.
+        again = asyncio.run(post_audit.run_source(source_id, trigger="test"))
+        assert again["reason"] == "not_due"
+        assert len(calls) == 1
+    finally:
+        _clear_missing(site)
+        _clear_egress(site)
+        session = _session()
+        try:
+            session.query(models.PostIndex).filter(
+                models.PostIndex.source_id == source_id
+            ).delete()
+            row = session.get(models.Source, source_id)
+            if row is not None:
+                session.delete(row)
+            session.commit()
+        finally:
+            session.close()
+
+
 def _clear_egress(site):
     session = _session()
     try:

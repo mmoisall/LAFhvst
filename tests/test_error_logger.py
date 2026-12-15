@@ -2,7 +2,7 @@ import pytest
 
 from sqlalchemy import select
 
-from core import database, error_logger, models
+from core import database, error_logger, gdl_executor, models
 from core.models import GdlErrorLog
 
 
@@ -275,6 +275,98 @@ def test_log_errors_merges_same_cause(local_client):
     error_logger.log_errors(source_id, errors)
     error_logger.log_errors(source_id, errors)
     assert _open_count(source_id) == 1
+
+
+# --- 회복된 한도 경고(gallery-dl `Using Ns delay`) ---
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "[deviantart][warning] API responded with 429 Too Many Requests. Using 1s delay.",
+        "[deviantart][warning] API responded with 429 Too Many Requests. Using 30.5s delay.",
+        "[twitter][warning] rate limit hit. Using 2s delay.",
+    ],
+)
+def test_recovered_rate_text_detected(message):
+    assert gdl_executor.is_recovered_rate_text(message) is True
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "HttpError: 429 Too Many Requests",
+        "[twitter][error] Rate limit reached. Retry in 15 minutes.",
+        "",
+    ],
+)
+def test_recovered_rate_text_ignores_real_limits(message):
+    assert gdl_executor.is_recovered_rate_text(message) is False
+
+
+def test_classify_error_ignores_recovered_rate_warnings():
+    """스스로 지연 재시도한 429 경고는 한도 초과가 아니다.
+
+    2026-12-14 deviantart: 경고 30줄이 short_rate 로 판정돼 성공한 런이 실패로 뒤집히고
+    31시간 쿨다운이 붙었다.
+    """
+    errors = [
+        {
+            "code": None,
+            "message": "[deviantart][warning] API responded with 429 Too Many Requests. Using %ds delay."
+            % (i + 1),
+        }
+        for i in range(30)
+    ]
+    assert gdl_executor.classify_error(errors) == "other"
+    assert gdl_executor.is_rate_limit_error(errors) is False
+
+
+def test_classify_error_keeps_real_429_next_to_warning():
+    errors = [
+        {
+            "code": None,
+            "message": "[deviantart][warning] API responded with 429 Too Many Requests. Using 5s delay.",
+        },
+        {"code": None, "message": "HttpError: 429 Too Many Requests for 'https://www.deviantart.com/api'"},
+    ]
+    assert gdl_executor.classify_error(errors) in ("rate_limit", "short_rate")
+    assert gdl_executor.is_rate_limit_error(errors) is True
+
+
+def test_log_errors_folds_recovered_rate_warnings(local_client):
+    """지연 값만 다른 경고 30줄은 WARN 1행(반복 30)으로 접힌다.
+
+    ERROR 로 쌓으면 미해결 목록이 같은 경고로 가득 차고, 지연 값이 fingerprint 를
+    갈라놔 병합도 되지 않는다.
+    """
+    source_id = _make_source(local_client, "log-errors-recovered-rate")
+    errors = [
+        {
+            "code": None,
+            "message": "[deviantart][warning] API responded with 429 Too Many Requests. Using %ds delay."
+            % (i + 1),
+        }
+        for i in range(30)
+    ]
+    error_logger.log_errors(source_id, errors)
+
+    assert _open_count(source_id) == 0
+    session = database.get_session()
+    try:
+        rows = (
+            session.execute(
+                select(GdlErrorLog).where(GdlErrorLog.source_id == int(source_id))
+            )
+            .scalars()
+            .all()
+        )
+        assert len(rows) == 1, [(row.level, row.message) for row in rows]
+        assert rows[0].level == "WARN"
+        assert rows[0].status == "resolved"
+        assert rows[0].repeat_count == 30
+    finally:
+        session.close()
 
 
 def _open_count(source_id):
