@@ -562,6 +562,31 @@
     getSourceImages: function (id, limit) {
       return request("/api/sources/" + encodeId(id) + "/images?limit=" + encodeId(limit || 4));
     },
+    // 여러 장인 게시물의 미디어 목록(넘겨보기). items[].url 이 이미지 주소다.
+    getPostMedia: function (id) {
+      return request("/api/posts/" + encodeId(id) + "/media");
+    },
+    // 글 본문·댓글 뷰어. 기록(.metadata/posts)이 있는 소스만 목록에 잡힌다.
+    getPostRecords: function (options) {
+      var opts = options || {};
+      var params = [];
+      if (opts.sourceId) {
+        params.push("source_id=" + encodeId(opts.sourceId));
+      }
+      if (opts.query) {
+        params.push("q=" + encodeURIComponent(opts.query));
+      }
+      params.push("limit=" + encodeId(opts.limit || 50));
+      params.push("offset=" + encodeId(opts.offset || 0));
+      return request("/api/post-records?" + params.join("&"));
+    },
+    getPostRecord: function (sourceId, postId) {
+      return request("/api/post-records/" + encodeId(sourceId) + "/" + encodeURIComponent(postId));
+    },
+    getSourcePostTags: function (id, limit) {
+      return request("/api/sources/" + encodeId(id) + "/post-tags?limit=" +
+        encodeId(limit || 80));
+    },
     getSchedulerStatus: function () {
       return request("/api/scheduler/status");
     },

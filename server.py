@@ -45,6 +45,7 @@ from core import (
     peer_sync,
     post_audit,
     post_index,
+    post_view,
     remote_access,
     remote_crypto,
     remote_listener,
@@ -5590,22 +5591,53 @@ def site_favicon(url: str, refresh: int = 0) -> FileResponse:
     return _favicon_file_response(path, path == _bundled_icon_path(url))
 
 
-@app.get("/api/posts/{post_row_id}/thumbnail")
-def post_thumbnail(post_row_id: int, request: Request, full: int = 0) -> FileResponse:
-    """인덱스된 게시물의 대표 미디어를 서빙(외부 접속은 축소본)."""
+def _post_media_row(post_row_id: int) -> dict:
+    """게시물 인덱스 행에서 미디어 목록 표시에 필요한 값만 읽는다."""
     session = _session()
     try:
         row = session.get(models.PostIndex, post_row_id)
         if row is None:
             raise HTTPException(status_code=404, detail="post not found")
-        source_id = row.source_id
-        media_rel = row.media_rel
+        return {
+            "source_id": row.source_id,
+            "media_rel": row.media_rel,
+            "post_id": row.post_id or "",
+            "media_count": int(row.media_count or 0),
+            "site": row.site or "",
+            "uploader": row.uploader_name or row.uploader_key or "",
+            "title": row.title or "",
+            "post_url": row.post_url or "",
+        }
     finally:
         session.close()
-    directory = _source_directory(source_id) if source_id else None
-    if not directory or not media_rel:
-        raise HTTPException(status_code=404, detail="media not found")
-    abs_path = os.path.realpath(os.path.join(directory, media_rel))
+
+
+def _post_media_entries(meta: dict) -> list[dict]:
+    """게시물 하나의 미디어 rel 목록.
+
+    색인은 대표 파일만 저장하므로 형제는 ``post_index.media_rels_of_post`` 가 조회 시점에
+    파일명으로 다시 묶는다. 묶인 결과가 없으면(동영상·``[DELETED]`` 이동) 대표 파일만 남는다.
+    """
+    representative = meta.get("media_rel")
+    if not representative:
+        return []
+    directory = _source_directory(meta["source_id"]) if meta.get("source_id") else None
+    entries = post_index.media_rels_of_post(
+        directory, meta.get("post_id"), representative
+    )
+    # 형제를 못 찾으면 대표 파일 rel 문자열 하나만 돌아온다.
+    return [
+        entry
+        if isinstance(entry, dict)
+        else {"rel": entry, "name": os.path.basename(str(entry)), "num": 0}
+        for entry in entries
+        if entry
+    ]
+
+
+def _serve_post_media_file(directory: str, rel: str, request: Request, full: int) -> FileResponse:
+    """게시물 미디어 파일 응답. 로컬이면 원본, 외부 접속은 축소본(full=1 이면 원본)."""
+    abs_path = os.path.realpath(os.path.join(directory, rel))
     base = os.path.realpath(directory)
     if abs_path != base and not abs_path.startswith(base + os.sep):
         raise HTTPException(status_code=403, detail="forbidden")
@@ -5620,6 +5652,125 @@ def post_thumbnail(post_row_id: int, request: Request, full: int = 0) -> FileRes
             serve_path = thumb
             media_type = "image/jpeg"
     return FileResponse(serve_path, media_type=media_type)
+
+
+@app.get("/api/posts/{post_row_id}/thumbnail")
+def post_thumbnail(post_row_id: int, request: Request, full: int = 0) -> FileResponse:
+    """인덱스된 게시물의 대표 미디어를 서빙(외부 접속은 축소본)."""
+    meta = _post_media_row(post_row_id)
+    source_id = meta["source_id"]
+    media_rel = meta["media_rel"]
+    directory = _source_directory(source_id) if source_id else None
+    if not directory or not media_rel:
+        raise HTTPException(status_code=404, detail="media not found")
+    return _serve_post_media_file(directory, media_rel, request, full)
+
+
+@app.get("/api/posts/{post_row_id}/media")
+def post_media_list(post_row_id: int) -> dict:
+    """게시물의 미디어 목록 — 여러 장인 게시물을 넘겨보기 위한 목록.
+
+    길이가 1이면 단일 미디어 게시물이다. ``media_count`` 는 색인 값(동영상 포함)이고
+    ``items`` 는 이미지로 서빙 가능한 것만 담는다.
+    """
+    meta = _post_media_row(post_row_id)
+    entries = _post_media_entries(meta)
+    return {
+        "id": post_row_id,
+        "post_id": meta["post_id"],
+        "site": meta["site"],
+        "uploader": meta["uploader"],
+        "title": meta["title"],
+        "post_url": meta["post_url"],
+        "media_count": meta["media_count"],
+        "count": len(entries),
+        "items": [
+            {
+                "index": index,
+                "name": entry.get("name") or os.path.basename(str(entry.get("rel") or "")),
+                "url": "/api/posts/%d/media/%d" % (post_row_id, index),
+            }
+            for index, entry in enumerate(entries)
+        ],
+    }
+
+
+@app.get("/api/posts/{post_row_id}/media/{index}")
+def post_media_file(
+    post_row_id: int, index: int, request: Request, full: int = 0
+) -> FileResponse:
+    """게시물의 n번째 미디어 파일."""
+    meta = _post_media_row(post_row_id)
+    entries = _post_media_entries(meta)
+    if index < 0 or index >= len(entries):
+        raise HTTPException(status_code=404, detail="media not found")
+    source_id = meta["source_id"]
+    directory = _source_directory(source_id) if source_id else None
+    rel = entries[index].get("rel")
+    if not directory or not rel:
+        raise HTTPException(status_code=404, detail="media not found")
+    return _serve_post_media_file(directory, rel, request, full)
+
+
+# ------------------------------------------------------------ 글 본문·댓글 뷰어
+# 수집기가 남기는 `.metadata/posts/<갤러리>-<번호>.json` 을 그대로 보여 준다. 색인
+# (post_index)은 미디어에서 파생되므로 이미지 없는 글이 빠진다 — 뷰어는 기록 파일을 쓴다.
+
+
+def _post_record_target(source_id: int, post_id: str | None = None) -> dict:
+    """뷰어 조회용 소스 1건. 기록 폴더가 없거나 그 글이 없으면 404."""
+    session = _session()
+    try:
+        targets = post_view.source_targets(session, source_id)
+    finally:
+        session.close()
+    if not targets:
+        raise HTTPException(status_code=404, detail="그 소스에는 본문·댓글 기록 폴더가 없습니다")
+    target = targets[0]
+    if post_id is not None and not post_view.find_record(target, post_id):
+        raise HTTPException(status_code=404, detail="게시물 기록이 없습니다")
+    return target
+
+
+@app.get("/api/post-records")
+def list_post_records(
+    source_id: int | None = None, q: str | None = None, limit: int = 50, offset: int = 0
+) -> dict:
+    """본문·댓글 기록 목록(게시일 최신순). ``q`` 는 제목·본문·작성자·댓글을 훑는다."""
+    session = _session()
+    try:
+        targets = post_view.source_targets(session, source_id)
+    finally:
+        session.close()
+    return post_view.list_records(targets, query=q or "", limit=limit, offset=offset)
+
+
+@app.get("/api/post-records/{source_id}/{post_id}")
+def get_post_record(source_id: int, post_id: str) -> dict:
+    """게시물 1건의 본문·댓글·미디어 목록."""
+    target = _post_record_target(source_id, post_id)
+    record = post_view.record_detail(target, post_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="게시물 기록이 없습니다")
+    base = "/api/post-records/%d/%s/media" % (int(source_id), record["post_id"])
+    record["media"] = [
+        {"index": entry["index"], "name": entry["name"], "url": "%s/%d" % (base, entry["index"])}
+        for entry in record["media"]
+    ]
+    return record
+
+
+@app.get("/api/post-records/{source_id}/{post_id}/media/{index}")
+def post_record_media(
+    source_id: int, post_id: str, index: int, request: Request, full: int = 0
+) -> FileResponse:
+    """기록에 딸린 로컬 미디어 파일(외부 접속은 축소본)."""
+    target = _post_record_target(source_id, post_id)
+    entries = post_view.post_media(target, post_id)
+    if index < 0 or index >= len(entries):
+        raise HTTPException(status_code=404, detail="media not found")
+    return _serve_post_media_file(target["directory"], entries[index]["rel"], request, full)
+
 
 
 # ============================================================ 피어 동기화 (peer)
