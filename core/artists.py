@@ -1326,15 +1326,19 @@ def detect_rating(
     """계정 하나의 노출 등급 추정 → ``(rating, confidence, reasons)``.
 
     근거가 하나도 없으면 ``(None, 0.0, [])`` — 미분류로 남기고 사람 검토에 맡긴다.
-    판정 순서: 이름/메모 표기 → 게시물 단위 사이트 등급 → 민감 표시 비율 →
+    판정 순서: 이름 표기 → 게시물 단위 사이트 등급 → 민감 표시 비율 →
     게시물 성인 태그(R-18) 비율 → 게시물 표본 없음(성인 표시 0) → 사이트 기본값.
+
+    ``text`` 에는 이름·태그처럼 사람이 고칠 수 있는 자유 문장이 들어온다. 메모는
+    넣지 않는다 — 메모는 읽는 사람을 위한 칸이고, 판정 근거로 쓰면 문장 한 마디가
+    등급을 바꾼다.
     """
     haystack = str(text or "").lower()
     if haystack:
         if any(hint in haystack for hint in _EXPLICIT_HINTS):
-            return "explicit", 0.9, ["이름/메모에 19금 표기"]
+            return "explicit", 0.9, ["이름에 19금 표기"]
         if any(hint in haystack for hint in _QUESTIONABLE_HINTS):
-            return "questionable", 0.7, ["이름/메모에 선정 표기"]
+            return "questionable", 0.7, ["이름에 선정 표기"]
     stats = _post_stats(posts)
     if stats["rated"]:
         # 사이트가 게시물마다 매긴 등급(픽시브 xRestrict 등)은 추측이 아니라 원본 값이다.
@@ -1488,8 +1492,10 @@ def _source_rating(session, source, ratios, tag_ratios, evidence) -> tuple:
         str(part or "")
         for part in (
             getattr(source, "name", ""),
-            getattr(source, "memo", ""),
-            ",".join(own_tags),
+            # 메모는 넣지 않는다. 사람이 적어 두는 자유 문장이고, 여기 들어오면
+            # 메모에 쓴 한 단어가 그 소스·작가의 등급을 뒤집는다(수집 지시를 메모에
+            # 적으면 등급 근거가 되던 자리). 근거는 이름·태그·게시물 표본뿐이다.
+            ", ".join(own_tags),
         )
     )
     return detect_rating(

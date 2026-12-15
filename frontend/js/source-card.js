@@ -238,6 +238,9 @@
       "</div>" +
       factsHtml(source) +
       optionsHtml(source) +
+      (source.key_spec
+        ? '<p class="sc-keys" title="수집 조건(키 스펙)">' + esc(source.key_spec) + "</p>"
+        : "") +
       (source.memo ? '<p class="sc-memo">' + esc(source.memo) + "</p>" : "");
     if (window.API && window.API.attachImages) {
       window.API.attachImages(body);

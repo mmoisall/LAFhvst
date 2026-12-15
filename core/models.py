@@ -26,7 +26,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, aliased, mapped_column, relationship
 
-from . import kde, site_url, utils
+from . import dcinside, kde, site_url, utils
 
 
 def _utcnow() -> datetime:
@@ -1518,6 +1518,12 @@ def source_to_dict(session, source: Source, cache: dict | None = None) -> dict:
         "cyc": source.cyc or 1,
         "log_level": source.log_level or "INFO",
         "memo": source.memo,
+        # 수집 조건을 메모 문장이 아니라 키 한 줄로 보여 준다(주소·config 에서 계산).
+        "key_spec": dcinside.key_spec(
+            {"url": source.url, "key": source.key, "config": source.config}
+        )
+        if dcinside.is_dcinside(source.site)
+        else "",
         "status": source_status_value(source.status),
         "status_reason": source.status_reason,
         "status_changed_at": _iso(source.status_changed_at),
@@ -1872,9 +1878,24 @@ def reset_running_status() -> int:
         session.close()
 
 
+def _key_spec_payload(payload: dict, site=None) -> dict:
+    """키 스펙이 적혀 있으면 url·key·config 로 펼친 payload(아니면 원본).
+
+    수집 조건을 메모에 문장으로 적으면 사람이 다시 읽어 설정으로 옮겨 적어야 하고,
+    그 사본이 어긋난다. 스펙 한 줄은 그 자리에서 설정이 된다.
+    """
+    expanded = dcinside.expand_key_spec(payload, site=site)
+    if not expanded:
+        return payload
+    merged = dict(payload)
+    merged.update(expanded)
+    return merged
+
+
 def create_source(session, payload: dict) -> dict:
     from . import artists
 
+    payload = _key_spec_payload(payload, payload.get("site"))
     defaults = item_defaults()
     source = Source(
         name=(payload.get("name") or "").strip(),
@@ -1918,6 +1939,7 @@ def update_source(session, source_id, payload: dict) -> dict | None:
     source = session.get(Source, source_id)
     if source is None:
         return None
+    payload = _key_spec_payload(payload, source.site)
     move_files = bool(payload.get("move_files"))
     old_dir = None
     if move_files:

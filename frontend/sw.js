@@ -110,7 +110,8 @@
 //      (nav.js ?v=89 · router.js ?v=86 · app.js ?v=101 · style.css ?v=122).
 // v98: 내비에서 Posts 를 없애고 홈 '빠른 링크' 맨 앞으로 옮긴다 — 그 폴드는 기본으로
 //      펼쳐 둔다(home.js ?v=103 · nav.js ?v=90).
-var SHELL_CACHE = "lafhvst-shell-v98";
+// v99: 소스 카드에 수집 조건(키 스펙) 한 줄을 보여 준다(source-card.js ?v=2).
+var SHELL_CACHE = "lafhvst-shell-v99";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;

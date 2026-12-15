@@ -6502,6 +6502,15 @@ body.remote-mode #serverModeBtn {
   color: var(--muted);
 }
 
+/* 수집 조건(키 스펙). 메모와 달리 설정에서 계산한 값이라 고칠 수 없다. */
+.sc-keys {
+  margin: var(--sp-12) 0 0;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--fs-2xs);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .source-card-foot {
   flex-wrap: wrap;
 }

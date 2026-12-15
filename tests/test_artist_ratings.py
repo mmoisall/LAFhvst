@@ -659,3 +659,10 @@ def test_import_proposes_region_but_never_confirms(session):
     assert second["region_proposals"] == {}
     assert artists.region_values(session, jp) == ["jp"]
     assert len(artists.pending_tags(session)) == 1  # 김가의 kr 제안만 남는다
+
+def test_source_memo_does_not_change_rating(session):
+    """메모는 판정 입력이 아니다 — 자유 문장 한 줄이 등급을 뒤집으면 안 된다."""
+    row = _source(session, "무명작가", site="twitter", key="noone", memo="🔞 19금 후방주의")
+    session.commit()
+    by_id, _by_account = artists.source_ratings(session)
+    assert by_id[row.id][0] is None

@@ -2471,3 +2471,91 @@ def test_collect_post_writes_text_only_post(tmp_path, monkeypatch):
     assert len(record["comments"]) == 3
 
 
+# --------------------------------------------------------------- 키 스펙 -----
+def test_key_spec_parses_gallery_search_and_filters():
+    """메모 대신 쓰는 한 줄 — 갤러리·검색·개념글·말머리를 그 자리에서 읽는다."""
+    spec = dcinside.parse_key_spec(
+        "gallery(minor):furry, search(writer):어스름빛, 개념글, 말머리:창작"
+    )
+    assert spec["kind"] == dcinside.KIND_SEARCH
+    assert spec["board"] == "furry"
+    assert spec["prefix"] == "mgallery/"
+    assert spec["params"]["s_type"] == "search_name"
+    assert spec["params"]["s_keyword"] == "어스름빛"
+    assert spec["params"]["exception_mode"] == "recommend"
+    assert spec["filters"]["subject"] == ["창작"]
+    assert spec["text"] == "gallery(minor):furry, search(writer):어스름빛, 개념글, 말머리:창작"
+
+
+def test_key_spec_keeps_multiple_authors_and_major_gallery():
+    spec = dcinside.parse_key_spec("gallery(major):programming, 작성자:어스름빛+fer1597")
+    assert spec["kind"] == dcinside.KIND_GALLERY
+    assert spec["prefix"] == ""
+    assert spec["filters"]["author"] == ["어스름빛", "fer1597"]
+    assert spec["text"] == "gallery(major):programming, 작성자:어스름빛+fer1597"
+
+
+def test_key_spec_ignores_urls_and_prose():
+    """붙여넣은 주소나 사람이 쓴 문장은 스펙이 아니다(메모가 설정을 흔들지 않게)."""
+    assert dcinside.parse_key_spec("https://gall.dcinside.com/board/lists/?id=furry") is None
+    assert dcinside.parse_key_spec("어스름빛 창작 말머리만 모은다") is None
+    assert dcinside.parse_key_spec("search(writer):어스름빛") is None
+    assert dcinside.parse_key_spec("") is None
+
+
+def test_key_spec_renders_back_to_the_same_line():
+    for text in (
+        "gallery(minor):furry, search(writer):어스름빛, 개념글, 말머리:창작",
+        "gallery(major):programming",
+        "gallery(minor):furry, 작성자:어스름빛+fer1597",
+    ):
+        spec = dcinside.parse_key_spec(text)
+        assert spec["text"] == text
+        assert dcinside.parse_key_spec(spec["text"])["text"] == text
+
+
+def test_key_spec_rebuilds_filters_from_config():
+    """저장된 주소·config 를 한 줄로 되살린다(소스 275 의 실제 모양)."""
+    source = {
+        "url": "https://gall.dcinside.com/mgallery/board/lists/?id=furry",
+        "key": "furry",
+        "config": json.dumps({"filter_subject": "창작", "filter_author": "어스름빛, fer1597"}),
+    }
+    assert dcinside.key_spec(source) == (
+        "gallery(minor):furry, 말머리:창작, 작성자:어스름빛+fer1597"
+    )
+
+
+def test_expand_key_spec_fills_url_key_and_config():
+    payload = dcinside.expand_key_spec(
+        {"key": "gallery(minor):furry, 말머리:창작, 작성자:어스름빛+fer1597"}
+    )
+    assert payload["site"] == "dcinside"
+    assert payload["key"] == "furry"
+    assert payload["url"] == "https://gall.dcinside.com/mgallery/board/lists/?id=furry"
+    assert payload["config"]["filter_subject"] == "창작"
+    assert payload["config"]["filter_author"] == "어스름빛, fer1597"
+
+
+def test_expand_key_spec_keeps_search_and_concept_params():
+    payload = dcinside.expand_key_spec(
+        {"key": "gallery(minor):furry, search(writer):어스름빛, 개념글"}
+    )
+    assert "s_type=search_name" in payload["url"]
+    assert "exception_mode=recommend" in payload["url"]
+    assert dcinside.key_spec(payload) == "gallery(minor):furry, search(writer):어스름빛, 개념글"
+
+
+def test_expand_key_spec_leaves_other_sites_alone():
+    assert dcinside.expand_key_spec({"site": "twitter", "key": "gallery(minor):furry"}) is None
+    assert dcinside.expand_key_spec({"key": "someuser", "url": "https://x.com/someuser"}) is None
+
+def test_walk_target_keeps_concept_only_and_drops_search():
+    """역스캔은 검색 조건을 버리지만 개념글은 목록의 성질이라 유지한다."""
+    target = dcinside.parse_target(
+        "https://gall.dcinside.com/mgallery/board/lists/?id=furry"
+        "&s_type=search_name&s_keyword=x&exception_mode=recommend"
+    )
+    walk = dcinside.walk_target(target)
+    assert walk["kind"] == dcinside.KIND_GALLERY
+    assert walk["params"] == {"exception_mode": "recommend"}

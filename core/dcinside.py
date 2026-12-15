@@ -365,17 +365,23 @@ def walk_target(target: dict) -> dict | None:
     검색 인덱스도 89건쯤에서 끊긴다. 과거 글은 조건이 다른 문제가 아니라 **검색으로
     닿지 않는다**. 그래서 전체 수집은 갤러리 목록을 끝까지 내려가면서 행을 로컬
     필터(`collection_filters`)로 거른다.
+
+    `개념글`(`exception_mode=recommend`)은 검색 조건이 아니라 목록 자체의 성질이라
+    역스캔에도 그대로 넘긴다. 검색 파라미터는 버린다(페이지가 무시된다).
     """
     if not target or target.get("kind") not in (KIND_SEARCH, KIND_GALLERY):
         return None
     board = str(target.get("board") or "").strip()
     if not board:
         return None
+    params = {}
+    if str((target.get("params") or {}).get("exception_mode") or "") == "recommend":
+        params["exception_mode"] = "recommend"
     return {
         "kind": KIND_GALLERY,
         "board": board,
         "prefix": target.get("prefix") or "",
-        "params": {},
+        "params": params,
         "page_size": GALLERY_PAGE_SIZE,
     }
 
@@ -910,6 +916,208 @@ def collection_filters(source) -> dict:
     return {
         "subject": _text_list(config.get("filter_subject")),
         "author": _text_list(config.get("filter_author")),
+    }
+
+
+# ------------------------------------------------------------------- 키 스펙
+# 수집 조건은 메모 문장이 아니라 키 한 줄로 적는다. 사람이 읽고 코드가 그대로
+# 해석하므로, 메모에 적어 둔 지시를 사람이 다시 읽어 설정으로 옮겨 적을 일이 없다.
+#
+#     gallery(minor):furry, search(writer):어스름빛, 개념글, 말머리:창작
+#
+# 토큰은 `,` 로 나눈다. 값이 여럿이면 `+` 로 잇는다(`작성자:어스름빛+fer1597`).
+#
+#     gallery(minor|major):<갤러리 ID>   마이너/일반 갤러리
+#     search(<종류>):<검색어>            검색 대상 — search_name·search_subject …
+#     말머리:<이름>  (head:)             목록 행 로컬 필터(말머리)
+#     작성자:<이름>  (writer:)           목록 행 로컬 필터(작성자)
+#     개념글                             개념글만(exception_mode=recommend)
+KEY_SPEC_CONCEPT = "개념글"
+KEY_SPEC_SEARCH_TYPES = {
+    "writer": "search_name",
+    "작성자": "search_name",
+    "name": "search_name",
+    "nick": "search_name",
+    "title": "search_subject",
+    "제목": "search_subject",
+    "subject": "search_subject",
+    "말머리": "search_subject",
+    "content": "search_memo",
+    "내용": "search_memo",
+    "comment": "search_comment",
+    "댓글": "search_comment",
+    "all": "search_subject_memo",
+}
+# 스펙으로 다시 적을 때 쓰는 이름. 읽기 쉬운 쪽 하나만 고른다.
+KEY_SPEC_SEARCH_LABELS = {
+    "search_name": "writer",
+    "search_subject": "title",
+    "search_memo": "content",
+    "search_comment": "comment",
+    "search_subject_memo": "all",
+}
+KEY_SPEC_SUBJECT_LABELS = ("말머리", "head")
+KEY_SPEC_AUTHOR_LABELS = ("작성자", "writer", "author", "nick")
+_KEY_SPEC_SPLIT_RE = re.compile(r"[,\n]")
+_KEY_SPEC_VALUE_RE = re.compile(r"[+＋]")
+
+
+def _spec_values(text) -> list[str]:
+    """`어스름빛+fer1597` 처럼 한 토큰에 담은 여러 값을 나눈다."""
+    return [
+        part.strip()
+        for part in _KEY_SPEC_VALUE_RE.split(str(text or ""))
+        if part.strip()
+    ]
+
+
+def _raw_list(value) -> list[str]:
+    """config 의 필터 값을 저장 표기 그대로(소문자화 없이) 목록으로 만든다."""
+    items = value if isinstance(value, (list, tuple)) else str(value or "").split(",")
+    return [str(item).strip() for item in items if str(item or "").strip()]
+
+
+def render_key_spec(spec: dict) -> str:
+    """대상 명세 → 키 스펙 한 줄. `parse_key_spec` 과 왕복한다."""
+    kind = spec.get("kind") or KIND_GALLERY
+    if kind == KIND_GALLOG:
+        return "gallog:%s" % (spec.get("uid") or "?")
+    if kind == KIND_POST:
+        return "post:%s/%s" % (spec.get("board") or "?", spec.get("no") or "?")
+    parts = []
+    board = str(spec.get("board") or "").strip()
+    if board:
+        parts.append(
+            "gallery(%s):%s"
+            % ("minor" if (spec.get("prefix") or "") == "mgallery/" else "major", board)
+        )
+    params = spec.get("params") or {}
+    keyword = str(params.get("s_keyword") or "").strip()
+    if keyword:
+        label = KEY_SPEC_SEARCH_LABELS.get(str(params.get("s_type") or ""), "title")
+        parts.append("search(%s):%s" % (label, keyword))
+    if str(params.get("exception_mode") or "") == "recommend":
+        parts.append(KEY_SPEC_CONCEPT)
+    filters = spec.get("filters") or {}
+    for label, values in (
+        (KEY_SPEC_SUBJECT_LABELS[0], filters.get("subject")),
+        (KEY_SPEC_AUTHOR_LABELS[0], filters.get("author")),
+    ):
+        items = [str(item).strip() for item in (values or []) if str(item or "").strip()]
+        if items:
+            parts.append("%s:%s" % (label, "+".join(items)))
+    return ", ".join(parts)
+
+
+def parse_key_spec(value) -> dict | None:
+    """키 스펙 한 줄 → 수집 명세. 스펙이 아니면 None.
+
+    돌려주는 dict 는 `parse_target` 과 같은 자리(`kind`·`board`·`prefix`·`params`)에
+    `filters`(목록 행 로컬 필터)와 `text`(정규화된 스펙)를 더한 모양이다. 갤러리 ID 가
+    없으면 주소를 만들 수 없으므로 None — 검색어만 적은 스펙은 받지 않는다.
+    """
+    text = str(value or "").strip()
+    # 붙여넣은 주소는 스펙이 아니다. `:` 가 있어도 프로토콜이 먼저다.
+    if not text or "://" in text:
+        return None
+    board = ""
+    prefix = ""
+    params: dict = {}
+    filters: dict[str, list[str]] = {"subject": [], "author": []}
+    found = False
+    for chunk in _KEY_SPEC_SPLIT_RE.split(text):
+        token = chunk.strip()
+        if not token:
+            continue
+        label, separator, raw = token.partition(":")
+        label = label.strip()
+        value_text = raw.strip()
+        if not separator:
+            if label.casefold() == KEY_SPEC_CONCEPT.casefold():
+                params["exception_mode"] = "recommend"
+                found = True
+            continue
+        if not value_text:
+            continue
+        base, _, meta = label.partition("(")
+        base = base.strip().casefold()
+        meta = meta.rstrip(")").strip().casefold()
+        if base == "gallery":
+            board = value_text.lstrip("@").strip()
+            prefix = "mgallery/" if meta in ("minor", "마이너") else ""
+            found = bool(board) or found
+        elif base == "search":
+            params["s_type"] = KEY_SPEC_SEARCH_TYPES.get(meta) or "search_subject"
+            params["s_keyword"] = value_text
+            found = True
+        elif base in KEY_SPEC_SUBJECT_LABELS:
+            filters["subject"].extend(_spec_values(value_text))
+            found = True
+        elif base in KEY_SPEC_AUTHOR_LABELS:
+            filters["author"].extend(_spec_values(value_text))
+            found = True
+    if not found or not board:
+        return None
+    kind = KIND_SEARCH if params.get("s_keyword") else KIND_GALLERY
+    spec = {
+        "kind": kind,
+        "board": board,
+        "prefix": prefix,
+        "params": params,
+        "filters": filters,
+        "page_size": _page_size(params, GALLERY_PAGE_SIZE if kind == KIND_GALLERY else COMPACT_PAGE_SIZE),
+    }
+    spec["text"] = render_key_spec(spec)
+    return spec
+
+
+def key_spec(source) -> str:
+    """소스의 지금 설정 → 키 스펙 한 줄.
+
+    저장 값을 읽는 게 아니라 주소·config 에서 매번 계산한다. 메모처럼 사람이 손으로
+    적어 두는 값이 수집 조건과 어긋날 자리를 없애기 위해서다.
+    """
+    target = parse_target(source) or {}
+    config = source_config(source)
+    spec = dict(target)
+    spec["filters"] = {
+        "subject": _raw_list(config.get("filter_subject")),
+        "author": _raw_list(config.get("filter_author")),
+    }
+    return render_key_spec(spec)
+
+
+def expand_key_spec(payload, *, site=None) -> dict | None:
+    """소스 payload 의 `key`(또는 `url`)가 키 스펙이면 url·key·config 로 펼친다.
+
+    스펙이 아니면 None — 부르는 쪽은 payload 를 그대로 쓴다. 스펙의 말머리·작성자는
+    저장된 필터를 **대체**한다(적어 둔 스펙이 곧 지시이므로, 예전 값이 남아 조건이
+    겹치는 편이 더 위험하다).
+    """
+    if not isinstance(payload, dict):
+        return None
+    resolved_site = str(site or payload.get("site") or "").strip()
+    if resolved_site and not is_dcinside(resolved_site):
+        return None
+    spec = parse_key_spec(payload.get("key")) or parse_key_spec(payload.get("url"))
+    if spec is None:
+        return None
+    config = payload.get("config")
+    config = dict(config) if isinstance(config, dict) else {}
+    for name, values in (
+        ("filter_subject", spec["filters"]["subject"]),
+        ("filter_author", spec["filters"]["author"]),
+    ):
+        if values:
+            config[name] = ", ".join(values)
+    params = dict(spec.get("params") or {})
+    params["id"] = spec["board"]
+    return {
+        "site": resolved_site or SITE,
+        "key": spec["board"],
+        "url": "%s/%sboard/lists/?%s"
+        % (ROOT, spec.get("prefix") or "", urlencode(params)),
+        "config": config,
     }
 
 

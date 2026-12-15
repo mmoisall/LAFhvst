@@ -84,7 +84,7 @@ def test_shell_asset_versions_are_bumped():
                   "js/modals.js?v=90", "js/app.js?v=101", "js/nav.js?v=90",
                   "js/router.js?v=86", "js/toast.js?v=1",
                   "js/profiles.js?v=94", "js/console.js?v=4",
-                  "js/artists.js?v=1", "js/source-card.js?v=1"):
+                  "js/artists.js?v=1", "js/source-card.js?v=2"):
         assert token in html, token
     # 글 뷰어는 독립 문서라 그쪽이 자기 버전 토큰을 들고 있다.
     posts = _read("posts.html")
@@ -95,7 +95,7 @@ def test_shell_asset_versions_are_bumped():
     for token in ("js/api.js?v=102", "js/recommend.js?v=56"):
         assert token in recommend, token
     worker = _read("sw.js")
-    assert 'SHELL_CACHE = "lafhvst-shell-v98"' in worker
+    assert 'SHELL_CACHE = "lafhvst-shell-v99"' in worker
 
 
 @pytest.mark.parametrize(
