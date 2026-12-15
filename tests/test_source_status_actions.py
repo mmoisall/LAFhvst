@@ -80,15 +80,19 @@ def test_row_buttons_follow_link_db_folder_order():
     assert body.index("링크 열기") < body.index("DB 위치") < body.index("폴더 열기")
 
 
-def test_row_confirm_archives_the_source_into_trash():
-    """'확인' 은 DELETE(휴지통 스냅샷 + DB 행 삭제)를 부르고, 열려 있는 휴지통 카드를 갱신한다."""
+def test_row_confirm_moves_to_done_and_archive_keeps_the_delete():
+    """'확인' 은 휴지통이 아니라 확인완료로 옮긴다. 삭제는 확인완료 행의 '휴지통으로' 하나뿐이다."""
     script = _read("js", "app.js")
-    assert 'data-source-confirm="' in script
-    assert 'aria-label="소스를 휴지통에 보관"' in script
-    assert "API.deleteSource" in script
+    confirm_body = _between(script, "function confirmSource(", "function undoConfirmSource(")
+    assert "confirmed: true" in confirm_body
+    assert "API.deleteSource" not in confirm_body
+    assert "window.confirm(" not in confirm_body
+
+    archive_body = _between(script, "function archiveSource(", "// DB 탭으로 옮겨")
+    assert "API.deleteSource" in archive_body
     # 실수로 누르면 목록에서 사라지므로 묻는다.
-    assert "window.confirm(question)" in script
-    assert "TrashPanel.refreshIfOpen" in script
+    assert "window.confirm(question)" in archive_body
+    assert "TrashPanel.refreshIfOpen" in archive_body
     assert "refreshIfOpen" in _read("js", "trash.js")
 
 

@@ -17,6 +17,9 @@ if str(ROOT) not in sys.path:
 
 _TMP_DIR = tempfile.mkdtemp(prefix="lafhvst-tests-")
 os.environ["LAF_DB_PATH"] = os.path.join(_TMP_DIR, "lafhvst-test.db")
+# 휴지통도 임시 경로로 돌린다. 테스트가 삭제 API 를 부르면 실제 `data/trash` 에 백업이
+# 쌓이고(수백 건), 보관 정책 정리(prune)가 그걸 지워 버린다.
+os.environ["LAF_TRASH_PATH"] = os.path.join(_TMP_DIR, "trash")
 os.environ.setdefault("LAF_NO_GUI", "1")
 
 import pytest  # noqa: E402

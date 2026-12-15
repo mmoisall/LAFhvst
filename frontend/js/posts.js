@@ -49,8 +49,13 @@
     return text.slice(0, 10) + " " + text.slice(11, 16);
   }
 
+  // 목록은 작성자명을 문자열(`author`)로 주지만 상세는 `{name, id, ip}` 객체로 준다.
   function authorLabel(item) {
-    return item.author || item.author_id || "익명";
+    var author = item && item.author;
+    if (author && typeof author === "object") {
+      return author.name || author.id || "익명";
+    }
+    return author || (item && item.author_id) || "익명";
   }
 
   function commentAuthor(comment) {
