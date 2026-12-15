@@ -12,6 +12,8 @@ import json
 import os
 import re
 import statistics
+import threading
+import time
 from datetime import datetime, timedelta
 
 from sqlalchemy import case, func, or_
@@ -47,8 +49,24 @@ RANK_WEIGHTS = {
     "return_bonus": 0.10,
 }
 
-_ID_KEYS = ("tweet_id", "id", "post_id", "illust_id", "media_id", "key", "shortcode")
+_ID_KEYS = (
+    "tweet_id",
+    "id",
+    "post_id",
+    "illust_id",
+    "media_id",
+    # inkbunny metadata.json 은 게시물 ID 를 submission_id 로 준다.
+    "submission_id",
+    "key",
+    "shortcode",
+)
 _TITLE_KEYS = ("content", "description", "title", "caption", "comment", "text")
+# 사이트별 제목 키 순서. gallery-dl 은 게시물 제목을 `content` 에 넣는 경우가 많아
+# `content` 를 먼저 보지만, 디시인사이드 메타데이터는 `title`(제목)과 `content`(본문)를
+# 함께 남긴다. 그대로 두면 목록의 제목 대신 본문이 제목이 된다.
+_TITLE_KEYS_BY_SITE = {
+    "dcinside": ("title", "content", "description", "caption", "comment", "text"),
+}
 _TAG_KEYS = ("tags", "tag_list", "tag", "tag_string")
 _URL_KEYS = ("post_url", "webpage_url", "url")
 
@@ -107,6 +125,7 @@ _URL_TEMPLATES = {
     "rule34.paheal": "https://rule34.paheal.net/post/view/{post}",
     "artstation": "https://www.artstation.com/artwork/{post}",
     "instagram": "https://www.instagram.com/p/{post}/",
+    "inkbunny": "https://inkbunny.net/s/{post}",
 }
 
 
@@ -382,15 +401,15 @@ def _post_from_media(path, rel, name, info, source):
 
     if isinstance(info, dict):
         origin = "metadata"
+        site = _as_text(info.get("category") or info.get("site") or site).lower()
         post_id = _as_text(_pick(info, _ID_KEYS))
         posted = _info_datetime(info)
-        title = _as_text(_pick(info, _TITLE_KEYS)) or None
+        title = _as_text(_pick(info, _TITLE_KEYS_BY_SITE.get(site, _TITLE_KEYS))) or None
         tags = _tags_of(info)
         sensitive = bool(info.get("sensitive"))
         info_key, info_name = _uploader_of(info, source)
         uploader_key = info_key or uploader_key
         uploader_name = info_name or uploader_name
-        site = _as_text(info.get("category") or info.get("site") or site).lower()
         post_url = _as_text(_pick(info, _URL_KEYS)) or None
         for field, keys in _METRIC_KEYS.items():
             value = _as_int(_pick(info, keys))
@@ -411,11 +430,15 @@ def _post_from_media(path, rel, name, info, source):
         if parsed.get("author") and not uploader_key:
             uploader_key = _clean_uploader_name(parsed["author"])
 
+    # 수집 시각(파일 mtime). posted_at 의 대체값이 아니라 **실제로 내려받은 시각**이라
+    # 따로 남긴다. "방금 수집한 순" 정렬이 게시일로는 불가능한 이유이기도 하다.
+    try:
+        collected = datetime.fromtimestamp(os.path.getmtime(path))
+    except OSError:
+        collected = None
+
     if posted is None:
-        try:
-            posted = datetime.fromtimestamp(os.path.getmtime(path))
-        except OSError:
-            posted = None
+        posted = collected
 
     if not post_id:
         post_id = os.path.splitext(name)[0]
@@ -433,6 +456,7 @@ def _post_from_media(path, rel, name, info, source):
         "post_id": post_id,
         "post_url": post_url,
         "posted_at": posted,
+        "collected_at": collected,
         "title": title,
         "media_count": 1,
         "tags": tags,
@@ -454,7 +478,7 @@ def iter_source_posts(directory, source):
         return []
     posts = {}
     for root, dirs, files in os.walk(directory):
-        dirs[:] = [name for name in dirs if name != utils.METADATA_DIRNAME]
+        dirs[:] = [name for name in dirs if name not in utils.EXCLUDED_DIRNAMES]
         for name in files:
             lowered = name.lower()
             if lowered.endswith(".part") or lowered.endswith(".json.tmp"):
@@ -472,13 +496,118 @@ def iter_source_posts(directory, source):
                 existing["media_rels"].append(rel)
                 if not existing.get("media_rel"):
                     existing["media_rel"] = rel
+                # 수집 시각은 게시물의 **첫 파일**이 기준이다. 같은 게시물을 나중에 다시
+                # 받아도 "수집한 순"에서 자리를 옮기지 않게 최소값을 남긴다.
+                if entry["collected_at"] and (
+                    existing["collected_at"] is None
+                    or entry["collected_at"] < existing["collected_at"]
+                ):
+                    existing["collected_at"] = entry["collected_at"]
                 if existing["origin"] != "metadata" and entry["origin"] == "metadata":
                     posts[key] = entry
                     entry["media_count"] = existing["media_count"]
                     entry["media_rels"] = existing["media_rels"]
+                    if existing["collected_at"] and (
+                        entry["collected_at"] is None
+                        or existing["collected_at"] < entry["collected_at"]
+                    ):
+                        entry["collected_at"] = existing["collected_at"]
                 continue
             posts[key] = entry
     return list(posts.values())
+
+
+# 게시물 미디어 묶음(넘겨보기) 캐시. 클릭 한 번이 디렉터리 전체 파일명을 파싱하므로
+# 짧게 재사용한다. 상한을 넘으면 통째로 비운다 — 다시 만드는 비용이 크지 않다.
+_MEDIA_GROUP_CACHE: dict[str, tuple[float, dict, dict]] = {}
+_MEDIA_GROUP_LOCK = threading.Lock()
+_MEDIA_GROUP_TTL = 30.0
+_MEDIA_GROUP_LIMIT = 48
+
+
+def _media_stem(name):
+    """파일명 → ``(접두어, 번호)``.
+
+    ``{날짜} - {작성자} - {사이트} - {제목}-{n}({...})`` 에서 ``-{n}(`` 앞까지가 접두어다.
+    같은 접두어를 가진 파일은 gallery-dl 이 한 게시물로 내려받은 형제 파일이다
+    (픽시브 다중 페이지처럼 파일마다 해시가 달라도 접두어는 같다).
+    """
+    stem = os.path.splitext(str(name or ""))[0]
+    tail = _FILENAME_TAIL.search(stem)
+    if not tail:
+        return stem, 0
+    return stem[: tail.start()], int(tail.group("num"))
+
+
+def media_rels_of_post(directory, post_id, representative=None):
+    """게시물 하나의 미디어 rel 목록(넘겨보기용).
+
+    색인은 대표 파일(``media_rel``) 하나만 DB 에 남기므로 형제는 조회 시점에 파일명에서
+    다시 묶는다.
+
+    - 파일명에서 뽑은 게시물 ID 가 일치하는 파일을 우선 쓴다(트윗처럼 같은 시각·작성자에
+      게시물이 여럿인 경우에도 섞이지 않는다).
+    - 하나도 없으면 대표 파일과 같은 접두어를 가진 파일로 묶는다(픽시브 레거시 포맷은
+      게시물 ID 가 괄호 안에만 있어 파일명 파싱이 제목을 ID 로 준다).
+    - 번호(``-{n}``)가 같은 파일은 같은 미디어를 두 이름으로 다시 받은 것이라 하나만 남긴다.
+    - 파일이 하나도 안 잡히면(감사로 ``[DELETED]`` 이동, 동영상) 대표 파일만 돌려준다.
+
+    반환 순서는 게시물 안의 번호 순이다.
+    """
+    if not directory or not os.path.isdir(directory):
+        return [representative] if representative else []
+    groups = _media_group_cache(directory)
+    if groups is None:
+        return [representative] if representative else []
+    by_id, by_prefix = groups
+    wanted = str(post_id or "")
+    picked = list(by_id.get(wanted) or []) if wanted else []
+    if not picked and representative:
+        picked = list(by_prefix.get(_media_stem(os.path.basename(representative))[0]) or [])
+    if not picked:
+        return [representative] if representative else []
+    picked.sort(key=lambda item: (item["num"], item["name"]))
+    seen = set()
+    unique = []
+    for member in picked:
+        if member["num"] in seen:
+            continue
+        seen.add(member["num"])
+        unique.append(member)
+    return unique
+
+
+def _media_group_cache(directory):
+    """디렉터리의 파일을 게시물 ID·접두어로 묶어 둔다(짧은 TTL 캐시).
+
+    한 번의 클릭이 디렉터리 전체 파일명을 파싱하므로, 같은 폴더에서 여러 장을 넘겨볼 때
+    다시 파싱하지 않도록 묶음 자체를 캐시한다. 스캔은 ``utils.list_image_files`` 의
+    TTL 캐시(10초)를 그대로 쓰므로 새 파일은 그 주기로 반영된다.
+    """
+    now = time.time()
+    with _MEDIA_GROUP_LOCK:
+        cached = _MEDIA_GROUP_CACHE.get(directory)
+    if cached and (now - cached[0]) < _MEDIA_GROUP_TTL:
+        return cached[1], cached[2]
+    by_id: dict[str, list[dict]] = {}
+    by_prefix: dict[str, list[dict]] = {}
+    for entry in utils.list_image_files(directory):
+        name = entry["name"]
+        prefix, num = _media_stem(name)
+        member = {
+            "rel": os.path.relpath(entry["path"], directory),
+            "name": name,
+            "num": num,
+        }
+        by_prefix.setdefault(prefix, []).append(member)
+        parsed_post = str(parse_filename(name).get("post_id") or "")
+        if parsed_post:
+            by_id.setdefault(parsed_post, []).append(member)
+    with _MEDIA_GROUP_LOCK:
+        if len(_MEDIA_GROUP_CACHE) >= _MEDIA_GROUP_LIMIT:
+            _MEDIA_GROUP_CACHE.clear()
+        _MEDIA_GROUP_CACHE[directory] = (now, by_id, by_prefix)
+    return by_id, by_prefix
 
 
 def _apply(row, post):
@@ -487,6 +616,7 @@ def _apply(row, post):
     row.uploader_name = post["uploader_name"]
     row.post_url = post["post_url"]
     row.posted_at = post["posted_at"]
+    row.collected_at = post.get("collected_at")
     row.title = post["title"]
     row.media_count = post["media_count"]
     row.tags = json.dumps(post["tags"], ensure_ascii=False)
