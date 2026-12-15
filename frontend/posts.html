@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Posts · LAFhvst</title>
+  <link rel="icon" href="data:,">
+  <script>/* 테마 FOUC 방지: 첫 페인트 전에 data-theme 적용 (js/theme.js 참조) */try{var __lafTheme=localStorage.getItem("lafhvst-theme");if(__lafTheme){document.documentElement.setAttribute("data-theme",__lafTheme);}}catch(e){}</script>
+  <link rel="stylesheet" href="css/style.css?v=122">
+  <link rel="stylesheet" href="css/themes.css?v=85">
+</head>
+<body>
+  <!-- 글 본문·댓글 뷰어는 목록을 훑는 동안 다른 화면을 함께 봐야 해서 메인 탭이 아니라
+       새 탭의 독립 문서로 연다(휴지통·추천 페이지와 같은 방식). index.html 의 스크립트를
+       물려받지 못하므로 필요한 배선(토스트·라이트박스)을 이 문서가 직접 싣는다. -->
+  <main class="posts-page">
+    <header class="panel-header posts-page-head">
+      <div>
+        <h1>Posts</h1>
+        <p class="field-help">수집기가 남긴 글 본문·댓글 기록입니다. 목록은 게시일 최신순이고, 검색어는 제목·본문·작성자·댓글을 훑습니다.</p>
+      </div>
+      <div class="posts-page-actions">
+        <a class="btn" href="./" title="LAFhvst 메인 화면으로 이동">← 홈</a>
+      </div>
+    </header>
+    <div class="posts-toolbar">
+      <select id="postsSourceSelect" class="folder-move-select" title="아이템" aria-label="아이템"></select>
+      <input id="postsSearchInput" class="search-input" type="text" placeholder="제목·본문·댓글 검색">
+      <button id="postsRefreshBtn" class="btn icon-btn" type="button" title="새로고침" aria-label="새로고침">↻</button>
+      <span id="postsCount" class="posts-count" role="status" aria-live="polite"></span>
+    </div>
+    <div id="postsList" class="posts-list"></div>
+    <p id="postsEmpty" class="empty-tip hidden">본문·댓글 기록이 없습니다. 수집이 한 번 돌면 채워집니다.</p>
+    <button id="postsMoreBtn" class="btn posts-more hidden" type="button">더 보기</button>
+    <aside id="postsDetail" class="posts-detail hidden" aria-live="polite" aria-label="게시물 본문과 댓글"></aside>
+  </main>
+
+  <!-- 라이트박스 마크업은 index.html 과 같아야 한다(tests/test_posts_page.py 가 대조한다).
+       db.js 의 MediaLightbox 가 이 id(`imageLightbox`)를 찾아 쓴다. -->
+  <div id="imageLightbox" class="image-lightbox hidden" role="dialog" aria-modal="true" aria-label="이미지 크게 보기">
+    <button class="lb-btn lb-close" type="button" data-lb="close" aria-label="닫기">닫기</button>
+    <button class="lb-nav lb-prev" type="button" data-lb="prev" aria-label="이전 이미지" title="이전 이미지 (←)"></button>
+    <img alt="" draggable="false">
+    <button class="lb-nav lb-next" type="button" data-lb="next" aria-label="다음 이미지" title="다음 이미지 (→)"></button>
+    <div class="lb-bar">
+      <div class="lb-info">
+        <span class="lb-site"></span>
+        <span class="lb-uploader"></span>
+        <span class="lb-when"></span>
+      </div>
+      <div class="lb-tools">
+        <button class="lb-btn lb-group lb-group-prev" type="button" data-lb="prev-group" title="이전 게시물 (Shift + ←)">‹ 이전 게시물</button>
+        <span class="lb-pos"></span>
+        <button class="lb-btn lb-group lb-group-next" type="button" data-lb="next-group" title="다음 게시물 (Shift + →)">다음 게시물 ›</button>
+        <a class="lb-btn lb-post" href="#" target="_blank" rel="noopener noreferrer" hidden>게시물 열기</a>
+        <button class="lb-btn lb-source" type="button" data-lb="source" hidden>소스 편집</button>
+        <a class="lb-btn lb-save" href="#" download>원본 저장</a>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/e2e.js?v=84"></script>
+  <script src="js/theme.js?v=85"></script>
+  <!-- 기기 토큰(Bearer)·E2E 봉투·미디어 blob 로딩을 담당하는 공용 클라이언트. -->
+  <script src="js/api.js?v=103"></script>
+  <script src="js/toast.js?v=1"></script>
+  <!-- 사이트 아이콘(siteChipHtml)과 확대 뷰(MediaLightbox)를 함께 쓰려고 db.js 를 싣는다.
+       이 문서는 DBExplorer.init 을 부르지 않으므로 탐색기 상태는 만들지 않는다. -->
+  <script src="js/db.js?v=121"></script>
+  <script src="js/posts.js?v=4"></script>
+  <script>
+    // 독립 문서라 app.js 의 ModuleBoot 가 없다 — 여기서 직접 깨운다.
+    document.addEventListener("DOMContentLoaded", function () {
+      if (window.Posts && window.Posts.init) {
+        window.Posts.init();
+      }
+    });
+  </script>
+</body>
+</html>

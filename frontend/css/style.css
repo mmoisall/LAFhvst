@@ -2857,6 +2857,8 @@ body.drag-multiple .db-item.drag-source {
   padding: var(--sp-10) var(--sp-22);
   border-radius: var(--radius-pill);
   cursor: pointer;
+  /* 내비의 Posts 는 <button> 이 아니라 새 탭으로 여는 링크(<a>)다 — 밑줄만 지운다. */
+  text-decoration: none;
   transition: color var(--dur-base) var(--ease);
 }
 
@@ -6026,8 +6028,39 @@ body.remote-mode #serverModeBtn {
   .trash-page .trash-actions { flex: 0 0 auto; }
 }
 /* ================================================================== */
-/* 글 본문·댓글 뷰어 (Posts 탭)                                        */
+/* 글 본문·댓글 뷰어 (posts.html — 메인 탭에서 떼어 낸 새 탭 문서)      */
 /* ================================================================== */
+
+/* 셸과 달리 단일 문서라 폭만 잡아 준다(휴지통 페이지와 같은 방식). */
+.posts-page {
+  max-width: var(--sz-980);
+  margin: 0 auto;
+  padding: var(--sp-24) var(--sp-20) calc(var(--sp-32) + var(--safe-bottom));
+}
+
+.posts-page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.posts-page-head h1 {
+  margin: 0 0 var(--sp-6);
+}
+
+.posts-page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-6);
+}
+
+.posts-page-actions a.btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
 
 .posts-toolbar {
   display: flex;

@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-title" content="LAFhvst">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <script>/* 테마 FOUC 방지: 첫 페인트 전에 data-theme 적용 (js/theme.js 참조) */try{var __lafTheme=localStorage.getItem("lafhvst-theme");if(__lafTheme){document.documentElement.setAttribute("data-theme",__lafTheme);}}catch(e){}</script>
-  <link rel="stylesheet" href="css/style.css?v=116">
+  <link rel="stylesheet" href="css/style.css?v=122">
   <link rel="stylesheet" href="css/themes.css?v=85">
 </head>
 <body>
@@ -174,7 +174,7 @@
             </div>
           </details>
 
-          <details class="home-fold" id="foldLinks">
+          <details class="home-fold" id="foldLinks" open>
             <summary>빠른 링크 · 커뮤니티<span class="home-fold-meta">기존 그대로</span></summary>
             <div class="home-fold-body">
               <div id="quickLinksList" class="quick-links"></div>
@@ -347,22 +347,6 @@
         <p class="muted empty-tip hidden" id="artistEmpty">조건에 맞는 작가가 없습니다.</p>
         <datalist id="artistRegionList"></datalist>
       </div>
-    </section>
-
-    <section id="view-posts" class="tab-panel">
-      <header class="panel-header">
-        <h1>Posts</h1>
-      </header>
-      <div class="posts-toolbar">
-        <select id="postsSourceSelect" class="folder-move-select" title="아이템" aria-label="아이템"></select>
-        <input id="postsSearchInput" class="search-input" type="text" placeholder="제목·본문·댓글 검색">
-        <button id="postsRefreshBtn" class="btn icon-btn" type="button" title="새로고침" aria-label="새로고침">↻</button>
-        <span id="postsCount" class="posts-count" role="status" aria-live="polite"></span>
-      </div>
-      <div id="postsList" class="posts-list"></div>
-      <p id="postsEmpty" class="empty-tip hidden">본문·댓글 기록이 없습니다. 수집이 한 번 돌면 채워집니다.</p>
-      <button id="postsMoreBtn" class="btn posts-more hidden" type="button">더 보기</button>
-      <aside id="postsDetail" class="posts-detail hidden" aria-live="polite" aria-label="게시물 본문과 댓글"></aside>
     </section>
 
     <section id="view-profiles" class="tab-panel">
@@ -1161,7 +1145,6 @@
     <div class="nav-track" id="navTrack" data-index="0">
       <button class="nav-btn active" data-tab="home" type="button">Home</button>
       <button class="nav-btn" data-tab="db" type="button">DB</button>
-      <button class="nav-btn" data-tab="posts" type="button">Posts</button>
       <button class="nav-btn" data-tab="profiles" type="button">Profiles</button>
       <button class="nav-btn" data-tab="rules" type="button">Rules</button>
       <button class="nav-btn" data-tab="log" type="button">Log</button>
@@ -1654,27 +1637,28 @@
   <script src="js/e2e.js?v=84"></script>
   <script src="js/theme.js?v=85"></script>
   <script src="js/api.js?v=103"></script>
+  <script src="js/toast.js?v=1"></script>
   <script src="js/sites.js?v=84"></script>
   <script src="js/help.js?v=84"></script>
   <script src="js/urlsync.js?v=84"></script>
-  <script src="js/nav.js?v=88"></script>
-  <script src="js/router.js?v=85"></script>
+  <script src="js/nav.js?v=90"></script>
+  <script src="js/router.js?v=86"></script>
   <script src="js/modals.js?v=90"></script>
-  <script src="js/db.js?v=119"></script>
-  <script src="js/posts.js?v=3"></script>
-  <script src="js/console.js?v=3"></script>
+  <script src="js/db.js?v=121"></script>
+  <script src="js/console.js?v=4"></script>
   <script src="js/artists.js?v=1"></script>
   <script src="js/profiles.js?v=94"></script>
-  <script src="js/rules.js?v=84"></script>
+  <script src="js/rules.js?v=85"></script>
   <script src="js/watcher.js?v=84"></script>
-  <script src="js/logs.js?v=85"></script>
+  <script src="js/logs.js?v=86"></script>
   <script src="js/trash.js?v=86"></script>
   <script src="js/peer.js?v=84"></script>
-  <script src="js/home.js?v=98"></script>
+  <script src="js/source-card.js?v=1"></script>
+  <script src="js/home.js?v=103"></script>
   <script src="js/update.js?v=84"></script>
   <script src="js/remote.js?v=84"></script>
   <script src="js/install.js?v=84"></script>
-  <script src="js/app.js?v=97"></script>
+  <script src="js/app.js?v=101"></script>
   <script>
     // PWA: 보안 컨텍스트(https/localhost)에서만 등록된다.
     // 릴레이 서브패스(`/h/<host_id>/`)에서는 그 하위에서 등록해 스코프를 맞춘다.

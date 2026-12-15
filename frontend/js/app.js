@@ -1,28 +1,8 @@
 (function (window, document) {
   "use strict";
 
-  var Toast = {
-    show: function (message, type) {
-      var container = document.getElementById("toastContainer");
-      if (!container) {
-        return;
-      }
-      var toast = document.createElement("div");
-      toast.className = "toast toast-" + (type || "info");
-      toast.textContent = message;
-      container.appendChild(toast);
-      window.setTimeout(function () {
-        toast.classList.add("toast-visible");
-      }, 10);
-      window.setTimeout(function () {
-        toast.classList.remove("toast-visible");
-        window.setTimeout(function () {
-          toast.remove();
-        }, 300);
-      }, 3400);
-    }
-  };
-  window.Toast = Toast;
+  // 토스트는 js/toast.js 가 정의한다(독립 문서 posts.html 도 같은 것을 쓴다).
+  var Toast = window.Toast;
 
   function loadSettings() {
     return window.API.getSettings().then(function (settings) {
@@ -1291,7 +1271,6 @@
   // 보이는 탭만 지금 초기화하고, 나머지는 그 탭을 처음 열 때 초기화한다.
   var LAZY_MODULES = {
     home: "Home",
-    posts: "Posts",
     profiles: "Profiles",
     rules: "Rules",
     log: "Logs",

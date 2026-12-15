@@ -325,7 +325,12 @@ def test_endpoint_filters_by_source(session, local_client, tmp_path):
     assert only_second["items"][0]["source_id"] == second.id
 
 
-def test_viewer_tab_is_wired_into_shell():
+def test_viewer_is_a_new_tab_document_not_a_main_tab():
+    """글 뷰어는 메인 탭에서 빠지고 독립 문서(posts.html)로 열린다.
+
+    목록을 훑는 동안 다른 화면을 함께 보려면 새 탭이어야 한다. 진입점은 홈의 '빠른 링크'
+    이고, 내비에는 남기지 않는다.
+    """
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     frontend = os.path.join(root, "frontend")
 
@@ -334,11 +339,22 @@ def test_viewer_tab_is_wired_into_shell():
             return handle.read()
 
     index = read("index.html")
-    assert 'id="view-posts"' in index
-    assert 'data-tab="posts"' in index
+    assert 'id="view-posts"' not in index
+    assert 'data-tab="posts"' not in index
+    assert 'href="posts"' not in index
+    assert 'url: "posts"' in read("js", "home.js")
 
-    assert 'posts: "view-posts"' in read("js", "nav.js")
-    assert "posts: true" in read("js", "router.js")
-    assert 'posts: "Posts"' in read("js", "app.js")
+    page = read("posts.html")
+    assert 'id="postsList"' in page
+    assert 'id="postsDetail"' in page
+    assert "js/posts.js" in page
+    assert "window.Posts.init" in page
+
+    # 탭 표·라우터·지연 초기화 어디에도 posts 가 남아 있으면 안 된다
+    # (남아 있으면 없는 패널로 전환을 시도한다).
+    assert 'posts: "view-posts"' not in read("js", "nav.js")
+    assert "posts: true" not in read("js", "router.js")
+    assert 'posts: "Posts"' not in read("js", "app.js")
+
     assert "getPostRecords: function" in read("js", "api.js")
-    assert 'window.Posts = {' in read("js", "posts.js")
+    assert "window.Posts = {" in read("js", "posts.js")

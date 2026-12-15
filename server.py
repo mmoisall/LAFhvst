@@ -909,6 +909,8 @@ _REMOTE_PUBLIC_PATHS = {
     "/",
     "/index.html",
     "/pair.html",
+    "/posts",
+    "/posts.html",
     "/recommend",
     "/trash",
     "/manifest.webmanifest",
@@ -1161,7 +1163,7 @@ async def static_cache_control(request: Request, call_next):
     path = request.url.path
     if request.method == "GET" and (
         path.endswith(".html")
-        or path in ("/", "/recommend", "/trash")
+        or path in ("/", "/recommend", "/trash", "/posts")
         or path.startswith(_SHELL_CACHE_PREFIXES)
     ):
         response.headers["Cache-Control"] = "no-cache"
@@ -8249,6 +8251,16 @@ def trash_page() -> FileResponse:
     문서가 낫다. `/api/trash*` 는 그대로 manage 스코프를 요구한다(문서만 공개).
     """
     return FileResponse(os.path.join(FRONTEND_DIR, "trash.html"), media_type="text/html")
+
+
+@app.get("/posts")
+def posts_page() -> FileResponse:
+    """글 본문·댓글 뷰어(새 탭용 독립 문서).
+
+    메인 탭에 두면 목록을 훑는 동안 다른 화면을 함께 볼 수 없다. 독립 문서로 열어
+    DB·홈 탭과 나란히 쓰게 한다. `/api/post-records*` 는 기존 스코프 검사를 그대로 받는다.
+    """
+    return FileResponse(os.path.join(FRONTEND_DIR, "posts.html"), media_type="text/html")
 
 
 app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")

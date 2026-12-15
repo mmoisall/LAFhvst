@@ -3,13 +3,13 @@
 
   // 주소 해시 기반 라우팅: F5/재접속 시 마지막 화면 복원,
   // 브라우저(및 마우스 X버튼) 뒤로/앞으로를 탭 전환·DB 폴더 이동에 그대로 적용.
-  // 형식: #/home, #/db, #/db/<folderId>, #/posts, #/profiles, #/rules, #/log, #/peer, #/settings
+  // 형식: #/home, #/db, #/db/<folderId>, #/profiles, #/rules, #/log, #/peer, #/settings
+  // (`#/posts` 는 없다 — 글 뷰어는 독립 문서 posts.html 로 옮겨 새 탭에서 연다.)
   // peer.js 의 친구 초대 해시(#friend-invite=...) 등 알 수 없는 해시는 건드리지 않는다.
 
   var VALID_TABS = {
     home: true,
     db: true,
-    posts: true,
     profiles: true,
     rules: true,
     log: true,

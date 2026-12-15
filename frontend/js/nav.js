@@ -4,7 +4,6 @@
   var VIEW_IDS = {
     home: "view-home",
     db: "view-db",
-    posts: "view-posts",
     profiles: "view-profiles",
     rules: "view-rules",
     log: "view-log",
@@ -156,9 +155,6 @@
 
     if (!justStarted && name === "home" && window.Home && window.Home.refresh) {
       window.Home.refresh();
-    }
-    if (!justStarted && name === "posts" && window.Posts && window.Posts.refresh) {
-      window.Posts.refresh();
     }
     if (!justStarted && name === "profiles" && window.Profiles && window.Profiles.refresh) {
       window.Profiles.refresh();

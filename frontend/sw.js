@@ -95,7 +95,22 @@
 // v89: posts.js ?v=3 — 상세에 조회·추천·비추를 보여 준다(비추 칸이 없는 갤러리는 생략).
 // v90: app.js ?v=97 — 확인완료 목록에 행 위임을 붙인다('되돌리기'·'휴지통으로' 무반응 수정).
 // v91: db.js ?v=119 — 확인완료 행에 이유 툴팁을 단다(배지가 긴 URL 뒤로 밀려 잘릴 때).
-var SHELL_CACHE = "lafhvst-shell-v91";
+// v92: 종료 소스 행에 부모 폴더를 보여 준다(app.js · style.css).
+// v93: home.js ?v=99, style.css ?v=118, source-card.js — 실행 행을 시계형 게이지로 바꾸고,
+//      소스를 누르면 요약 카드(대표 이미지·링크)가 뜬다. 사이트 이름 옆에 아이콘.
+// v94: 사이트 아이콘을 남은 자리(분포 막대·동시 실행 설정·추천 필터·큐 행)에 붙이고,
+//      요약 카드 대표 이미지를 잘라내지 않는다(home.js ?v=100 · app.js ?v=100 · style.css ?v=119).
+// v95: 홈 바로가기 링크에도 사이트 아이콘(home.js ?v=101 · style.css ?v=120).
+// v96: 라이트박스에 게시물 묶음 이동을 넣는다 — 좌우 버튼은 장 넘김(게시물 경계를 지나면
+//      다음 게시물로 이어짐), '이전/다음 게시물' 버튼(Shift+←/→, PageUp/Down)은 묶음 건너뛰기.
+//      최근 수집은 게시물 전체를 앨범으로 열고 여러 장짜리는 그 자리에서 펼친다
+//      (db.js ?v=121 · home.js ?v=102 · style.css ?v=121).
+// v97: 글 뷰어를 메인 탭에서 떼어 독립 문서 posts.html 로 옮긴다(내비의 Posts 는 새 탭 링크).
+//      토스트를 js/toast.js 로 분리해 셸과 posts.html 이 함께 쓴다
+//      (nav.js ?v=89 · router.js ?v=86 · app.js ?v=101 · style.css ?v=122).
+// v98: 내비에서 Posts 를 없애고 홈 '빠른 링크' 맨 앞으로 옮긴다 — 그 폴드는 기본으로
+//      펼쳐 둔다(home.js ?v=103 · nav.js ?v=90).
+var SHELL_CACHE = "lafhvst-shell-v98";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;
@@ -134,6 +149,7 @@ var SHELL_ASSETS = [
   "",
   "index.html",
   "pair.html",
+  "posts.html",
   "recommend.html",
   "css/style.css",
   "css/themes.css",
@@ -142,6 +158,7 @@ var SHELL_ASSETS = [
   "js/api.js",
   "js/e2e.js",
   "js/pairing.js",
+  "js/toast.js",
   "js/app.js",
   "js/remote.js",
   "js/install.js",

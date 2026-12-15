@@ -1160,11 +1160,17 @@
   }
 
   // --------------------------------------------------------- Quick links
+  // 앱 자체 화면으로 가는 링크. 목록 맨 앞에 고정한다 — 글 뷰어는 하단 내비 탭이 아니라
+  // 여기서 새 탭으로 열린다.
+  var INTERNAL_LINKS = [
+    { label: "글 본문 · 댓글", url: "posts", icon: "📄", internal: true }
+  ];
+
   var DEFAULT_LINKS = [
-    { label: "X (Twitter)", url: "https://x.com" },
-    { label: "Pixiv", url: "https://www.pixiv.net" },
-    { label: "Bluesky", url: "https://bsky.app" },
-    { label: "Tumblr", url: "https://www.tumblr.com" }
+    { label: "X (Twitter)", url: "https://x.com", site: "twitter" },
+    { label: "Pixiv", url: "https://www.pixiv.net", site: "pixiv" },
+    { label: "Bluesky", url: "https://bsky.app", site: "bluesky" },
+    { label: "Tumblr", url: "https://www.tumblr.com", site: "tumblr" }
   ];
 
   function sourceOpenUrl(source) {
@@ -1178,21 +1184,32 @@
     return (source && source.url) || "";
   }
 
+  /** 릴레이 서브패스(`/h/<host_id>/`)에서도 같은 문서로 간다 — 상대 경로는 한 단계 어긋난다. */
+  function appUrl(path) {
+    return (window.LAF_BASE || "") + "/" + path;
+  }
+
   function renderQuickLinks() {
     var box = byId("quickLinksList");
     if (!box) {
       return;
     }
-    var links = DEFAULT_LINKS.slice();
+    var links = INTERNAL_LINKS.slice();
     state.sources.slice(0, 2).forEach(function (source) {
       var url = sourceOpenUrl(source);
       if (url) {
-        links.unshift({ label: source.name || url, url: url });
+        links.push({ label: source.name || url, url: url, site: source.site });
       }
     });
+    links = links.concat(DEFAULT_LINKS);
     box.innerHTML = links.slice(0, 5).map(function (link) {
-      return '<a class="quick-link" href="' + esc(link.url) +
-        '" target="_blank" rel="noopener">' + esc(link.label) +
+      var icon = link.icon
+        ? '<span class="type-icon" aria-hidden="true">' + link.icon + "</span>"
+        : siteChip(link.site);
+      var href = link.internal ? appUrl(link.url) : link.url;
+      return '<a class="quick-link" href="' + esc(href) +
+        '" target="_blank" rel="noopener">' +
+        '<span class="quick-link-label">' + icon + esc(link.label) + "</span>" +
         "<span>↗</span></a>";
     }).join("");
   }
