@@ -6,6 +6,7 @@
     selected: null,
     statusTimer: null,
     liveTimer: null,
+    clockTimer: null,
     activityTimer: null,
     trendMode: "daily",
     recentSort: "posted",
@@ -61,6 +62,31 @@
 
   function fmtNumber(value) {
     return String(Math.round(Number(value) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+
+  // 시계 표기(경과·평소 소요). 분을 넘기면 시:분:초로 늘어난다.
+  function fmtShortClock(totalSeconds) {
+    var total = Math.max(0, Math.round(Number(totalSeconds) || 0));
+    var minutes = Math.floor(total / 60);
+    var rest = total % 60;
+    var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+    if (minutes < 60) {
+      return minutes + ":" + pad(rest);
+    }
+    return Math.floor(minutes / 60) + ":" + pad(minutes % 60) + ":" + pad(rest);
+  }
+
+  // 사이트 아이콘. 칩 렌더러는 db.js 하나만 둔다(번들 아이콘 → 라이브 파비콘 → 글자 배지
+  // 순서의 폴백을 그쪽이 이미 처리한다). 여기서는 화면마다 마크업이 갈라지지 않게 감싼다.
+  function siteChip(site, url) {
+    var name = String(site || "").trim();
+    if (!name) {
+      return "";
+    }
+    if (window.DBExplorer && window.DBExplorer.siteChipHtml) {
+      return window.DBExplorer.siteChipHtml(name, url);
+    }
+    return '<span class="site-chip">' + esc(name) + "</span>";
   }
 
   function parseStamp(value) {
@@ -283,11 +309,26 @@
   function siteEntries(live) {
     var limits = ((live && live.scheduler) || {}).siteConcurrency || {};
     var running = ((live && live.scheduler) || {}).siteRunning || {};
+    // 사이트별 소스 수와 다음 순번 — 게이지만 있으면 "0/1" 이 무슨 뜻인지 알 수 없다.
+    var counts = {};
+    ((live && live.site_counts) || []).forEach(function (row) {
+      counts[String(row.site || "").toLowerCase()] = Number(row.count) || 0;
+    });
+    var nextDue = {};
+    ((live && live.next) || []).forEach(function (row) {
+      var key = String(row.site || "").toLowerCase();
+      if (!key || nextDue[key] != null) {
+        return; // next 는 due_in 오름차순이라 첫 값이 가장 이른 순번이다
+      }
+      nextDue[key] = Number(row.due_in);
+    });
     return Object.keys(limits).sort().map(function (site) {
       return {
         site: site,
         cap: Number(limits[site]) || 0,
-        used: Number(running[site]) || 0
+        used: Number(running[site]) || 0,
+        sources: Number(counts[String(site).toLowerCase()]) || 0,
+        due: nextDue[String(site).toLowerCase()]
       };
     });
   }
@@ -310,10 +351,19 @@
     }
     box.innerHTML = rows.slice(0, 8).map(function (row) {
       var ratio = row.cap ? row.used / row.cap : 0;
-      return '<div class="home-slot">' +
-        '<span class="home-slot-site">' + esc(row.site) + "</span>" +
+      var meta = ["소스 " + fmtNumber(row.sources)];
+      meta.push(row.due == null
+        ? "다음 순번 없음"
+        : (row.due > 0 ? fmtRemaining(row.due) : "곧 시작"));
+      return '<div class="home-slot' + (row.used ? " is-busy" : "") + '"' +
+        ' data-slot-site="' + esc(row.site) + '"' +
+        ' title="' + esc(row.site) + " · 동시 실행 " + row.used + "/" + (row.cap || "∞") +
+        " · " + esc(meta.join(" · ")) + '">' +
+        '<span class="home-slot-head">' + siteChip(row.site) +
+        '<span class="home-slot-site">' + esc(row.site) + "</span></span>" +
         gauge(ratio, row.used ? "warn" : "cool") +
         '<span class="home-slot-num">' + row.used + "/" + (row.cap || "∞") + "</span>" +
+        '<span class="home-slot-meta">' + esc(meta.join(" · ")) + "</span>" +
         "</div>";
     }).join("");
   }
@@ -453,17 +503,39 @@
   }
 
   // -------------------------------------------------------- Live queue
-  function queueProgress(item) {
-    var downloaded = Math.max(0, Number(item.downloaded) || 0);
+  // --------------------------------------------------- 실행 행: 시계형 게이지
+  // 항목 수를 아는 실행은 드물다(대부분 expected=0). 그때는 서버가 "평소 소요 대비 경과"를
+  // percent 로 내려준다. 둘 다 없을 때만 무한 회전으로 떨어뜨린다 — 예전 76px 막대는
+  // 진행률도 경과도 없어서 행마다 같은 그림이었다.
+  function queueRing(item) {
     var percent = (item.percent == null) ? null : Math.max(0, Math.min(99, item.percent));
-    var label = "↓ " + downloaded + "개" + (percent == null ? "" : " · " + percent + "%");
-    var fill = percent == null
-      ? ""
-      : '<span class="queue-bar-fill" style="width:' + percent + '%"></span>';
-    return '<span class="queue-progress">' +
-      '<span class="queue-bar' + (percent == null ? " indeterminate" : "") + '">' + fill + '</span>' +
-      '<span class="queue-stat">' + label + '</span>' +
-      '</span>';
+    var indeterminate = percent == null;
+    var pct = indeterminate ? 25 : percent;
+    return '<span class="queue-ring' + (indeterminate ? " is-indeterminate" : "") +
+      '" style="--pct:' + pct + '">' +
+      (indeterminate ? "" : '<span class="queue-ring-text">' + pct + "%</span>") +
+      "</span>";
+  }
+
+  // 행 아랫줄: 받은 수 · 경과 · 남은 시간 · 평소 소요.
+  function queueFacts(item) {
+    var facts = [];
+    var downloaded = Number(item.downloaded) || 0;
+    var expected = Number(item.expected) || 0;
+    facts.push(expected ? "↓ " + downloaded + " / " + expected : "↓ " + downloaded + "개");
+    if (item.elapsed != null) {
+      facts.push({ text: fmtShortClock(item.elapsed) + " 경과", clock: true });
+    }
+    if (item.eta != null) {
+      facts.push("약 " + fmtRemaining(item.eta).replace(" 남음", "") + " 남음");
+    } else if (item.typical_seconds) {
+      facts.push("평소 " + fmtShortClock(item.typical_seconds));
+    }
+    return '<span class="queue-meta">' + facts.map(function (fact) {
+      var text = typeof fact === "string" ? fact : fact.text;
+      var attr = typeof fact === "string" ? "" : ' data-elapsed-label="1"';
+      return "<span" + attr + ">" + esc(text) + "</span>";
+    }).join("") + "</span>";
   }
 
   // 쿨다운 때문에 이번 주기를 건너뛴 항목의 해제 안내. 지연 항목이 아니면 빈 문자열.
@@ -1355,6 +1427,10 @@
         }
         loadLive();
       }, 4000);
+    }
+    // 시계 게이지는 1초마다 돈다. 서버 스냅숏(3초)만 기다리면 초침이 끊겨 보인다.
+    if (!state.clockTimer) {
+      state.clockTimer = window.setInterval(tickQueueClocks, 1000);
     }
     // 타임라인은 실행 단위 기록이라 대시보드보다 느리게 갱신해도 된다(30초).
     if (!state.activityTimer) {

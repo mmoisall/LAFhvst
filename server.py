@@ -2452,6 +2452,7 @@ def scheduler_status(limit: int = 20) -> dict:
             upcoming.append({
                 "id": source.id,
                 "name": source.name,
+                "site": source.site or "",
                 "cyc_option": source.cyc_option or 0,
                 "due_in": int(round(remaining)),
                 "interval": int(round(interval)),
@@ -2766,9 +2767,13 @@ def _build_dashboard() -> dict:
     session = _session()
     try:
         agg = models.dashboard_stats(session, days=30)
-        # 큐·순번 표시에 필요한 건 소스 이름뿐이다. 전체 source_to_dict 는 폴더 컨텍스트와
+        # 큐·순번 표시에 필요한 건 이름과 사이트뿐이다. 전체 source_to_dict 는 폴더 컨텍스트와
         # KDE 예측까지 계산해 220소스에서 400ms 가 넘고, 이 함수는 SSE 틱마다 돈다.
-        name_by_id = models.source_name_map(session)
+        brief = models.source_brief_map(session)
+        # 시계 게이지의 기준선: 실행 중인 소스의 평소 소요(초)만 있으면 된다.
+        typical = {
+            sid: models.recent_run_seconds(session, sid) for sid in sorted(_running)
+        }
     finally:
         session.close()
 
@@ -2780,13 +2785,15 @@ def _build_dashboard() -> dict:
     for sid in running_ids:
         is_running = sid in active_set
         token = _cancel_tokens.get(sid)
+        meta = brief.get(sid) or {}
         item = {
             "id": sid,
-            "name": name_by_id.get(sid) or ("소스 #%d" % sid),
+            "name": meta.get("name") or ("소스 #%d" % sid),
+            "site": meta.get("site") or "",
             "state": "running" if is_running else "queued",
             "stopping": bool(token is not None and token.cancelled),
         }
-        item.update(_queue_progress(sid, is_running))
+        item.update(_queue_progress(sid, is_running, typical.get(sid)))
         queue.append(item)
 
     # 다음 순번: 서버 스케줄러 upcoming 재사용
@@ -2809,7 +2816,9 @@ def _build_dashboard() -> dict:
         "deferred": [
             {
                 "id": row["id"],
-                "name": name_by_id.get(row["id"]) or ("소스 #%d" % row["id"]),
+                "name": (brief.get(row["id"]) or {}).get("name")
+                or ("소스 #%d" % row["id"]),
+                "site": (brief.get(row["id"]) or {}).get("site") or "",
                 "state": "deferred",
                 "wait_seconds": row["wait_seconds"],
                 "resume_at": row["resume_at"],
@@ -5159,20 +5168,40 @@ def _expected_item_count(source_id: int) -> int:
         return 0
 
 
-def _queue_progress(source_id: int, is_running: bool) -> dict:
-    """작업 큐 항목의 진행 정보(다운로드 수 + 이전 실행 기준 추정 진행률)."""
+def _queue_progress(source_id: int, is_running: bool, typical_seconds: int | None = None) -> dict:
+    """작업 큐 항목의 진행 정보.
+
+    진행률은 두 갈래로 만든다. 항목 수를 알면(``expected``·``processed``) 그 비율을,
+    모르면 **평소 소요 시간 대비 경과**를 쓴다. 후자가 없으면 화면은 무한 회전 고리로
+    떨어지므로, 이력이 있는 소스는 항상 시계가 돈다.
+    """
     progress = _progress.get(source_id) or {}
     downloaded = max(0, int(progress.get("downloaded") or 0))
     processed = max(0, int(progress.get("processed") or 0))
     expected = max(0, int(progress.get("expected") or 0))
+    started_at = progress.get("started_at")
+    elapsed = None
+    if started_at is not None and is_running:
+        elapsed = max(0, int(round((datetime.now() - started_at).total_seconds())))
     percent = None
+    eta = None
     if is_running and expected > 0 and processed > 0:
         percent = min(99, int(round(processed * 100.0 / expected)))
+        if elapsed:
+            remaining = expected - processed
+            eta = max(0, int(round(elapsed * remaining / float(processed))))
+    elif is_running and typical_seconds and typical_seconds > 0 and elapsed is not None:
+        # 이력 기반 기준선. 상한을 99 로 두어 다 끝난 실행도 "완료"로 보이지 않게 한다.
+        percent = min(99, int(round(elapsed * 100.0 / typical_seconds)))
+        eta = max(0, int(typical_seconds) - int(elapsed))
     return {
         "downloaded": downloaded,
         "processed": processed,
         "expected": expected,
         "percent": percent,
+        "elapsed": elapsed,
+        "eta": eta,
+        "typical_seconds": typical_seconds,
     }
 
 
@@ -5384,6 +5413,8 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             "skipped": 0,
             "processed": 0,
             "expected": await asyncio.to_thread(_expected_item_count, source_id),
+            # 큐 행의 시계 게이지가 경과 시간을 그린다(항목 수를 모르는 실행도 있다).
+            "started_at": started_at,
         }
         _progress[source_id] = progress
 

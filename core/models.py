@@ -2413,6 +2413,44 @@ def source_name_map(session) -> dict[int, str]:
     return {row[0]: row[1] for row in rows}
 
 
+def source_brief_map(session) -> dict[int, dict]:
+    """소스 id → {name, site}. 큐 행이 사이트 아이콘을 그릴 때 쓴다.
+
+    ``source_name_map`` 과 같은 이유로 한 쿼리만 돈다(대시보드는 3초마다 만든다).
+    """
+    rows = session.execute(select(Source.id, Source.name, Source.site)).all()
+    return {
+        int(row[0]): {"name": row[1] or "", "site": row[2] or ""} for row in rows
+    }
+
+
+def recent_run_seconds(session, source_id, limit: int = 5) -> int | None:
+    """소스의 최근 성공 실행 소요(초) 중앙값. 이력이 없으면 ``None``.
+
+    진행률(항목 수)을 모르는 실행의 시계 게이지는 \"평소 이 정도 걸린다\"를 기준선으로
+    삼는다. 평균이 아니라 중앙값이라 한 번의 이상치(시간 초과·정지)에 흔들리지 않는다.
+    """
+    rows = (
+        session.execute(
+            select(RunHistory.duration_ms)
+            .where(RunHistory.source_id == int(source_id))
+            .where(RunHistory.status == RUN_STATUS_OK)
+            .where(RunHistory.duration_ms > 0)
+            .order_by(RunHistory.finished_at.desc(), RunHistory.id.desc())
+            .limit(max(1, int(limit)))
+        )
+        .scalars()
+        .all()
+    )
+    values = sorted(int(row or 0) for row in rows if int(row or 0) > 0)
+    if not values:
+        return None
+    middle = len(values) // 2
+    if len(values) % 2:
+        return int(round(values[middle] / 1000.0))
+    return int(round((values[middle - 1] + values[middle]) / 2000.0))
+
+
 def record_upload_event(session, source_id, when=None) -> dict | None:
     """새 파일 발견 시각을 KDE 이력에 누적하고 마지막 업로드 시각을 갱신한다."""
     source = session.get(Source, source_id)

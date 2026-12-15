@@ -663,9 +663,43 @@ body.home-view .app {
 
 .home-slot {
   display: grid;
-  grid-template-columns: 76px minmax(0, 1fr) 52px;
-  gap: var(--sp-8);
+  /* 아이콘+이름 | 게이지 | 사용/상한, 그 아래 한 줄에 소스 수·다음 순번. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 52px;
+  grid-template-areas:
+    "head gauge num"
+    "meta meta meta";
+  gap: var(--sp-4) var(--sp-8);
   align-items: center;
+  padding: var(--sp-4) var(--sp-6);
+  border-radius: var(--radius-lg, var(--radius-md));
+  cursor: pointer;
+}
+
+.home-slot:hover {
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.home-slot-head {
+  grid-area: head;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+
+.home-slot-head .home-gauge,
+.home-slot > .home-gauge {
+  grid-area: gauge;
+}
+
+.home-slot-meta {
+  grid-area: meta;
+  font-size: var(--fs-3xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .home-slot-site {
@@ -675,6 +709,10 @@ body.home-view .app {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.home-slot.is-busy .home-slot-num {
+  color: var(--warn);
 }
 
 .home-slot-num {
@@ -1344,19 +1382,103 @@ body.home-view .app {
 }
 
 .queue-item {
-  display: flex;
+  display: grid;
+  grid-template-columns: var(--sz-36) minmax(0, 1fr) auto auto;
   align-items: center;
   gap: var(--sp-10);
   padding: var(--sp-8) var(--sp-10);
   background: var(--panel-2);
   border-radius: var(--radius-xl);
   font-size: var(--fs-md);
+  cursor: pointer;
+  transition: var(--tf-fade, background var(--dur-fast) var(--ease));
+}
+
+.queue-item:hover {
+  background: var(--panel-3, rgba(148, 163, 184, 0.14));
+}
+
+.queue-item:focus-visible {
+  outline: var(--bw-thick) solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* 좁은 칸에서 "진행" 이 "진 / 행" 으로 쪼개지던 문제. */
 .queue-item .badge {
   white-space: nowrap;
   flex: 0 0 auto;
+}
+
+/* 실행 중 소스의 시계형 게이지. 항목 수를 알면 그 비율, 모르면 평소 소요 대비 경과다.
+   --pct 는 서버(또는 1초 티커)가 채운다. 가운데 구멍은 ::before 로 뚫는다. */
+.queue-ring {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--sz-36);
+  height: var(--sz-36);
+  border-radius: var(--radius-full);
+  background: conic-gradient(
+    var(--accent) calc(var(--pct, 0) * 1%),
+    rgba(148, 163, 184, 0.18) 0
+  );
+  flex: none;
+}
+
+.queue-ring::before {
+  content: "";
+  position: absolute;
+  inset: var(--sz-3, 3px);
+  border-radius: var(--radius-full);
+  background: var(--panel-2);
+}
+
+.queue-ring-text {
+  position: relative;
+  font-size: var(--fs-3xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  line-height: 1;
+}
+
+/* 진행률을 모를 때는 25% 짜리 호가 돈다(멈춘 것처럼 보이지 않게). */
+.queue-ring.is-indeterminate {
+  background: conic-gradient(
+    var(--accent) 0 25%,
+    rgba(148, 163, 184, 0.18) 25% 100%
+  );
+  animation: spin var(--dur-spin) var(--ease-linear) infinite;
+}
+
+.queue-ring.is-idle {
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.queue-ring.is-idle::before {
+  display: none;
+}
+
+.queue-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2, 2px);
+  min-width: 0;
+}
+
+.queue-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+
+.queue-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-8);
+  font-size: var(--fs-2xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .mini-spinner {
@@ -1375,52 +1497,6 @@ body.home-view .app {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.queue-progress {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-6);
-  flex: 0 0 auto;
-}
-
-.queue-bar {
-  position: relative;
-  overflow: hidden;
-  width: var(--sz-76);
-  height: var(--sz-5);
-  background: var(--border);
-  border-radius: var(--radius-pill);
-}
-
-.queue-bar-fill {
-  display: block;
-  height: 100%;
-  background: var(--accent, #7dd3fc);
-  border-radius: inherit;
-  transition: width var(--dur-base) var(--ease);
-}
-
-.queue-bar.indeterminate::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 40%;
-  background: var(--accent, #7dd3fc);
-  border-radius: var(--radius-pill);
-  animation: queue-bar-slide 1.2s var(--ease-linear) infinite;
-}
-
-.queue-stat {
-  font-size: var(--fs-xs);
-  color: var(--muted, #94a3b8);
-  white-space: nowrap;
-}
-
-@keyframes queue-bar-slide {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(250%); }
 }
 
 @keyframes spin {
