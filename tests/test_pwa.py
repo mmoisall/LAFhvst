@@ -13,17 +13,27 @@ from tests.conftest import enable_remote
 MANIFEST = "/manifest.webmanifest"
 SW = "/sw.js"
 
+# `.js` 의 MIME 은 파이썬이 호스트 레지스트리(mimetypes)에서 읽어 오기 때문에 기기마다
+# 갈린다. GitHub Actions 러너는 application/javascript, 로컬 Windows 는
+# text/javascript 를 준다. 둘 다 표준 JS 타입이라 어느 쪽이든 통과시킨다.
+JS_MEDIA_TYPES = ("text/javascript", "application/javascript")
+
+
+def _is_js_media(value):
+    return any(value.startswith(media_type) for media_type in JS_MEDIA_TYPES)
+
 
 def test_pwa_assets_are_served_without_token(local_client, remote_client):
     enable_remote(local_client)
-    for path, content_type in (
-        (MANIFEST, "application/manifest+json"),
-        (SW, "text/javascript"),
-        ("/icons/icon-192.png", "image/png"),
+    for path, content_types in (
+        (MANIFEST, ("application/manifest+json",)),
+        (SW, JS_MEDIA_TYPES),
+        ("/icons/icon-192.png", ("image/png",)),
     ):
         local = local_client.get(path)
         assert local.status_code == 200, path
-        assert content_type in local.headers["content-type"], (path, local.headers)
+        served = local.headers["content-type"]
+        assert any(media_type in served for media_type in content_types), (path, local.headers)
         # 공개 자산이라 원격에서도 토큰 없이 접근할 수 있어야 한다.
         remote = remote_client.get(path)
         assert remote.status_code == 200, path
@@ -233,7 +243,7 @@ def test_install_script_is_served(local_client):
     """홈 화면 추가 배너 스크립트가 실제로 서빙되고 앱이 로드해야 한다(404 면 기능이 죽는다)."""
     response = local_client.get("/js/install.js")
     assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/javascript")
+    assert _is_js_media(response.headers["content-type"])
     assert "beforeinstallprompt" in response.text
     assert "js/install.js" in local_client.get("/").text
 
