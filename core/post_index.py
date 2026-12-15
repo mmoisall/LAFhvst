@@ -14,6 +14,8 @@ import re
 import statistics
 from datetime import datetime, timedelta
 
+from sqlalchemy import case, func, or_
+
 from . import site_url, utils
 from .models import PostIndex, select
 
@@ -33,6 +35,16 @@ DEFAULT_WEIGHTS = {
     "reply": 1.0,
     "quote": 1.0,
     "view": 0.001,
+}
+
+# 인기 랭킹 종합 점수. 반응수(사이트 내 백분위) 외에
+# 상승 속도, 소스 내 순위, 희소성, 장기 공백 후 복귀를 함께 본다.
+RANK_WEIGHTS = {
+    "reaction": 0.45,
+    "rising": 0.20,
+    "source_rank": 0.15,
+    "rarity": 0.10,
+    "return_bonus": 0.10,
 }
 
 _ID_KEYS = ("tweet_id", "id", "post_id", "illust_id", "media_id", "key", "shortcode")
@@ -84,6 +96,17 @@ _URL_TEMPLATES = {
     "twitter": "https://x.com/{author}/status/{post}",
     "pixiv": "https://www.pixiv.net/artworks/{post}",
     "bluesky": "https://bsky.app/profile/{author}",
+    # 아래는 과거 재조회 감사(post_audit.verify)가 게시물 단건을 다시 확인할 때 쓴다.
+    # 게시물 ID 만으로 열리는 URL 이어야 하므로 author 를 쓰지 않는다.
+    "e621": "https://e621.net/posts/{post}",
+    "furaffinity": "https://www.furaffinity.net/view/{post}/",
+    "danbooru": "https://danbooru.donmai.us/posts/{post}",
+    "gelbooru": "https://gelbooru.com/index.php?page=post&s=view&id={post}",
+    "sankaku": "https://sankaku.app/post/show/{post}",
+    "sankakucomplex": "https://www.sankakucomplex.com/post/show/{post}",
+    "rule34.paheal": "https://rule34.paheal.net/post/view/{post}",
+    "artstation": "https://www.artstation.com/artwork/{post}",
+    "instagram": "https://www.instagram.com/p/{post}/",
 }
 
 
@@ -114,7 +137,11 @@ def _as_text(value):
 
 
 def _parse_dt(raw):
-    """gallery-dl info 의 날짜 필드를 naive datetime 으로."""
+    """gallery-dl info 의 날짜 필드를 **로컬 naive** datetime 으로.
+
+    타임존이 붙은 값(`...Z`, `+00:00`)을 naive 로 그대로 읽으면 로컬(KST +9)과 9시간
+    어긋난다. mtime 폴백은 로컬이므로, 색인 안의 날짜를 한 기준(로컬)으로 맞춘다.
+    """
     if raw is None:
         return None
     if isinstance(raw, (int, float)):
@@ -130,6 +157,12 @@ def _parse_dt(raw):
         return None
     if text.isdigit():
         return _parse_dt(int(text))
+    try:
+        aware = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        aware = None
+    if aware is not None and aware.tzinfo is not None:
+        return aware.astimezone().replace(tzinfo=None)
     normalized = text.replace("Z", "").replace("T", " ").split("+")[0].strip()
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%Y/%m/%d %H:%M:%S"):
         try:
@@ -256,7 +289,14 @@ def _post_url(site, author, post_id):
     raw_author = _as_text(author)
     clean_author = _clean_uploader_name(raw_author)
     clean_post = _clean_uploader_name(post_id) if _is_url(post_id) else _as_text(post_id)
-    template = _URL_TEMPLATES.get((site or "").lower())
+    site_key = (site or "").lower()
+    # X의 숫자 author는 내부 user_id다. x.com/<id>/status/<post>는 프로필이
+    # 아니므로 게시물 단독 URL(/i/web/status/<post>)로 보낸다.
+    if site_key == "twitter" and (not clean_author or clean_author.isdigit()):
+        if not clean_post:
+            return None
+        return "https://x.com/i/web/status/%s" % clean_post
+    template = _URL_TEMPLATES.get(site_key)
     if not template:
         return raw_author if _is_url(raw_author) else None
     try:
@@ -265,10 +305,22 @@ def _post_url(site, author, post_id):
         return None
 
 
+def post_url(site, author, post_id):
+    """게시물 상세 URL. 과거 재조회 감사(post_audit)의 verify 단계가 쓴다."""
+    return _post_url(site, author, post_id)
+
+
 def _clean_post_url(url, site=None, author=None, post_id=None):
     text = _as_text(url)
     if not text:
         return _post_url(site, author, post_id)
+    bad_twitter = re.search(
+        r"^https?://(?:www\.)?(?:twitter|x)\.com/\d+/status/(\d+)",
+        text,
+        re.IGNORECASE,
+    )
+    if bad_twitter:
+        return "https://x.com/i/web/status/%s" % bad_twitter.group(1)
     nested = re.search(r"^https?://[^/]+/.+?(https?://.+)$", text, re.IGNORECASE)
     if nested:
         inner = nested.group(1)
@@ -294,6 +346,24 @@ def _row_engagement(row, weights):
     return _engagement(
         {field: getattr(row, field, 0) or 0 for field in _METRIC_KEYS}, weights
     )
+
+
+def engagement_getter(weights):
+    """행 → 반응 점수 접근자. 한 요청 안에서 같은 행을 다시 계산하지 않는다.
+
+    백분위·정렬·직렬화가 각각 같은 행의 점수를 구해, 창 하나에 1천 행이면 계산이
+    1만 번을 넘었다. 접근자를 섹션들이 공유하면 행당 한 번으로 끝난다.
+    """
+    values = {}
+
+    def get(row):
+        value = values.get(row.id)
+        if value is None:
+            value = _row_engagement(row, weights)
+            values[row.id] = value
+        return value
+
+    return get
 
 
 def _post_from_media(path, rel, name, info, source):
@@ -352,6 +422,10 @@ def _post_from_media(path, rel, name, info, source):
 
     post_url = _clean_post_url(post_url, site, uploader_name or uploader_key, post_id)
 
+    # 태그로 등급을 알 수 있으면 색인 시점에 채운다(부루 rating:*·R-18·nsfw 등).
+    # 근거가 없으면 None 으로 두고, API 확인값은 _apply 가 덮지 않고 보존한다.
+    from .artists import infer_post_rating
+
     return {
         "site": site or "unknown",
         "uploader_key": uploader_key or uploader_name or "",
@@ -365,7 +439,11 @@ def _post_from_media(path, rel, name, info, source):
         "counts": counts,
         "has_engagement": has_engagement,
         "sensitive": sensitive,
+        "rating": infer_post_rating(tags),
         "media_rel": rel,
+        # 한 게시물의 모든 미디어(다중 이미지). 색인은 media_rel(첫 파일)만 저장하지만
+        # 감사(post_audit)는 소실 게시물의 파일을 전부 [DELETED] 로 옮겨야 한다.
+        "media_rels": [rel],
         "origin": origin,
     }
 
@@ -391,11 +469,13 @@ def iter_source_posts(directory, source):
             existing = posts.get(key)
             if existing is not None:
                 existing["media_count"] += 1
+                existing["media_rels"].append(rel)
                 if not existing.get("media_rel"):
                     existing["media_rel"] = rel
                 if existing["origin"] != "metadata" and entry["origin"] == "metadata":
                     posts[key] = entry
                     entry["media_count"] = existing["media_count"]
+                    entry["media_rels"] = existing["media_rels"]
                 continue
             posts[key] = entry
     return list(posts.values())
@@ -413,17 +493,37 @@ def _apply(row, post):
     for field, value in post["counts"].items():
         setattr(row, field, value)
     row.has_engagement = post["has_engagement"]
-    row.sensitive = post["sensitive"]
+    # 파일 재색인은 API 로 확인한 등급·민감 표시를 지우지 않는다.
+    row.sensitive = bool(row.sensitive or post["sensitive"])
+    row.rating = row.rating or post.get("rating")
     row.media_rel = post["media_rel"]
     row.origin = post["origin"]
 
 
 # ------------------------------------------------------------------- indexing
-def refresh_source(session, source, prune=True):
-    """소스 하나를 (재)색인한다. source 는 ``models.source_to_dict`` 결과."""
+def scan_source(source) -> list[dict]:
+    """소스 디렉터리를 훑어 게시물 dict 목록을 만든다(파일 I/O, DB 불필요).
+
+    색인 호출자는 이 스캔을 **세션 밖**에서 수행해야 한다. 스캔이 세션 안에서 돌면
+    큰 라이브러리에서 커넥션을 수 분간 쥐어 풀을 고갈시킨다.
+    """
+    return iter_source_posts(source.get("download_directory"), source)
+
+
+def refresh_source(session, source, prune=True, posts=None):
+    """소스 하나를 (재)색인한다. source 는 ``models.source_to_dict`` 결과.
+
+    ``posts`` 를 주면 디렉터리 스캔을 생략한다(``scan_source`` 결과 재사용).
+    """
     source_id = source.get("id")
     directory = source.get("download_directory")
-    posts = iter_source_posts(directory, source)
+    if posts is None:
+        posts = scan_source(source)
+    # 디렉터리가 없으면 "게시물이 0개"가 아니라 "아직 못 봤다"이다. 드라이브 문자 변경·
+    # 폴더 이름 변경·일시적 경로 불일치로 색인이 통째로 지워지면 안 되므로 prune 을 건너뛴다.
+    directory_missing = not directory or not os.path.isdir(directory)
+    if directory_missing:
+        prune = False
 
     def _key(post):
         site = post["site"]
@@ -497,16 +597,29 @@ def refresh_source(session, source, prune=True):
         "updated": updated,
         "skipped": skipped,
         "removed": removed,
+        # 디렉터리를 못 봐서 정리를 건너뛴 경우 호출측이 경고를 남길 수 있게 알린다.
+        "prune_skipped": "directory_missing" if directory_missing else None,
     }
 
 
-def refresh_all(session, sources=None, prune=True):
-    """모든 소스를 (재)색인한다."""
-    from . import models
+def refresh_sources(sources, prune=True, session_factory=None) -> dict:
+    """여러 소스를 (재)색인한다. 스캔은 세션 밖, 쓰기만 소스별 짧은 세션에서 한다.
 
-    if sources is None:
-        sources = models.list_all_sources(session)
-    results = [refresh_source(session, source, prune=prune) for source in sources]
+    전체 재색인(수백 소스)이 세션 하나를 오래 쥐면 커넥션 풀이 마르므로,
+    소스마다 세션을 열고 닫는다.
+    """
+    if session_factory is None:
+        from .database import get_session
+
+        session_factory = get_session
+    results = []
+    for source in sources:
+        posts = scan_source(source)
+        session = session_factory()
+        try:
+            results.append(refresh_source(session, source, prune=prune, posts=posts))
+        finally:
+            session.close()
     return {
         "sources": len(results),
         "created": sum(item["created"] for item in results),
@@ -517,6 +630,12 @@ def refresh_all(session, sources=None, prune=True):
 
 
 # -------------------------------------------------------------------- queries
+def window_rows(session, days=30, site=None, include_sensitive=False, query=None):
+    """기간 창의 색인 행. `recommendations` 는 섹션마다 같은 창을 다시 스캔하지 않고
+    이 함수로 한 번만 읽어 각 섹션에 넘긴다(예전에는 5~6회 전체 스캔)."""
+    return _window_rows(session, days, site, include_sensitive, query)
+
+
 def _window_rows(session, days, site=None, include_sensitive=False, query=None):
     statement = select(PostIndex)
     if days and days > 0:
@@ -566,23 +685,23 @@ def weights_from_settings(settings):
     return weights
 
 
-def _normalized_scores(rows, weights):
+def _normalized_scores(rows, weights, engagement=None):
     """(site, 기간) 내 engagement 백분위 점수(0..1)."""
+    engagement = engagement or engagement_getter(weights)
     grouped = {}
     for row in rows:
         grouped.setdefault(row.site or "", []).append(row)
     scores = {}
     for items in grouped.values():
-        values = sorted({_row_engagement(item, weights) for item in items})
-        rank = {value: index for index, value in enumerate(values)}
-        span = len(values) - 1
-        for item in items:
-            value = _row_engagement(item, weights)
-            scores[item.id] = (rank[value] / span) if span else 1.0
+        values = {item.id: engagement(item) for item in items}
+        ranks = {value: index for index, value in enumerate(sorted(set(values.values())))}
+        span = len(ranks) - 1
+        for item_id, value in values.items():
+            scores[item_id] = (ranks[value] / span) if span else 1.0
     return scores
 
 
-def _source_meta_map(session):
+def source_meta_map(session):
     """source_id -> {'folder_name': str} 매핑을 조회한다(실패 시 빈 dict)."""
     if session is None:
         return {}
@@ -621,7 +740,7 @@ def _source_meta_map(session):
     return result
 
 
-def _row_to_dict(row, score=None, engagement=None, folder_name=None):
+def _row_to_dict(row, score=None, engagement=None, folder_name=None, rank_score=None, ranking=None):
     clean_key = _clean_uploader_name(row.uploader_key, row.uploader_name)
     clean_name = _clean_uploader_name(row.uploader_name, clean_key)
     clean_url = _clean_post_url(
@@ -652,6 +771,8 @@ def _row_to_dict(row, score=None, engagement=None, folder_name=None):
         "sensitive": bool(row.sensitive),
         "origin": row.origin,
         "score": round(score, 4) if score is not None else None,
+        "rank_score": round(rank_score, 4) if rank_score is not None else None,
+        "ranking": ranking or {},
         "thumbnail": "/api/posts/%d/thumbnail" % row.id,
     }
 
@@ -665,15 +786,19 @@ def _sort_recent(rows):
 
 
 def section_recent(
-    session, days=30, limit=24, site=None, include_sensitive=False, query=None, weights=None
+    session, days=30, limit=24, site=None, include_sensitive=False, query=None, weights=None,
+    rows=None, meta_map=None, engagement=None,
 ):
     weights = weights or DEFAULT_WEIGHTS
-    meta_map = _source_meta_map(session)
-    rows = _sort_recent(_window_rows(session, days, site, include_sensitive, query))
+    meta_map = source_meta_map(session) if meta_map is None else meta_map
+    engagement = engagement or engagement_getter(weights)
+    rows = _sort_recent(
+        window_rows(session, days, site, include_sensitive, query) if rows is None else rows
+    )
     return [
         _row_to_dict(
             row,
-            engagement=_row_engagement(row, weights),
+            engagement=engagement(row),
             folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
         )
         for row in rows[:limit]
@@ -681,13 +806,19 @@ def section_recent(
 
 
 def section_fresh_drops(
-    session, days=30, limit=6, site=None, include_sensitive=False, query=None, weights=None
+    session, days=30, limit=6, site=None, include_sensitive=False, query=None, weights=None,
+    rows=None, meta_map=None, engagement=None,
 ):
     """내 소스 새 글: 소스별 최신 수집 게시물을 중복 없이 우선 추출한다."""
     weights = weights or DEFAULT_WEIGHTS
-    meta_map = _source_meta_map(session)
-    rows = _sort_recent(_window_rows(session, days, site, include_sensitive, query))
-    scores = _normalized_scores([r for r in rows if r.has_engagement], weights)
+    meta_map = source_meta_map(session) if meta_map is None else meta_map
+    engagement = engagement or engagement_getter(weights)
+    rows = _sort_recent(
+        window_rows(session, days, site, include_sensitive, query) if rows is None else rows
+    )
+    scores = _normalized_scores(
+        [r for r in rows if r.has_engagement], weights, engagement=engagement
+    )
     picked = []
     seen_sources = set()
     overflow = []
@@ -706,31 +837,171 @@ def section_fresh_drops(
         _row_to_dict(
             row,
             score=scores.get(row.id) if row.has_engagement else None,
-            engagement=_row_engagement(row, weights),
+            engagement=engagement(row),
             folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
         )
         for row in picked[:limit]
     ]
 
 
+def _percentile_groups(rows, key_fn, value_fn):
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(key_fn(row), []).append(row)
+    result = {}
+    for items in grouped.values():
+        values = {item.id: value_fn(item) for item in items}
+        ranks = {value: index for index, value in enumerate(sorted(set(values.values())))}
+        span = len(ranks) - 1
+        for item_id, value in values.items():
+            result[item_id] = (ranks[value] / span) if span else 1.0
+    return result
+
+
+def _previous_post_rows(session, rows, site=None, include_sensitive=False, query=None):
+    """`rows` 에 등장하는 업로더들의 게시물 시각만 (id, site, uploader, posted_at) 로 읽는다.
+
+    `return_bonus`(같은 업로더의 직전 게시물과의 공백)를 계산하려면 창 **밖**의 게시물도
+    필요하다. 예전에는 전체 색인(6.5만행)을 ORM 엔티티로 hydrate 했다(1.2초, 요청의 70%).
+    필요한 업로더로 SQL 에서 좁히면 같은 의미를 유지하면서 수십 배 싸다.
+    """
+    keys = {row.uploader_key or "" for row in rows}
+    names = {row.uploader_name or "" for row in rows}
+    sites = {row.site or "" for row in rows}
+    columns = (
+        PostIndex.id,
+        PostIndex.site,
+        PostIndex.uploader_key,
+        PostIndex.uploader_name,
+        PostIndex.posted_at,
+    )
+    statement = select(*columns)
+    if site:
+        statement = statement.where(PostIndex.site == site)
+    if not include_sensitive:
+        statement = statement.where(PostIndex.sensitive.is_(False))
+    # SQLite 바인딩 상한(999)을 넘지 않게, 업로더가 너무 많으면 필터를 포기한다.
+    if len(keys) + len(names) + len(sites) <= 900:
+        if "" in sites:
+            statement = statement.where(
+                or_(PostIndex.site.in_(sites), PostIndex.site.is_(None))
+            )
+        else:
+            statement = statement.where(PostIndex.site.in_(sites))
+        statement = statement.where(
+            or_(
+                PostIndex.uploader_key.in_(keys),
+                PostIndex.uploader_name.in_(names),
+            )
+        )
+    return session.execute(statement).all()
+
+
+def _popular_breakdown(
+    session, rows, weights, site=None, include_sensitive=False, query=None, engagement=None,
+):
+    """인기 게시물의 종합 랭킹 구성요소.
+
+    - reaction: 사이트 내 반응(engagement) 백분위
+    - rising: 게시 후 경과 시간 대비 반응 속도(engagement/hour) 백분위
+    - source_rank: 같은 소스 안에서의 반응 백분위
+    - rarity: 같은 업로더가 기간 내 올린 게시물 수가 적을수록 높음
+    - return_bonus: 같은 업로더의 직전 게시물과 30일 이상 공백이면 1.0
+    """
+    if not rows:
+        return {}
+    engagement = engagement or engagement_getter(weights)
+    reaction = _normalized_scores(rows, weights, engagement=engagement)
+    now = datetime.now()
+
+    def _age_hours(row):
+        if not row.posted_at:
+            return 24.0
+        return max(1.0, (now - row.posted_at).total_seconds() / 3600.0)
+
+    rising = _percentile_groups(
+        rows,
+        lambda row: row.site or "",
+        lambda row: engagement(row) / _age_hours(row),
+    )
+    source_rank = _percentile_groups(
+        rows,
+        lambda row: row.source_id if row.source_id is not None else ((row.site or ""), row.uploader_key or ""),
+        engagement,
+    )
+
+    uploader_counts = {}
+    for row in rows:
+        key = (row.site or "", row.uploader_key or row.uploader_name or "")
+        uploader_counts[key] = uploader_counts.get(key, 0) + 1
+    max_count = max(uploader_counts.values(), default=1)
+
+    all_rows = _previous_post_rows(session, rows, site, include_sensitive, query)
+    dates = {}
+    for row in all_rows:
+        key = (row.site or "", row.uploader_key or row.uploader_name or "")
+        if row.posted_at:
+            dates.setdefault(key, []).append((row.posted_at, row.id))
+    for values in dates.values():
+        values.sort()
+    previous = {}
+    for key, values in dates.items():
+        for index, (posted, row_id) in enumerate(values):
+            previous[row_id] = values[index - 1][0] if index else None
+
+    result = {}
+    for row in rows:
+        key = (row.site or "", row.uploader_key or row.uploader_name or "")
+        count = uploader_counts.get(key, 1)
+        rarity = 1.0 - ((count - 1) / max(1, max_count - 1))
+        prev = previous.get(row.id)
+        gap_days = ((row.posted_at - prev).total_seconds() / 86400.0) if (prev and row.posted_at) else 0.0
+        return_bonus = min(1.0, max(0.0, gap_days / 30.0))
+        parts = {
+            "reaction": round(reaction.get(row.id, 0.0), 4),
+            "rising": round(rising.get(row.id, 0.0), 4),
+            "source_rank": round(source_rank.get(row.id, 0.0), 4),
+            "rarity": round(rarity, 4),
+            "return_bonus": round(return_bonus, 4),
+        }
+        total = sum(parts[key_name] * weight for key_name, weight in RANK_WEIGHTS.items())
+        parts["total"] = round(total, 4)
+        result[row.id] = parts
+    return result
+
+
 def section_popular(
     session, days=30, limit=24, min_engagement=0, site=None,
-    include_sensitive=False, query=None, weights=None,
+    include_sensitive=False, query=None, weights=None, window=None,
+    meta_map=None, engagement=None,
 ):
     weights = weights or DEFAULT_WEIGHTS
-    meta_map = _source_meta_map(session)
-    rows = [row for row in _window_rows(session, days, site, include_sensitive, query) if row.has_engagement]
-    rows = [row for row in rows if _row_engagement(row, weights) >= float(min_engagement or 0)]
-    scores = _normalized_scores(rows, weights)
+    meta_map = source_meta_map(session) if meta_map is None else meta_map
+    engagement = engagement or engagement_getter(weights)
+    source_rows = window_rows(session, days, site, include_sensitive, query) if window is None else window
+    rows = [row for row in source_rows if row.has_engagement]
+    rows = [row for row in rows if engagement(row) >= float(min_engagement or 0)]
+    scores = _normalized_scores(rows, weights, engagement=engagement)
+    breakdown = _popular_breakdown(
+        session, rows, weights, site=site, include_sensitive=include_sensitive, query=query,
+        engagement=engagement,
+    )
     rows.sort(
-        key=lambda row: (scores.get(row.id, 0.0), _row_engagement(row, weights)), reverse=True
+        key=lambda row: (
+            (breakdown.get(row.id) or {}).get("total", 0.0),
+            scores.get(row.id, 0.0),
+            engagement(row),
+        ),
+        reverse=True,
     )
     return [
         _row_to_dict(
             row,
             scores.get(row.id, 0.0),
-            _row_engagement(row, weights),
+            engagement(row),
             folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
+            rank_score=(breakdown.get(row.id) or {}).get("total"),
+            ranking=breakdown.get(row.id),
         )
         for row in rows[:limit]
     ]
@@ -738,11 +1009,13 @@ def section_popular(
 
 def section_rare_uploaders(
     session, days=30, limit=12, rare_max_posts=3, rare_min_gap_hours=168,
-    site=None, include_sensitive=False, query=None, weights=None,
+    site=None, include_sensitive=False, query=None, weights=None, rows=None,
+    meta_map=None, engagement=None,
 ):
     weights = weights or DEFAULT_WEIGHTS
-    meta_map = _source_meta_map(session)
-    rows = _window_rows(session, days, site, include_sensitive, query)
+    meta_map = source_meta_map(session) if meta_map is None else meta_map
+    engagement = engagement or engagement_getter(weights)
+    rows = window_rows(session, days, site, include_sensitive, query) if rows is None else rows
     grouped = {}
     for row in rows:
         clean_key = _clean_uploader_name(row.uploader_key, row.uploader_name) or "?"
@@ -761,7 +1034,7 @@ def section_rare_uploaders(
         is_rare = posts_in_range <= int(rare_max_posts or 0) or (
             gap_median is not None and gap_median >= float(rare_min_gap_hours or 0)
         )
-        best = max(items, key=lambda row: _row_engagement(row, weights))
+        best = max(items, key=engagement)
         recent_items = _sort_recent(items)[:3]
         clean_names = [
             _clean_uploader_name(row.uploader_name, row.uploader_key)
@@ -783,14 +1056,14 @@ def section_rare_uploaders(
                 "thumbnail": "/api/posts/%d/thumbnail" % best.id,
                 "best": _row_to_dict(
                     best,
-                    engagement=_row_engagement(best, weights),
+                    engagement=engagement(best),
                     folder_name=src_meta.get("folder_name"),
                 ),
                 "recent_thumbs": ["/api/posts/%d/thumbnail" % row.id for row in recent_items],
                 "recent_posts": [
                     _row_to_dict(
                         row,
-                        engagement=_row_engagement(row, weights),
+                        engagement=engagement(row),
                         folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
                     )
                     for row in recent_items
@@ -812,19 +1085,103 @@ def section_rare_uploaders(
     return target[:limit]
 
 
-def stats(session, days=30):
-    total = session.execute(select(PostIndex)).scalars().all()
-    rows = _window_rows(session, days)
-    with_engagement = sum(1 for row in rows if row.has_engagement)
-    sites = {}
+def section_collections(
+    session, days=30, group_limit=8, posts_per_group=10, site=None,
+    include_sensitive=False, query=None, weights=None, rows=None,
+    meta_map=None, engagement=None,
+):
+    """폴더·태그(테마)별 묶음. 각 묶음은 최신/반응 순 게시물을 가진다."""
+    weights = weights or DEFAULT_WEIGHTS
+    meta_map = source_meta_map(session) if meta_map is None else meta_map
+    engagement = engagement or engagement_getter(weights)
+    rows = window_rows(session, days, site, include_sensitive, query) if rows is None else rows
+    # 행을 먼저 묶고, 각 묶음의 상위 N개만 dict 로 만든다. 예전에는 6만여 행을 전부
+    # `_row_to_dict`(json.loads + URL 정규화)로 변환한 뒤 묶어서 1초 이상 걸렸다.
+    folders = {}
+    themes = {}
     for row in rows:
-        sites[row.site or "?"] = sites.get(row.site or "?", 0) + 1
-    last = max((row.indexed_at for row in total if row.indexed_at), default=None)
+        folder_name = (meta_map.get(row.source_id) or {}).get("folder_name") or ""
+        if folder_name:
+            folders.setdefault(folder_name, []).append(row)
+        for tag in json.loads(row.tags or "[]"):
+            clean = _as_text(tag).lstrip("#")
+            if clean:
+                themes.setdefault(clean, []).append(row)
+
+    def _pack(kind, mapping, minimum):
+        groups = []
+        for title, items in mapping.items():
+            unique = {}
+            for row in items:
+                unique[row.id] = row
+            values = list(unique.values())
+            values.sort(
+                key=lambda row: (
+                    engagement(row),
+                    row.posted_at or datetime.min,
+                ),
+                reverse=True,
+            )
+            if len(values) < minimum:
+                continue
+            groups.append({
+                "kind": kind,
+                "title": title,
+                "count": len(values),
+                "posts": [
+                    _row_to_dict(
+                        row,
+                        engagement=engagement(row),
+                        folder_name=(meta_map.get(row.source_id) or {}).get("folder_name"),
+                    )
+                    for row in values[:posts_per_group]
+                ],
+            })
+        groups.sort(key=lambda group: (group["count"], group["title"]), reverse=True)
+        return groups[:group_limit]
+
+    folder_groups = _pack("folder", folders, 1)
+    theme_groups = _pack("theme", themes, 2)
+    if not theme_groups:
+        theme_groups = _pack("theme", themes, 1)
+    return {"folders": folder_groups, "themes": theme_groups}
+
+
+def stats(session, days=30):
+    """색인 통계.
+
+    예전에는 `select(PostIndex)` 로 6만여 행을 전부 hydrate 해 개수·출처 수·최근 시각을
+    파이썬에서 셌다(1.5초, 66k행). 지금은 전부 SQL 집계다.
+    """
+    total = session.execute(select(func.count()).select_from(PostIndex)).scalar_one()
+    indexed_sources = session.execute(
+        select(func.count(func.distinct(PostIndex.source_id)))
+    ).scalar_one()
+    last = session.execute(select(func.max(PostIndex.indexed_at))).scalar_one()
+
+    window = select(
+        func.count(),
+        func.sum(case((PostIndex.has_engagement.is_(True), 1), else_=0)),
+    ).where(PostIndex.sensitive.is_(False))
+    by_site = select(PostIndex.site, func.count()).where(PostIndex.sensitive.is_(False))
+    if days and days > 0:
+        start = datetime.now() - timedelta(days=int(days))
+        window = window.where(PostIndex.posted_at.is_not(None)).where(
+            PostIndex.posted_at >= start
+        )
+        by_site = by_site.where(PostIndex.posted_at.is_not(None)).where(
+            PostIndex.posted_at >= start
+        )
+    window_posts, window_engagement = session.execute(window).one()
+    sites = {
+        (site or "?"): int(count)
+        for site, count in session.execute(by_site.group_by(PostIndex.site)).all()
+    }
     return {
-        "indexed_posts": len(total),
-        "window_posts": len(rows),
-        "window_with_engagement": with_engagement,
-        "indexed_sources": len({row.source_id for row in total if row.source_id}),
+        "indexed_posts": int(total or 0),
+        "window_posts": int(window_posts or 0),
+        "window_with_engagement": int(window_engagement or 0),
+        "indexed_sources": int(indexed_sources or 0),
         "sites": dict(sorted(sites.items(), key=lambda kv: kv[1], reverse=True)),
         "last_indexed_at": last.isoformat() if last else None,
     }

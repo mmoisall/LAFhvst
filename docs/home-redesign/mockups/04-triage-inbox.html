@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>홈 재구성안 04 · 예외 우선</title>
+<link rel="stylesheet" href="assets/mock.css">
+<style>
+  /* ---- proposal 04: triage inbox --------------------------------------- */
+  .triage {
+    display: grid;
+    grid-template-columns: minmax(0, 2.2fr) minmax(270px, 0.85fr);
+    gap: 16px;
+    align-items: start;
+  }
+
+  .banner {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1px;
+    background: var(--border);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    margin-bottom: 16px;
+  }
+
+  .banner .cell {
+    background: var(--panel);
+    padding: 14px 16px;
+    display: grid;
+    gap: 3px;
+    cursor: pointer;
+  }
+
+  .banner .cell:hover { background: var(--panel-2); }
+  .banner .k { font-size: 10px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted-dim); }
+  .banner .v { font-family: var(--font-mono); font-size: 26px; font-weight: 700; line-height: 1.05; }
+  .banner .v.zero { color: var(--muted-dim); }
+  .banner .v.bad { color: #fca5a5; }
+  .banner .d { font-size: 10px; color: var(--muted-dim); }
+
+  .inbox-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
+  }
+
+  .inbox-head .bulk { display: flex; gap: 6px; }
+
+  .item {
+    display: grid;
+    grid-template-columns: 3px 92px minmax(0, 1fr) auto;
+    gap: 12px;
+    align-items: center;
+    padding: 11px 12px;
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-md);
+    background: var(--panel-3);
+    margin-bottom: 7px;
+  }
+
+  .item .sev { align-self: stretch; border-radius: 2px; background: var(--muted-dim); }
+  .item.sev-err .sev { background: var(--danger); }
+  .item.sev-warn .sev { background: var(--warn); }
+  .item.sev-info .sev { background: var(--info); }
+
+  .item .kind {
+    font-size: 10px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+
+  .item .main { display: grid; gap: 3px; min-width: 0; }
+
+  .item .who {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    min-width: 0;
+  }
+
+  .item .who .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .item .why { font-size: 11px; color: var(--muted-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .item .acts { display: flex; gap: 5px; }
+
+  .item.dim-row { opacity: 0.65; }
+
+  .inbox-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    background: var(--panel-3);
+    border: 1px dashed var(--border);
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 4px;
+  }
+
+  .ready {
+    display: grid;
+    gap: 8px;
+    padding: 16px;
+    border-radius: var(--radius-md);
+    border: 1px solid rgba(34, 197, 94, 0.28);
+    background: rgba(34, 197, 94, 0.07);
+    margin-bottom: 14px;
+  }
+
+  .ready .h { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 650; }
+  .ready .s { font-size: 11px; color: var(--muted); }
+
+  .rail-col { display: grid; gap: 12px; position: sticky; top: 66px; }
+
+  .hist {
+    display: grid;
+    gap: 7px;
+  }
+
+  .hist .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    padding: 5px 0;
+    border-bottom: 1px solid rgba(38, 51, 73, 0.4);
+  }
+
+  .hist .row:last-child { border-bottom: 0; }
+  .hist .v { font-family: var(--font-mono); font-size: 13px; }
+
+  .progress-line { display: grid; gap: 5px; }
+  .progress-line .t { display: flex; justify-content: space-between; font-size: 11px; }
+
+  .done-strip {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 16px;
+    padding: 10px 16px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-soft);
+    background: var(--panel);
+  }
+
+  .done-strip b { color: var(--text); font-family: var(--font-mono); font-weight: 600; }
+
+  @media (max-width: 1080px) {
+    .triage { grid-template-columns: minmax(0, 1fr); }
+    .rail-col { position: static; }
+    .banner { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+
+  @media (max-width: 640px) {
+    .item { grid-template-columns: 3px minmax(0, 1fr); }
+    .item .kind, .item .acts { display: none; }
+  }
+</style>
+</head>
+<body>
+<header class="chrome">
+  <span class="brand">LAFhvst</span>
+  <nav>
+    <span class="on">Home</span><span>DB</span><span>Profiles</span><span>Rules</span>
+    <span>Log</span><span>Friend</span><span>Settings</span>
+  </nav>
+  <span class="proposal-tag"><span class="idx">04</span><b>예외 우선</b> · 개입 중심</span>
+</header>
+
+<main class="page">
+  <div class="page-head">
+    <div>
+      <h1>예외 우선</h1>
+      <p class="thesis">
+        홈을 "할 일"로 정의한다. 중단된 소스 · 미해결 에러 · 쿨다운만 올리고, 정상 동작은
+        한 줄로 접는다. 처리할 것이 없으면 초록 카드 하나로 끝난다.
+        소스가 200개를 넘어 개별 확인이 불가능한 규모에서, 방치된 실패만 남기지 않기 위한 구조.
+      </p>
+    </div>
+    <span class="stamp" id="stamp"></span>
+  </div>
+
+  <div class="banner" id="banner"></div>
+
+  <div class="triage">
+    <section class="panel">
+      <div class="inbox-head">
+        <div class="panel-head" style="margin:0">
+          <h2>개입 필요</h2>
+        </div>
+        <div class="bulk">
+          <button class="btn sm ghost" type="button">선택 무시</button>
+          <button class="btn sm" type="button">일괄 재조회</button>
+          <button class="btn sm" type="button">로그 열기</button>
+        </div>
+      </div>
+      <div id="inbox"></div>
+      <div class="inbox-foot" id="inboxFoot"></div>
+    </section>
+
+    <div class="rail-col">
+      <section class="panel tight">
+        <div class="panel-head">
+          <h2>돌아가는 중</h2>
+          <span class="dot live"></span>
+        </div>
+        <div class="hist" id="runningRail"></div>
+      </section>
+
+      <section class="panel tight">
+        <div class="panel-head">
+          <h2>처리 기록</h2>
+          <span class="aside" id="histMeta"></span>
+        </div>
+        <div class="hist" id="resolveHist"></div>
+      </section>
+
+      <section class="panel tight">
+        <div class="panel-head">
+          <h2>과거 재조회 감사</h2>
+          <span class="aside" id="auditMeta"></span>
+        </div>
+        <div class="progress-line" id="audit"></div>
+      </section>
+    </div>
+  </div>
+
+  <div class="done-strip" id="doneStrip"></div>
+
+  <p class="mock-note">
+    <span><b>데이터</b> 실행 중인 앱에서 캡처한 실측값 (중단 소스 20 · 에러 2 · 쿨다운 1)</span>
+    <span><b>재구성 축</b> 개입 대상 우선 · 유형별 배지 · 일괄 처리 · 정상은 한 줄로 접기</span>
+    <span><b>포기한 것</b> 추이 · 핫 갤러리 · 히트맵</span>
+  </p>
+</main>
+
+<script src="assets/snapshot.js"></script>
+<script src="assets/common.js"></script>
+<script>
+(function () {
+  "use strict";
+  var S = window.Mock.S;
+  var M = window.Mock;
+  var sched = S.scheduler || {};
+  var lib = S.library;
+
+  document.getElementById("stamp").textContent =
+    "snapshot " + S.generatedAt.replace("T", " ").slice(0, 16);
+
+  // ---- inbox items -------------------------------------------------------
+  var attention = S.attention || [];
+  var deleted = attention.filter(function (row) { return row.status === "DELETED"; });
+  var ended = attention.filter(function (row) { return row.status === "ENDED"; });
+  var errored = attention.filter(function (row) { return row.run === "error"; });
+  var cooling = (S.profiles || []).filter(function (row) { return (row.cooldown_seconds || 0) > 0; });
+
+  var items = [];
+  var seen = {};
+  function push(item, key) {
+    if (seen[key]) {
+      return;
+    }
+    seen[key] = true;
+    items.push(item);
+  }
+
+  var errorShown = 0;
+  attention.forEach(function (row) {
+    if (row.run !== "error" || errorShown >= 4) {
+      return;
+    }
+    errorShown += 1;
+    push({
+      sev: "err",
+      kind: "수집 실패",
+      site: row.site,
+      name: row.name,
+      why: [
+        row.status !== "ACTIVE" ? "상태 " + row.status : "",
+        row.last ? "마지막 성공 " + M.rel(row.last) : "성공 기록 없음",
+        row.files ? M.num(row.files) + "개 보관" : ""
+      ].filter(Boolean).join(" · "),
+      acts: ["재조회", "무시"]
+    }, row.site + "|" + row.name);
+  });
+  cooling.slice(0, 2).forEach(function (row) {
+    push({
+      sev: "warn",
+      kind: "쿨다운",
+      site: row.site,
+      name: row.name || "프로파일 " + row.id,
+      why: M.duration(row.cooldown_seconds) + " 남음 · 한도 " + M.num(row.learned_capacity) +
+        " · 마지막 오류 " + (row.last_error_kind || "-"),
+      acts: ["프로파일", "해제"]
+    }, "profile|" + row.id);
+  });
+  (S.alerts || []).slice(0, 3).forEach(function (alert) {
+    var context = alert.context || {};
+    push({
+      sev: alert.level === "ERROR" ? "err" : "warn",
+      kind: "알림",
+      name: context.name || alert.id,
+      why: String(alert.message || "") + " · " + M.rel(alert.last_at),
+      acts: ["로그", "무시"]
+    }, "alert|" + alert.id);
+  });
+  attention.forEach(function (row) {
+    if (row.status === "ENDED") {
+      push({
+        sev: "info",
+        kind: "종료",
+        site: row.site,
+        name: row.name,
+        why: "운영 종료 표시 · " + M.num(row.files) + "개 보관",
+        acts: ["보관", "삭제"]
+      }, row.site + "|" + row.name);
+      return;
+    }
+    push({
+      sev: "info",
+      kind: "원격 소실",
+      site: row.site,
+      name: row.name,
+      why: "계정/목록에서 사라짐 · " + (row.files ? M.num(row.files) + "개 보관 유지" : "보관 없음") +
+        " · 마지막 성공 " + (row.last ? M.rel(row.last) : "없음"),
+      acts: ["확인", "정리"]
+    }, row.site + "|" + row.name);
+  });
+
+  function uniqueBy(rows) {
+    var keys = {};
+    rows.forEach(function (row) { keys[row.site + "|" + row.name] = true; });
+    return Object.keys(keys).length;
+  }
+
+  var pending = uniqueBy(deleted) + uniqueBy(ended) + cooling.length;
+
+  // ---- banner ------------------------------------------------------------
+  M.mount("#banner", [
+    {
+      k: "중단·소실 소스",
+      v: deleted.length + ended.length,
+      d: "삭제 " + deleted.length + " · 종료 " + ended.length,
+      cls: ""
+    },
+    { k: "미해결 에러", v: S.errors, d: "로그 열림 " + S.logs.open + "건", cls: S.errors ? "bad" : "zero" },
+    { k: "쿨다운", v: cooling.length, d: cooling.length ? cooling[0].site + " " + M.duration(cooling[0].cooldown_seconds) : "없음", cls: cooling.length ? "" : "zero" },
+    { k: "지연 수집", v: (S.deferred || []).length, d: (S.deferred || []).length ? "다음 틱 재시도" : "다음 틱에서 자동 재시도", cls: (S.deferred || []).length ? "" : "zero" }
+  ].map(function (cell) {
+    return '<div class="cell"><span class="k">' + cell.k + '</span>' +
+      '<span class="v ' + (cell.cls || "") + '">' + cell.v + "</span>" +
+      '<span class="d">' + M.esc(cell.d) + "</span></div>";
+  }).join(""));
+
+  // ---- inbox -------------------------------------------------------------
+  var shown = items.slice(0, 10);
+  M.mount("#inbox", shown.map(function (item) {
+    return '<div class="item sev-' + item.sev + (item.sev === "info" ? " dim-row" : "") + '">' +
+      '<span class="sev"></span>' +
+      '<span class="kind">' + M.esc(item.kind) + "</span>" +
+      '<span class="main">' +
+      '<span class="who">' + (item.site ? M.siteChip(item.site, null, false) : "") +
+      '<span class="n">' + M.esc(item.name) + "</span></span>" +
+      '<span class="why" title="' + M.esc(item.why) + '">' + M.esc(item.why) + "</span>" +
+      "</span>" +
+      '<span class="acts">' + item.acts.map(function (label) {
+        return '<button class="btn sm' + (label === "무시" ? " ghost" : "") + '" type="button">' +
+          M.esc(label) + "</button>";
+      }).join("") + "</span>" +
+      "</div>";
+  }).join("") || '<div class="ready"><div class="h"><span class="dot ok"></span>처리할 것이 없습니다</div>' +
+    '<div class="s">모든 소스가 정상이고 미해결 에러도 없습니다.</div></div>');
+
+  document.getElementById("inboxFoot").innerHTML =
+    "<span>상위 " + shown.length + "건 표시 · 소실/종료 소스 " + (deleted.length + ended.length) +
+    "건은 DB 탭에서 일괄 확인</span>" +
+    '<span class="mono dim">개입 필요 ' + pending + "건</span>";
+
+  // ---- running rail ------------------------------------------------------
+  var running = (S.queue || []).filter(function (item) { return item.state === "running"; });
+  var nextFirst = (S.upcoming || [])[0];
+  M.mount("#runningRail", [
+    { k: "스케줄러", v: sched.enabled ? "ON" : "OFF" },
+    { k: "실행 / 한도", v: (sched.running || 0) + " / " + (sched.maxConcurrency || 0) },
+    { k: "다음 도래", v: nextFirst ? M.due(nextFirst.due_in) + " 후" : "없음" },
+    { k: "감시자", v: (S.watcher || {}).running ? "ON" : "OFF" }
+  ].map(function (row) {
+    return '<div class="row"><span class="muted">' + row.k + '</span><span class="v">' + row.v + "</span></div>";
+  }).join("") + (running.length ? running.map(function (item) {
+    return '<div class="row"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+      M.esc(item.name) + '</span><span class="badge info">수집 중</span></div>';
+  }).join("") : ""));
+
+  // ---- resolve history ---------------------------------------------------
+  document.getElementById("histMeta").textContent = "로그 " + S.logs.total + "건";
+  M.mount("#resolveHist", [
+    { k: "해결", v: S.logs.resolved },
+    { k: "열림", v: S.logs.open },
+    { k: "무시", v: S.logs.ignored },
+    { k: "경고", v: S.logs.warnings }
+  ].map(function (row) {
+    return '<div class="row"><span class="muted">' + row.k + '</span><span class="v">' + row.v + "</span></div>";
+  }).join("") + '<div class="row"><span class="muted">카테고리</span><span class="dim mono" style="font-size:10px">' +
+    Object.keys(S.logs.by_category || {}).map(function (key) {
+      return key + " " + S.logs.by_category[key];
+    }).join(" · ") + "</span></div>");
+
+  // ---- audit -------------------------------------------------------------
+  var audit = S.audit || {};
+  var lastAudit = audit.last || {};
+  document.getElementById("auditMeta").textContent = audit.enabled ? "head " + audit.headCount + " · sweep " + audit.sweepCount : "꺼짐";
+  if (lastAudit.at) {
+    var checked = lastAudit.requests || 0;
+    var totalChecks = (lastAudit.remote || 0) + checked || 1;
+    M.mount("#audit",
+      '<div class="t"><span class="muted">최근 sweep ' + M.esc(lastAudit.range) + "</span>" +
+      '<span class="mono dim">' + M.rel(lastAudit.at) + "</span></div>" +
+      '<div class="bar"><i class="info" style="width:100%"></i></div>' +
+      '<div class="t"><span class="dim">요청 ' + lastAudit.requests + " · 원격 " + lastAudit.remote +
+      '</span><span class="dim">사라짐 ' + lastAudit.missing + "</span></div>");
+  } else {
+    M.mount("#audit", '<span class="dim">아직 실행 기록이 없습니다.</span>');
+  }
+
+  // ---- done strip --------------------------------------------------------
+  M.mount("#doneStrip", [
+    '<span><span class="dot ok"></span> 정상 소스 <b>' + lib.active + "</b></span>",
+    "<span>최근 수집 <b>" + (S.recent || []).length + "</b>건</span>",
+    "<span>보관 <b>" + M.short(lib.files) + "</b>개</span>",
+    '<span class="sep" style="flex:1"></span>',
+    '<span class="dim">핫 갤러리 · 추이 · 히트맵은 DB/Log 탭으로 이동</span>'
+  ].join(""));
+})();
+</script>
+</body>
+</html>

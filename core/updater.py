@@ -8,16 +8,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import urllib.request
 import zipfile
+from urllib.parse import urlsplit
 
 from . import utils
 from .version import __version__
@@ -27,6 +31,8 @@ API_LATEST = "https://api.github.com/repos/" + REPO + "/releases/latest"
 ASSET_PREFIX = "LAFhvst-"
 ASSET_SUFFIX = "-win64.zip"
 USER_AGENT = "LAFhvst-Updater"
+
+logger = logging.getLogger(__name__)
 
 _progress_lock = threading.Lock()
 _progress = {"phase": "idle", "done": 0, "total": 0}
@@ -82,6 +88,28 @@ def _report(done, total) -> None:
 
 
 # --- 확인 ---------------------------------------------------------------
+def _coerce_size(value):
+    """릴리스 자산 size(문자열/정수) → 양의 정수. 없으면 None."""
+    try:
+        size = int(value)
+    except (TypeError, ValueError):
+        return None
+    return size if size > 0 else None
+
+
+def _digest_sha256(value):
+    """GitHub 자산 digest("sha256:<hex>") → 소문자 hex. 없거나 다른 알고리즘이면 None."""
+    text = str(value or "").strip().lower()
+    if not text:
+        return None
+    if ":" in text:
+        algo, _, text = text.partition(":")
+        if algo.strip() != "sha256":
+            return None
+        text = text.strip()
+    return text if re.fullmatch(r"[0-9a-f]{64}", text) else None
+
+
 def _http_json(url, timeout=8) -> dict:
     request = urllib.request.Request(
         url, headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"}
@@ -100,6 +128,8 @@ def check_for_update(timeout=8) -> dict:
         "exe": current_exe_name(),
         "asset_url": None,
         "asset_name": None,
+        "asset_size": None,
+        "asset_sha256": None,
         "notes": "",
         "html_url": None,
         "error": None,
@@ -119,13 +149,58 @@ def check_for_update(timeout=8) -> dict:
         if name.startswith(ASSET_PREFIX) and name.endswith(ASSET_SUFFIX):
             result["asset_url"] = candidate.get("browser_download_url")
             result["asset_name"] = name
+            # 자산 메타데이터에 크기/해시(digest)가 있으면 다운로드 검증에 쓴다.
+            result["asset_size"] = _coerce_size(candidate.get("size"))
+            result["asset_sha256"] = _digest_sha256(candidate.get("digest"))
             break
     result["available"] = is_newer(tag, current) and bool(result["asset_url"])
     return result
 
 
 # --- 다운로드/스테이징 --------------------------------------------------
+def _require_https(url) -> str:
+    """업데이트 다운로드 URL 은 https 만 허용한다(http/UNC/로컬 경로 거부)."""
+    text = str(url or "").strip()
+    parts = urlsplit(text)
+    if parts.scheme.lower() != "https" or not parts.netloc:
+        raise ValueError("업데이트 다운로드 URL 은 https 여야 합니다: %r" % (text,))
+    return text
+
+
+def _sha256_file(path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 256), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_download(zip_path, expected_size=None, expected_sha256=None) -> None:
+    """릴리스 메타데이터에 크기/해시가 있으면 검증하고, 없으면 명확히 경고한다."""
+    size = _coerce_size(expected_size)
+    digest = _digest_sha256(expected_sha256)
+    if size is not None:
+        actual = os.path.getsize(zip_path)
+        if actual != size:
+            raise ValueError(
+                "다운로드 크기가 릴리스 정보와 다릅니다(예상 %d, 실제 %d)." % (size, actual)
+            )
+    if digest is not None:
+        actual = _sha256_file(zip_path).lower()
+        if actual != digest:
+            raise ValueError("다운로드 해시가 릴리스 정보와 다릅니다(손상/변조 의심).")
+        logger.info("업데이트 압축 무결성 확인 완료(sha256=%s)", digest)
+        return
+    logger.warning(
+        "릴리스 자산에 sha256 해시가 없어 압축 파일 무결성을 검증하지 못했습니다. "
+        "https 전송과 크기 확인(%s)만 신뢰합니다. 자산: %s",
+        "완료" if size is not None else "불가",
+        os.path.basename(str(zip_path)),
+    )
+
+
 def download_release(asset_url, dest_dir, progress=None) -> str:
+    asset_url = _require_https(asset_url)
     utils.ensure_dir(dest_dir)
     name = asset_url.rsplit("/", 1)[-1] or "LAFhvst-update.zip"
     target = os.path.join(dest_dir, name)
@@ -151,12 +226,48 @@ def _looks_like_app_dir(path) -> bool:
     )
 
 
+def _unsafe_member_reason(info) -> str:
+    """압축 항목이 안전하지 않으면 이유를, 안전하면 빈 문자열을 돌려준다."""
+    name = info.filename or ""
+    if not name or name in (".", ".."):
+        return "빈 이름/상대 경로"
+    normalized = name.replace("\\", "/")
+    if normalized.startswith("/"):
+        return "절대 경로"
+    if re.match(r"^[A-Za-z]:", normalized):
+        return "드라이브 문자 경로"
+    if ":" in normalized:
+        return "콜론(ADS) 포함 경로"
+    parts = [part for part in normalized.split("/") if part not in ("", ".")]
+    if any(part == ".." for part in parts):
+        return "'..' 상위 경로 탈출"
+    if stat.S_ISLNK(info.external_attr >> 16):
+        return "심볼릭 링크"
+    return ""
+
+
+def _safe_extract(archive, dest_dir) -> None:
+    """추출 전에 모든 항목을 검사한다(경로 탈출/드라이브/심볼릭 링크 거부)."""
+    root = os.path.realpath(dest_dir)
+    prefix = root + os.sep
+    for info in archive.infolist():
+        reason = _unsafe_member_reason(info)
+        if reason:
+            raise ValueError(
+                "안전하지 않은 압축 항목을 거부했습니다: %r (%s)" % (info.filename, reason)
+            )
+        target = os.path.realpath(os.path.join(root, (info.filename or "").replace("\\", "/")))
+        if target != root and not target.startswith(prefix):
+            raise ValueError("압축 항목이 압축 해제 경로를 벗어납니다: %r" % (info.filename,))
+    archive.extractall(dest_dir)
+
+
 def stage_zip(zip_path, dest_dir) -> str:
     if os.path.isdir(dest_dir):
         shutil.rmtree(dest_dir, ignore_errors=True)
     utils.ensure_dir(dest_dir)
     with zipfile.ZipFile(zip_path) as archive:
-        archive.extractall(dest_dir)
+        _safe_extract(archive, dest_dir)
     if _looks_like_app_dir(dest_dir):
         return dest_dir
     for entry in os.listdir(dest_dir):
@@ -239,6 +350,12 @@ def apply_update(update_info, restart_args=None, progress=None) -> dict:
     try:
         set_progress("download", 0, 0)
         zip_path = download_release(asset_url, work, progress=progress or _report)
+        # 다운로드 무결성: 메타데이터에 해시/크기가 있으면 검증, 없으면 경고.
+        verify_download(
+            zip_path,
+            expected_size=(update_info or {}).get("asset_size"),
+            expected_sha256=(update_info or {}).get("asset_sha256"),
+        )
         set_progress("extract")
         staged = stage_zip(zip_path, os.path.join(work, "staged"))
     except Exception as exc:

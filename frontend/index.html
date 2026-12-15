@@ -13,10 +13,17 @@
   <meta name="apple-mobile-web-app-title" content="LAFhvst">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <script>/* 테마 FOUC 방지: 첫 페인트 전에 data-theme 적용 (js/theme.js 참조) */try{var __lafTheme=localStorage.getItem("lafhvst-theme");if(__lafTheme){document.documentElement.setAttribute("data-theme",__lafTheme);}}catch(e){}</script>
-  <link rel="stylesheet" href="css/style.css?v=88">
-  <link rel="stylesheet" href="css/themes.css?v=88">
+  <link rel="stylesheet" href="css/style.css?v=104">
+  <link rel="stylesheet" href="css/themes.css?v=85">
 </head>
 <body>
+  <div id="installBanner" class="install-banner hidden" role="region" aria-label="홈 화면 추가 안내">
+    <p id="installText">홈 화면에 추가하면 앱처럼 전체 화면으로 열 수 있습니다.</p>
+    <div class="install-actions">
+      <button id="installAddBtn" class="btn primary btn-sm hidden" type="button">홈 화면에 추가</button>
+      <button id="installDismissBtn" class="btn btn-sm" type="button">닫기</button>
+    </div>
+  </div>
   <main class="app">
     <section id="view-home" class="tab-panel active">
       <header class="panel-header home-header">
@@ -26,7 +33,7 @@
       </header>
       <div id="homeWidgets" class="widget-grid">
         <!-- 1. Quick Download (span 2) -->
-        <article class="widget span-2 widget-quick" id="widgetQuick">
+        <article class="widget span-2 widget-quick widget-compact" id="widgetQuick">
           <h2>빠른 수집 (Quick Download)</h2>
           <div class="quick-row">
             <input type="url" id="quickUrlInput" class="quick-input"
@@ -37,7 +44,7 @@
         </article>
 
         <!-- 1b. 게시물 추천 (새 탭) -->
-        <article class="widget span-2 widget-recommend" id="widgetRecommend">
+        <article class="widget widget-recommend widget-compact" id="widgetRecommend">
           <h2>게시물 추천</h2>
           <p class="muted">기간 내 게시물을 모아 <b>최근글 · 인기글 · 드문 업로더</b>를 한 페이지에서 보여줍니다.</p>
           <div class="recommend-actions">
@@ -46,8 +53,8 @@
           </div>
         </article>
 
-        <!-- 2. Master switches (span 2) -->
-        <article class="widget span-2" id="widgetMaster">
+        <!-- 2. Master switches (span 1: 토글 2개뿐이라 넓게 쓰지 않는다) -->
+        <article class="widget widget-compact" id="widgetMaster">
           <h2>마스터 컨트롤</h2>
           <div class="master-switch">
             <div class="switch-item">
@@ -69,7 +76,7 @@
         </article>
 
         <!-- 3. Trend chart (span 2) -->
-        <article class="widget span-2" id="widgetTrend">
+        <article class="widget span-2 widget-roomy" id="widgetTrend">
           <h2>수집 추이</h2>
           <div class="trend-head">
             <div class="trend-toggle" role="group" aria-label="추이 기간">
@@ -82,52 +89,52 @@
         </article>
 
         <!-- 4. Live execution queue (span 2) -->
-        <article class="widget span-2" id="widgetLiveQueue">
+        <article class="widget span-2 widget-roomy" id="widgetLiveQueue">
           <h2>라이브 작업 큐</h2>
           <div id="liveQueueList" class="queue-list"><p class="muted">대기 중...</p></div>
         </article>
 
-        <!-- 5. Next scheduled (span 1) -->
-        <article class="widget" id="widgetNextScheduled">
+        <!-- 5. Next scheduled (span 1, KPI) -->
+        <article class="widget widget-tight" id="widgetNextScheduled">
           <h2>다음 순번</h2>
           <p class="metric" id="nextScheduledValue">-</p>
           <p class="muted" id="nextScheduledMeta">-</p>
         </article>
 
-        <!-- 6. Active sources (span 1) -->
-        <article class="widget" id="widgetActiveSources">
+        <!-- 6. Active sources (span 1, KPI) -->
+        <article class="widget widget-tight" id="widgetActiveSources">
           <h2>모니터링 소스</h2>
           <p class="metric" id="activeSourcesValue">0</p>
           <p class="muted" id="activeSourcesMeta">자동 수집 대상</p>
         </article>
 
-        <!-- 7. Unresolved errors (span 1) -->
-        <article class="widget widget-clickable" id="widgetErrors" role="button" tabindex="0">
+        <!-- 7. Unresolved errors (span 1, KPI) -->
+        <article class="widget widget-tight widget-clickable" id="widgetErrors" role="button" tabindex="0">
           <h2>미해결 에러</h2>
           <p class="metric" id="unresolvedErrorsValue">0</p>
           <p class="muted" id="unresolvedErrorsMeta">클릭하여 로그 보기</p>
         </article>
 
         <!-- 8. Profile cooldown / AI learning (span 2) -->
-        <article class="widget span-2" id="widgetProfiles">
+        <article class="widget span-2 widget-roomy" id="widgetProfiles">
           <h2>프로파일 쿨다운 · AI 학습</h2>
           <div id="profileCooldownList" class="profile-list"><p class="muted">정상 상태</p></div>
         </article>
 
         <!-- 9. Hot pick carousel (full width) -->
-        <article class="widget span-full" id="widgetHotPicks">
+        <article class="widget span-full widget-roomy" id="widgetHotPicks">
           <h2>핫 갤러리 (최근 수집)</h2>
           <div id="hotPicksTrack" class="hot-track"><p class="muted">표시할 항목이 없습니다.</p></div>
         </article>
 
         <!-- 10. Quick links (span 1) -->
-        <article class="widget" id="widgetQuickLinks">
+        <article class="widget widget-compact" id="widgetQuickLinks">
           <h2>빠른 링크</h2>
           <div id="quickLinksList" class="quick-links"></div>
         </article>
 
         <!-- 11. Discord (span 1) -->
-        <article class="widget" id="widgetDiscord">
+        <article class="widget widget-compact" id="widgetDiscord">
           <h2>커뮤니티</h2>
           <a id="discordLink" class="discord-link" href="#" target="_blank" rel="noopener">
             <span class="discord-icon">💬</span> 디스코드 참여 / 알림 채널
@@ -136,7 +143,7 @@
         </article>
 
         <!-- 12. Notification history (span 2) -->
-        <article class="widget span-2" id="widgetAlerts">
+        <article class="widget span-2 widget-roomy" id="widgetAlerts">
           <h2>최근 알림 이력</h2>
           <div id="alertHistoryList" class="alert-list"><p class="muted">알림 없음</p></div>
         </article>
@@ -173,6 +180,8 @@
 
       <div id="dbToolbar" class="db-toolbar">
         <div class="db-row db-row-main">
+          <button id="dbBackBtn" class="btn icon-btn" type="button" title="뒤로 (이전 화면/폴더)" aria-label="뒤로">‹</button>
+          <button id="dbFwdBtn" class="btn icon-btn" type="button" title="앞으로" aria-label="앞으로">›</button>
           <button id="dbUpBtn" class="btn icon-btn" type="button" title="상위 폴더로" aria-label="상위 폴더로">↑</button>
           <nav id="breadcrumbBar" class="breadcrumb-bar"></nav>
           <button id="dbSearchToggle" class="btn icon-btn db-search-toggle" type="button" title="검색" aria-label="검색">🔍</button>
@@ -196,7 +205,6 @@
       </div>
 
       <div id="dbStatusBar" class="db-status-bar">
-        <span id="dbStatusPath" class="db-status-path">루트</span>
         <span id="dbStatusCounts" class="db-status-counts">폴더 0 · 소스 0</span>
       </div>
 
@@ -298,12 +306,15 @@
       </div>
       <div id="logList" class="log-list"></div>
       <p id="logEmpty" class="empty-tip hidden">표시할 로그가 없습니다.</p>
+      <aside id="logDetail" class="log-detail hidden" aria-live="polite" aria-label="로그 상세"></aside>
     </section>
 
     <section id="view-settings" class="tab-panel">
       <header class="panel-header">
         <h1>Settings</h1>
       </header>
+
+      <nav id="settingsToc" class="settings-toc" aria-label="설정 바로가기"></nav>
 
       <form id="settingsForm" class="settings-form">
         <div class="settings-savebar">
@@ -359,6 +370,32 @@
             <label class="setting-row">
               <span class="label-help">최대 동시 수집 개수 (Concurrency)<span class="help-icon" role="button" tabindex="0" data-help="동시에 실행되는 수집 작업의 최대 개수입니다. 너무 높으면 사이트 한도 초과 위험이 커집니다.">?</span></span>
               <input type="number" id="maxConcurrencyInput" value="3" min="1" max="20">
+            </label>
+            <div class="setting-row setting-row-stack" id="siteConcurrencyBlock">
+              <span class="label-help">사이트별 최대 동시 실행 (Site slots)<span class="help-icon" role="button" tabindex="0" data-help="사이트마다 동시에 실행할 수 있는 수집 개수입니다. 전체 한도(위 Concurrency)와 별개로 함께 적용되며, 등록하지 않은 사이트는 전체 한도만 받습니다. 같은 사이트의 소스가 전체 슬롯을 모두 차지해 다른 사이트가 밀리는 것을 막습니다.">?</span></span>
+              <div id="siteConcurrencyList" class="site-concurrency-list"></div>
+              <div class="site-concurrency-add">
+                <select id="siteConcurrencySiteSelect" aria-label="사이트 선택"></select>
+                <input type="number" id="siteConcurrencyLimitInput" value="2" min="1" max="64" aria-label="사이트별 최대 동시 실행 개수">
+                <button type="button" class="btn" id="siteConcurrencyAddBtn">추가</button>
+              </div>
+              <p class="field-help">예: twitter 2 — 트위터가 쿨다운으로 대기하는 동안 다른 사이트가 나머지 슬롯을 씁니다.</p>
+            </div>
+            <label class="setting-row">
+              <span class="label-help">이그레스 예산 게이트 (사전 차단)<span class="help-icon" role="button" tabindex="0" data-help="켜면 같은 IP(사이트 + 프록시)의 15분 사용량이 학습 상한의 아래 비율에 닿는 순간 새 수집을 멈추고 윈도우가 돌 때까지 기다립니다. 사이트가 거절한 뒤에 멈추는 대신 그 전에 멈추는 안전장치입니다. 끄면 예산 때문에 기다리지 않습니다.">?</span></span>
+              <input type="checkbox" id="egressBudgetGateToggle" checked>
+            </label>
+            <label class="setting-row">
+              <span class="label-help">게이트 기준 (학습 상한 대비)<span class="help-icon" role="button" tabindex="0" data-help="학습 상한의 몇 할까지 쓰고 멈출지 정합니다. 0.9 = 상한의 90%에서 대기(기본). 남은 10%는 사이트 카운팅 지연과 계정 간 오차를 흡수하는 여유입니다. 낮추면 더 일찍 멈추고, 1.0이면 상한에 닿을 때 멈춥니다.">?</span></span>
+              <input type="number" id="egressHeadroomRatioInput" value="0.9" min="0.5" max="1" step="0.05">
+            </label>
+            <label class="setting-row">
+              <span class="label-help">Twitter 키를 handle(id)로 자동 정규화<span class="help-icon" role="button" tabindex="0" data-help="숫자 ID·핸들·handle(id)를 모두 읽고, 핸들과 ID를 알면 handle(id)로 저장합니다. 하이퍼링크는 핸들을 사용하며, 수집 메타데이터에서 핸들 변경을 감지하면 자동 갱신합니다.">?</span></span>
+              <input type="checkbox" id="twitterCanonicalKeysToggle" checked>
+            </label>
+            <label class="setting-row">
+              <span class="label-help">Twitter 인증 실패 잠금 재시험 (분)<span class="help-icon" role="button" tabindex="0" data-help="인증 오류(AuthRequired 등)로 프로필이 잠길 때 자동으로 풀리는 대기시간입니다(5~240분). 이 시간 동안 잠긴 프로필의 소스는 쿠키 없이 실행하지 않고 건너뜁니다. 브라우저로 재로그인하면 즉시 해제됩니다.">?</span></span>
+              <input type="number" id="twitterAuthLockMinutesInput" value="45" min="5" max="240">
             </label>
             <label class="setting-row">
               <span class="label-help">DB 그리드/컴팩트 썸네일 표시<span class="help-icon" role="button" tabindex="0" data-help="DB 탭의 그리드/컴팩트 보기에서 다운로드 이미지 썸네일을 표시합니다.">?</span></span>
@@ -416,9 +453,13 @@
             <button id="remoteToggleBtn" class="btn primary" type="button">원격 접속 켜기</button>
             <button id="remoteRotateBtn" class="btn" type="button">QR 재발급</button>
             <button id="remoteCopyLinkBtn" class="btn" type="button">링크 복사</button>
+            <button id="remoteRevokeAllBtn" class="btn danger" type="button">기기 모두 회수</button>
           </div>
           <div class="remote-pair">
             <img id="remoteQrImg" class="remote-qr hidden" alt="페어링 QR 코드">
+            <p id="remoteQrFallback" class="remote-qr-fallback hidden">
+              QR을 만들 수 없습니다.<br>아래 링크를 복사해 폰에서 붙여넣으세요.
+            </p>
             <div class="remote-pair-info">
               <p class="muted" id="remotePairMeta">활성 페어링 링크 없음</p>
               <p class="muted">공개 주소 <span id="remoteUrlText">-</span></p>
@@ -428,6 +469,22 @@
           </div>
           <h3 class="remote-subhead">등록된 기기</h3>
           <div id="remoteDeviceList"></div>
+        </section>
+
+        <section class="settings-card" id="trashCard">
+          <header class="settings-card-head">
+            <h2>휴지통 (삭제 백업)</h2>
+            <p class="field-help">소스·폴더·프로파일·로그를 삭제하기 전에 자동으로 백업합니다. 최근 30일/100개까지 보관합니다.</p>
+          </header>
+          <div class="watcher-actions">
+            <button id="trashToggleBtn" class="btn" type="button" aria-expanded="false" aria-controls="trashBody">목록 보기</button>
+            <button id="trashRefreshBtn" class="btn hidden" type="button">새로고침</button>
+            <span id="trashStatusText" class="muted"></span>
+          </div>
+          <div id="trashBody" class="hidden">
+            <div id="trashList" class="trash-list"></div>
+            <p id="trashEmpty" class="empty-tip">백업된 항목이 없습니다.</p>
+          </div>
         </section>
 
         <section class="settings-card" id="notifyCard">
@@ -461,14 +518,39 @@
               <input type="checkbox" id="notifyOnErrorToggle" checked>
             </label>
             <label class="setting-row">
+              <span class="label-help">소스 자동 중지·해제 알림<span class="help-icon" role="button" tabindex="0" data-help="X 핸들 확인이 3회 연속 실패해 소스를 '계정 소실'로 표시할 때, 그리고 조회·수집이 성공해 정상으로 돌아올 때 알립니다. 수집 실패 알림과 별개로 켜고 끌 수 있습니다.">?</span></span>
+              <input type="checkbox" id="notifyOnSourceStopToggle" checked>
+            </label>
+            <label class="setting-row">
+              <span class="label-help">로컬 알림 (트레이 풍선)<span class="help-icon" role="button" tabindex="0" data-help="웹훅 URL 없이도 Windows 트레이 풍선으로 알림을 받습니다. 창을 닫아 트레이에 있는 동안 유용합니다. 웹훅과 별개로 동작합니다.">?</span></span>
+              <input type="checkbox" id="notifyLocalToggle" checked>
+            </label>
+            <label class="setting-row">
               <span class="label-help">중복 억제 (초)<span class="help-icon" role="button" tabindex="0" data-help="같은 소스·같은 종류의 알림을 이 시간 안에 한 번만 보냅니다. 0 이면 억제하지 않습니다.">?</span></span>
               <input type="number" id="notifyMinIntervalInput" min="0" step="10" value="60">
             </label>
           </div>
           <div class="watcher-actions">
             <button id="notifyTestBtn" class="btn" type="button">테스트 전송</button>
+            <button id="notifyRecentClearBtn" class="btn" type="button">기록 지우기</button>
             <span id="notifyTestResult" class="muted"></span>
           </div>
+          <h3 class="remote-subhead">최근 알림</h3>
+          <div id="notifyRecentList" class="trash-list"></div>
+          <p id="notifyRecentEmpty" class="empty-tip">최근 알림이 없습니다.</p>
+        </section>
+
+        <section class="settings-card" id="sourceStatusCard">
+          <header class="settings-card-head">
+            <h2>종료 소스</h2>
+            <p class="field-help">수집이 멈춘 소스(종료·계정 소실)를 여기서 확인하고 상태를 바꿉니다. X 핸들 확인이 3회 연속 실패하면 자동으로 '계정 소실'로 표시하고 확인을 멈춥니다. '정상'으로 두면 다음 주기부터 수집합니다.</p>
+          </header>
+          <div class="watcher-actions">
+            <button id="sourceStatusRefreshBtn" class="btn" type="button">새로고침</button>
+            <span id="sourceStatusText" class="muted"></span>
+          </div>
+          <div id="sourceStatusList" class="trash-list"></div>
+          <p id="sourceStatusEmpty" class="empty-tip">수집이 멈춘 소스가 없습니다.</p>
         </section>
 
         <section class="settings-card">
@@ -611,6 +693,11 @@
               <input type="checkbox" id="itemNameUpdateOnCollectToggle">
             </label>
           </div>
+          <div class="alt-actions">
+            <button id="openGdlConfigBtn" class="btn btn-sm" type="button">config 파일 열기 (gallery-dl.conf)</button>
+            <span id="gdlConfigPathText" class="field-help"></span>
+          </div>
+          <p class="field-help">사이트 자격증명·프록시처럼 앱이 대신 쓰는 값도 이 파일에 있습니다. 직접 고친 뒤 다음 수집부터 그대로 적용됩니다.</p>
         </section>
 
         <section class="settings-card">
@@ -757,6 +844,9 @@
         <div id="friendProgress" class="peer-progress hidden">
           <p id="friendProgressText" class="peer-progress-text"></p>
           <div class="peer-progress-track"><div id="friendProgressBar" class="peer-progress-bar"></div></div>
+          <div class="peer-progress-actions">
+            <button id="friendStopBtn" class="btn btn-sm danger" type="button">동기화 중지</button>
+          </div>
         </div>
         <div id="friendReport" class="peer-report"></div>
       </section>
@@ -780,8 +870,16 @@
             <input type="checkbox" id="friendVerifyToggle">
           </label>
           <label class="setting-row">
-            <span class="label-help">충돌 시 원격 우선<span class="help-icon" role="button" tabindex="0" data-help="같은 파일이 양쪽에 다를 때 원격 피어의 파일로 덮어씁니다. 끄면 충돌 파일은 건너뜁니다.">?</span></span>
-            <input type="checkbox" id="friendOverwriteToggle">
+            <span class="label-help">충돌 처리<span class="help-icon" role="button" tabindex="0" data-help="같은 파일이 양쪽에 다를 때 무엇을 남길지 정합니다. 건너뛰기=양쪽 모두 그대로, 원격 우선=상대 파일로 덮어쓰기, 로컬 우선=내 파일을 상대에게 덮어쓰기.">?</span></span>
+            <select id="friendConflictSelect">
+              <option value="skip">건너뛰기</option>
+              <option value="pull">원격 우선</option>
+              <option value="push">로컬 우선</option>
+            </select>
+          </label>
+          <label class="setting-row">
+            <span class="label-help">상대에게만 있는 소스도 만들기<span class="help-icon" role="button" tabindex="0" data-help="상대에게만 있는 소스를 내 목록에 새로 만들고 전체 아카이브를 받아옵니다. 상대가 '자료 내려주기'를 허용해야 합니다.">?</span></span>
+            <input type="checkbox" id="friendAdoptToggle">
           </label>
           <label class="setting-row">
             <span>수신 후 대체경로 동기화</span>
@@ -821,9 +919,11 @@
           </header>
           <div class="peer-toolbar">
             <button id="peerSyncAllBtn" class="btn primary" type="button">전체 동기화</button>
+            <button id="peerStopBtn" class="btn danger hidden" type="button">동기화 중지</button>
             <button id="peerSaveNodesBtn" class="btn" type="button">저장</button>
             <button id="peerRefreshBtn" class="btn icon-btn" type="button" title="새로고침">↻</button>
           </div>
+          <p id="peerProgressLine" class="peer-progress-text hidden"></p>
           <div id="peerTableWrap" class="peer-table-wrap hidden">
             <table class="peer-table">
               <thead>
@@ -861,8 +961,16 @@
               <input type="checkbox" id="peerVerifyToggle">
             </label>
             <label class="setting-row">
-              <span>충돌 시 원격 우선</span>
-              <input type="checkbox" id="peerOverwriteToggle">
+              <span class="label-help">충돌 처리<span class="help-icon" role="button" tabindex="0" data-help="같은 파일이 양쪽에 다를 때 무엇을 남길지 정합니다. 위 옵션과 같은 값입니다.">?</span></span>
+              <select id="peerConflictSelect">
+                <option value="skip">건너뛰기</option>
+                <option value="pull">원격 우선</option>
+                <option value="push">로컬 우선</option>
+              </select>
+            </label>
+            <label class="setting-row">
+              <span>상대에게만 있는 소스도 만들기</span>
+              <input type="checkbox" id="peerAdoptToggle">
             </label>
             <label class="setting-row">
               <span>수동 피어 자동 동기화</span>
@@ -898,7 +1006,7 @@
     </div>
   </nav>
 
-  <div id="entityModal" class="modal hidden">
+  <div id="entityModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="entityModalTitle">
     <div class="modal-content">
       <div class="modal-head-row">
         <h3 id="entityModalTitle">편집</h3>
@@ -945,6 +1053,15 @@
         <div class="form-group">
           <label for="entityParent">소속 폴더</label>
           <select id="entityParent"></select>
+        </div>
+        <div class="form-group hidden" id="entityStatusWrap">
+          <label class="label-help" for="entityStatus">수집 상태<span class="help-icon" role="button" tabindex="0" data-help="정상(ACTIVE)만 수집합니다. 종료·휴면(ENDED)과 계정 소실(DELETED)은 스케줄·수동 실행 모두 건너뜁니다. 계정 소실은 X 핸들 확인이 3회 연속 실패하면 자동으로 지정되고, 정상으로 되돌리면 연속 실패 이력이 초기화됩니다.">?</span></label>
+          <select id="entityStatus">
+            <option value="ACTIVE">정상 (수집)</option>
+            <option value="ENDED">종료·휴면 (수집 중단)</option>
+            <option value="DELETED">계정 소실 (수집 중단)</option>
+          </select>
+          <p id="entityStatusInfo" class="field-help"></p>
         </div>
         <div class="form-row">
           <div class="form-group">
@@ -1034,6 +1151,14 @@
             <option value="__global__">전역 설정</option>
             <option value="1">사용</option>
             <option value="0">사용 안 함</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="label-help" for="entityTwitterHandleRefresh">Twitter 핸들 갱신<span class="help-icon" role="button" tabindex="0" data-help="수집할 때 gallery-dl 메타데이터에서 핸들을 확인합니다. 기본은 24시간에 한 번, '수집할 때마다'는 매번, '사용 안 함'은 갱신하지 않습니다. 소스 링크를 클릭하면 이 설정과 무관하게 즉시 갱신합니다.">?</span></label>
+          <select id="entityTwitterHandleRefresh">
+            <option value="24h">24시간마다</option>
+            <option value="always">수집할 때마다</option>
+            <option value="never">사용 안 함</option>
           </select>
         </div>
         <div class="form-row">
@@ -1132,9 +1257,9 @@
     </div>
   </div>
 
-  <div id="colSelectModal" class="modal hidden">
+  <div id="colSelectModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="colSelectTitle">
     <div class="modal-content">
-      <h3>컬럼 표시 / 순서</h3>
+      <h3 id="colSelectTitle">컬럼 표시 / 순서</h3>
       <p class="hint muted">드래그로 순서를 변경하고 체크로 표시 여부를 지정합니다. (헤더 450ms 꾹 누르기로 열기)</p>
       <div id="colListContainer" class="col-list"></div>
       <div class="modal-foot">
@@ -1144,7 +1269,7 @@
     </div>
   </div>
 
-  <div id="siteKeysModal" class="modal hidden">
+  <div id="siteKeysModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="siteKeysTitle">
     <div class="modal-content">
       <h3 id="siteKeysTitle">사이트 자격증명</h3>
       <p class="hint muted" id="siteKeysHint"></p>
@@ -1156,7 +1281,7 @@
     </div>
   </div>
 
-  <div id="profileModal" class="modal hidden">
+  <div id="profileModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="profileModalTitle">
     <div class="modal-content">
       <h3 id="profileModalTitle">단일 프로파일</h3>
       <h4 class="modal-section">기본 정보</h4>
@@ -1181,13 +1306,19 @@
         </div>
       </div>
       <h4 class="modal-section">세션 · 프록시</h4>
+      <div class="form-group" id="profileSessionPickWrap">
+        <label for="profileSessionPick">같은 세션 재사용</label>
+        <select id="profileSessionPick"></select>
+      </div>
       <div class="form-group">
         <label for="profileContextDir">세션 저장 경로 (context_dir)</label>
         <input type="text" id="profileContextDir" placeholder="비워두면 자동 생성 (data/profiles/prof_{id})">
+        <p class="muted session-hint" id="profileSessionHint"></p>
       </div>
       <div class="form-group">
         <label for="profileProxy">프록시 URL (선택)</label>
         <input type="text" id="profileProxy" placeholder="http://user:pass@host:port">
+        <p class="muted session-hint">브라우저 로그인과 수집(API 조회·다운로드) 양쪽에 적용됩니다. gallery-dl config 의 사이트 기본 프록시보다 우선합니다.</p>
       </div>
       <h4 class="modal-section">상태 · 학습</h4>
       <div class="form-row">
@@ -1208,6 +1339,18 @@
           <input type="number" id="profileCooldownMinutes" min="1" value="15">
         </div>
       </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="profilePaceSeconds">요청 간격(초)</label>
+          <input type="number" id="profilePaceSeconds" min="0" max="30" step="0.1" value="0">
+          <p class="muted field-help">0 = 자동 학습 (한도·윈도우로 목표 간격 계산)</p>
+        </div>
+        <div class="form-group">
+          <label for="profilePaceJitter">랜덤 지연 폭</label>
+          <input type="number" id="profilePaceJitter" min="0.05" max="0.75" step="0.05" value="0.25">
+          <p class="muted field-help">±비율. gallery-dl sleep-request 범위로 전달</p>
+        </div>
+      </div>
       <div class="modal-foot">
         <button id="profileCancel" class="btn" type="button">취소</button>
         <button id="profileSave" class="btn primary" type="button">저장</button>
@@ -1215,7 +1358,7 @@
     </div>
   </div>
 
-  <div id="groupModal" class="modal hidden">
+  <div id="groupModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="groupModalTitle">
     <div class="modal-content">
       <h3 id="groupModalTitle">합동 프로파일</h3>
       <h4 class="modal-section">기본 정보</h4>
@@ -1266,7 +1409,7 @@
     </div>
   </div>
 
-  <div id="ruleModal" class="modal hidden">
+  <div id="ruleModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="ruleModalTitle">
     <div class="modal-content">
       <h3 id="ruleModalTitle">반응형 규칙</h3>
       <h4 class="modal-section">기본 정보</h4>
@@ -1310,32 +1453,42 @@
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-  <script src="js/vendor/Sortable.min.js?v=88"></script>
-  <script src="js/e2e.js?v=88"></script>
-  <script src="js/theme.js?v=88"></script>
-  <script src="js/api.js?v=88"></script>
-  <script src="js/sites.js?v=88"></script>
-  <script src="js/help.js?v=88"></script>
-  <script src="js/urlsync.js?v=88"></script>
-  <script src="js/nav.js?v=88"></script>
-  <script src="js/modals.js?v=88"></script>
-  <script src="js/db.js?v=88"></script>
-  <script src="js/profiles.js?v=88"></script>
-  <script src="js/rules.js?v=88"></script>
-  <script src="js/watcher.js?v=88"></script>
-  <script src="js/logs.js?v=88"></script>
-  <script src="js/peer.js?v=88"></script>
-  <script src="js/home.js?v=88"></script>
-  <script src="js/update.js?v=88"></script>
-  <script src="js/remote.js?v=88"></script>
-  <script src="js/app.js?v=88"></script>
+  <script src="js/vendor/Sortable.min.js?v=84"></script>
+  <script src="js/e2e.js?v=84"></script>
+  <script src="js/theme.js?v=85"></script>
+  <script src="js/api.js?v=94"></script>
+  <script src="js/sites.js?v=84"></script>
+  <script src="js/help.js?v=84"></script>
+  <script src="js/urlsync.js?v=84"></script>
+  <script src="js/nav.js?v=87"></script>
+  <script src="js/router.js?v=84"></script>
+  <script src="js/modals.js?v=87"></script>
+  <script src="js/db.js?v=111"></script>
+  <script src="js/profiles.js?v=93"></script>
+  <script src="js/rules.js?v=84"></script>
+  <script src="js/watcher.js?v=84"></script>
+  <script src="js/logs.js?v=85"></script>
+  <script src="js/trash.js?v=84"></script>
+  <script src="js/peer.js?v=84"></script>
+  <script src="js/home.js?v=90"></script>
+  <script src="js/update.js?v=84"></script>
+  <script src="js/remote.js?v=84"></script>
+  <script src="js/install.js?v=84"></script>
+  <script src="js/app.js?v=92"></script>
   <script>
     // PWA: 보안 컨텍스트(https/localhost)에서만 등록된다.
-    if ("serviceWorker" in navigator) {
-      window.addEventListener("load", function () {
-        navigator.serviceWorker.register("/sw.js").catch(function () {});
-      });
-    }
+    // 릴레이 서브패스(`/h/<host_id>/`)에서는 그 하위에서 등록해 스코프를 맞춘다.
+    (function () {
+      var base = (window.location.pathname || "/")
+        .replace(/\/index\.html$/, "/")
+        .replace(/\/+$/, "");
+      window.LAF_BASE = base;
+      if ("serviceWorker" in navigator) {
+        window.addEventListener("load", function () {
+          navigator.serviceWorker.register((base || "") + "/sw.js").catch(function () {});
+        });
+      }
+    })();
   </script>
 </body>
 </html>

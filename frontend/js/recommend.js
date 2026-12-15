@@ -5,7 +5,14 @@
     data: null,
     timer: null,
     loading: false,
-    workbenchOpen: false
+    workbenchOpen: false,
+    heroCount: 5,
+    scrollSpyBound: false,
+    compactBound: false,
+    compact: false,
+    peek: false,
+    peekTimer: null,
+    anchorTimer: null
   };
 
   var SITE_COLORS = {
@@ -27,7 +34,8 @@
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function compact(value) {
@@ -156,8 +164,8 @@
       });
     });
     data.popular.sort(function (a, b) {
-      var sa = a.score != null ? a.score : 0;
-      var sb = b.score != null ? b.score : 0;
+      var sa = a.rank_score != null ? a.rank_score : (a.score != null ? a.score : 0);
+      var sb = b.rank_score != null ? b.rank_score : (b.score != null ? b.score : 0);
       if (sb !== sa) {
         return sb - sa;
       }
@@ -214,73 +222,62 @@
     var rareOnly = allUploaders.filter(function (u) { return Boolean(u.is_rare); });
     data.rare_uploaders = rareOnly.length ? rareOnly : allUploaders;
 
+    data.collections = raw.collections || { folders: [], themes: [] };
+    ["folders", "themes"].forEach(function (kind) {
+      data.collections[kind] = (data.collections[kind] || []).map(function (group) {
+        var copy = Object.assign({}, group);
+        copy.posts = (group.posts || []).map(normalizePost);
+        return copy;
+      });
+    });
+
     return data;
   }
 
-  // Fallback SVG Plate for offline / missing media thumbnails
-  function makeFallbackSvg(title, sub, site) {
-    var palettes = {
-      twitter: ["#0b1528", "#1e3a8a", "#38bdf8"],
-      pixiv: ["#081c24", "#0f52ba", "#5eead4"],
-      bluesky: ["#0f172a", "#1d4ed8", "#60a5fa"],
-      tumblr: ["#18181b", "#334155", "#f97316"],
-      deviantart: ["#052e16", "#14532d", "#4ade80"]
-    };
-    var pal = palettes[(site || "").toLowerCase()] || ["#0f1623", "#1e293b", "#f97316"];
-    var safeTitle = String(title || "ARCHIVE MEDIA").slice(0, 26).replace(/[<>&"']/g, "");
-    var safeSub = String(sub || site || "LAFhvst").slice(0, 34).replace(/[<>&"']/g, "");
-    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480" viewBox="0 0 640 480">' +
-      '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
-      '<stop offset="0%" stop-color="' + pal[0] + '"/>' +
-      '<stop offset="100%" stop-color="' + pal[1] + '"/></linearGradient></defs>' +
-      '<rect width="640" height="480" fill="url(#g)"/>' +
-      '<circle cx="510" cy="110" r="105" fill="' + pal[2] + '" opacity="0.18"/>' +
-      '<circle cx="130" cy="390" r="140" fill="' + pal[2] + '" opacity="0.10"/>' +
-      '<rect x="34" y="330" width="572" height="112" rx="14" fill="rgba(5,7,11,0.72)"/>' +
-      '<text x="56" y="376" fill="#f8fafc" font-family="sans-serif" font-size="22" font-weight="700">' + safeTitle + "</text>" +
-      '<text x="56" y="410" fill="#94a3b8" font-family="sans-serif" font-size="15">' + safeSub + " · 미리보기 플레이트</text>" +
-      "</svg>";
-    return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
-  }
-
-  function bindImageFallbacks(root) {
+  // 로드에 실패한 미디어는 대체 이미지를 그리지 않는다. 타일 자체의 배경만 남기고
+  // 이미지를 숨겨, 없는 작품을 그럴듯한 그림으로 채우지 않도록 한다.
+  function bindMissingMedia(root) {
     var container = root || document;
-    var imgs = container.querySelectorAll("img[data-fallback-title]");
+    var imgs = container.querySelectorAll("img[data-media-path]");
     Array.prototype.forEach.call(imgs, function (img) {
-      if (img.dataset.boundFallback) {
+      if (img.dataset.missingBound) {
         return;
       }
-      img.dataset.boundFallback = "1";
+      img.dataset.missingBound = "1";
       img.addEventListener("error", function () {
-        if (img.dataset.fallbackApplied) {
-          return;
-        }
-        img.dataset.fallbackApplied = "1";
-        img.src = makeFallbackSvg(
-          img.dataset.fallbackTitle,
-          img.dataset.fallbackSub,
-          img.dataset.fallbackSite
-        );
+        img.classList.add("is-missing");
       });
     });
+  }
+
+  // --- 인증된 썸네일 --------------------------------------------------------
+  // 원격(페어링) 접속에서는 `/api/posts/{id}/thumbnail` 도 기기 토큰을 요구하고,
+  // `<img src>` 로는 헤더를 붙일 수 없어 401 이 된다. 바이트를 받아 objectURL 로 물리는
+  // 일은 공용 클라이언트(js/api.js)가 맡는다 — 앱 셸 썸네일과 같은 경로·같은 캐시를 쓴다.
+  // 데스크톱(loopback)은 토큰이 없어 예전처럼 src 로 둔다(추가 왕복 없음).
+  function mediaNeedsAuth() {
+    return Boolean(window.API && window.API.mediaNeedsAuth && window.API.mediaNeedsAuth());
+  }
+
+  function hydrateMedia(root) {
+    if (window.API && window.API.attachImages) {
+      window.API.attachImages(root);
+    }
+  }
+
+  function releaseMedia() {
+    if (window.API && window.API.releaseImages) {
+      window.API.releaseImages();
+    }
   }
 
   function request(path, options) {
-    var config = { method: (options && options.method) || "GET" };
-    if (options && options.body != null) {
-      config.headers = { "Content-Type": "application/json" };
-      config.body = JSON.stringify(options.body);
+    // 앱 셸(index.html)과 같은 공용 클라이언트를 쓴다. 기기 토큰(Bearer)·E2E 봉투·
+    // 401 시 페어링 화면 이동이 여기 한 곳에만 있어야 원격에서도 "페어링된 기기"로 인식된다.
+    if (window.API && window.API.request) {
+      return window.API.request(path, options || {});
     }
-    return fetch(window.location.origin + path, config).then(function (response) {
-      return response.json().catch(function () {
-        return {};
-      }).then(function (data) {
-        if (!response.ok) {
-          throw new Error(data.detail || data.error || ("요청 실패: " + response.status));
-        }
-        return data;
-      });
-    });
+    return Promise.reject(new Error("공용 API 클라이언트(js/api.js)가 로드되지 않았습니다."));
   }
 
   // ------------------------------------------------------------------ render
@@ -308,8 +305,9 @@
 
   function metricsChips(post, kind) {
     var chips = [];
-    if (kind === "popular" && post.score != null) {
-      chips.push('<span class="rec-chip hot">백분위 ' + Math.round(post.score * 100) + "%</span>");
+    if (kind === "popular" && (post.rank_score != null || post.score != null)) {
+      var rankPct = Math.round((post.rank_score != null ? post.rank_score : post.score) * 100);
+      chips.push('<span class="rec-chip hot">종합 랭킹 ' + rankPct + "%</span>");
     }
     if (post.has_engagement) {
       if (post.likes) {
@@ -349,9 +347,10 @@
       ? '<span class="rec-media-badge">1/' + post.media_count + "장</span>"
       : "";
     var gauge = "";
-    if (kind === "popular" && post.score != null) {
-      var pct = Math.max(6, Math.round(Math.max(0, Math.min(1, post.score)) * 100));
-      gauge = '<div class="rec-gauge" title="사이트 내 백분위 ' + pct + '%"><span style="width:' + pct + '%"></span></div>';
+    if (kind === "popular" && (post.rank_score != null || post.score != null)) {
+      var rankValue = post.rank_score != null ? post.rank_score : post.score;
+      var pct = Math.max(6, Math.round(Math.max(0, Math.min(1, rankValue)) * 100));
+      gauge = '<div class="rec-gauge" title="종합 랭킹 ' + pct + '%"><span style="width:' + pct + '%"></span></div>';
     }
     // Magazine visual rhythm: mix 4:5 portrait and 16:9 landscape frames
     var ratioClass = (index % 5 === 1 || index % 5 === 3) ? "ratio-16-9" : "ratio-4-5";
@@ -368,11 +367,8 @@
       '" aria-label="' + esc((post.uploader_name || post.uploader) + " " + (titleText || post.post_id)) + '">' +
       '<div class="rec-thumb-frame">' +
       rank + mediaBadge +
-      '<img class="rec-thumb" loading="lazy" src="' + esc(post.thumbnail) +
-      '" alt="' + esc(post.uploader_name || post.post_id) + '"' +
-      ' data-fallback-title="' + esc(titleText || post.uploader_name || post.post_id) + '"' +
-      ' data-fallback-sub="' + esc((post.uploader_name || "") + " · " + (post.site || "")) + '"' +
-      ' data-fallback-site="' + esc(post.site || "") + '">' +
+      '<img class="rec-thumb" loading="lazy" data-media-path="' + esc(post.thumbnail) +
+      '" alt="' + esc(post.uploader_name || post.post_id) + '">' +
       "</div>" +
       '<div class="rec-card-body">' +
       '<div class="rec-card-head">' +
@@ -404,19 +400,30 @@
     var titleText = heroPost.title
       ? String(heroPost.title).trim()
       : (heroPost.uploader_name || heroPost.uploader) + " 대표 아카이브 작품 (#" + heroPost.post_id + ")";
-    var scorePct = heroPost.score != null ? Math.round(heroPost.score * 100) : 100;
+    var heroRank = heroPost.rank_score != null ? heroPost.rank_score : heroPost.score;
+    var scorePct = heroRank != null ? Math.round(heroRank * 100) : 100;
     var folderInfo = heroPost.folder_name
       ? "소속 폴더 <strong>" + esc(heroPost.folder_name) + "</strong> · "
       : "";
     var descHtml = folderInfo +
       "작가 <strong>" + esc(heroPost.uploader_name || heroPost.uploader) + "</strong>님의 게시물입니다. " +
       (heroPost.has_engagement
-        ? ("가중 반응 점수 <strong>" + compact(heroPost.engagement) + "pt</strong> (사이트 내 백분위 상위권)을 기록했습니다.")
+        ? ("가중 반응 점수 <strong>" + compact(heroPost.engagement) + "pt</strong> · 종합 랭킹 상위권을 기록했습니다.")
         : "아카이브에 보존된 최신 미디어 게시물입니다.");
 
     var statsPills = [];
-    if (heroPost.score != null && heroPost.has_engagement) {
-      statsPills.push('<span class="rec-chip hot">백분위 ' + scorePct + "%</span>");
+    if (heroRank != null && heroPost.has_engagement) {
+      statsPills.push('<span class="rec-chip hot">종합 랭킹 ' + scorePct + "%</span>");
+    }
+    if (heroPost.ranking) {
+      var rankParts = heroPost.ranking;
+      statsPills.push('<span class="rec-chip subtle">반응 ' + Math.round((rankParts.reaction || 0) * 100) + "</span>");
+      statsPills.push('<span class="rec-chip subtle">상승 ' + Math.round((rankParts.rising || 0) * 100) + "</span>");
+      statsPills.push('<span class="rec-chip subtle">소스 ' + Math.round((rankParts.source_rank || 0) * 100) + "</span>");
+      statsPills.push('<span class="rec-chip subtle">희소 ' + Math.round((rankParts.rarity || 0) * 100) + "</span>");
+      if (rankParts.return_bonus) {
+        statsPills.push('<span class="rec-chip subtle">복귀 ' + Math.round(rankParts.return_bonus * 100) + "</span>");
+      }
     }
     if (heroPost.likes) {
       statsPills.push('<span class="rec-chip">♥ ' + compact(heroPost.likes) + "</span>");
@@ -435,12 +442,9 @@
     box.innerHTML =
       '<article class="hero-spotlight" tabindex="0" data-post="' + heroPost.id + '">' +
       '<div class="hero-media">' +
-      '<img src="' + esc(heroPost.thumbnail) + '" alt="' + esc(titleText) + '"' +
-      ' data-fallback-title="' + esc(titleText) + '"' +
-      ' data-fallback-sub="' + esc(heroPost.uploader_name || heroPost.uploader) + '"' +
-      ' data-fallback-site="' + esc(heroPost.site) + '">' +
+      '<img data-media-path="' + esc(heroPost.thumbnail) + '" alt="' + esc(titleText) + '">' +
       '<div class="hero-float-badges">' +
-      '<span class="hero-pill-badge">🔥 TODAY\'S SPOTLIGHT</span>' +
+      '<span class="hero-pill-badge">#1 · TODAY\'S SPOTLIGHT</span>' +
       siteChip(heroPost.site) +
       "</div>" +
       "</div>" +
@@ -467,6 +471,82 @@
       "</article>";
   }
 
+  function heroRankCard(post, rank) {
+    var titleText = post.title ? String(post.title).trim() : ("게시물 #" + post.post_id);
+    var rankValue = post.rank_score != null ? post.rank_score : post.score;
+    return '<article class="hero-rank-card" tabindex="0" role="button" data-post="' + post.id + '">' +
+      '<span class="hero-rank-num">#' + rank + '</span>' +
+      '<img loading="lazy" data-media-path="' + esc(post.thumbnail) + '" alt="">' +
+      '<div class="hero-rank-body">' +
+      '<b>' + esc(post.uploader_name || post.uploader || "-") + '</b>' +
+      '<span>' + esc(titleText) + '</span>' +
+      '<small>' + (rankValue != null ? "랭킹 " + Math.round(rankValue * 100) : "아카이브") + '</small>' +
+      '</div></article>';
+  }
+
+  function renderHeroRanks(data) {
+    var strip = byId("heroRankStrip");
+    if (!strip) {
+      return;
+    }
+    var count = Math.max(1, Math.min(12, Number(state.heroCount) || 5));
+    var source = (data.popular && data.popular.length) ? data.popular : (data.recent || []);
+    var list = source.slice(1, count);
+    if (!list.length || count <= 1) {
+      strip.innerHTML = "";
+      strip.classList.add("hidden");
+      return;
+    }
+    strip.classList.remove("hidden");
+    strip.innerHTML = list.map(function (post, index) {
+      return heroRankCard(post, index + 2);
+    }).join("");
+  }
+
+  function collectionMini(post) {
+    var titleText = post.title ? String(post.title).trim() : ("게시물 #" + post.post_id);
+    return '<article class="collection-card" tabindex="0" role="button" data-post="' + post.id + '">' +
+      '<img loading="lazy" data-media-path="' + esc(post.thumbnail) + '" alt="' + esc(titleText) + '">' +
+      '<b>' + esc(post.uploader_name || post.uploader || "-") + '</b>' +
+      '<span>' + esc(titleText) + '</span></article>';
+  }
+
+  function renderCollections(data) {
+    var wrap = byId("collectionGroups");
+    var meta = byId("collectionsMeta");
+    if (!wrap) {
+      return;
+    }
+    var collections = data.collections || {};
+    var folders = collections.folders || [];
+    var themes = collections.themes || [];
+    if (!folders.length && !themes.length) {
+      wrap.innerHTML = '<div class="rec-empty">이 기간에 폴더/테마 묶음을 만들 게시물이 없습니다.</div>';
+      if (meta) {
+        meta.textContent = "0개 묶음";
+      }
+      return;
+    }
+    function block(label, groups, theme) {
+      if (!groups.length) {
+        return "";
+      }
+      return '<div class="collection-block">' +
+        '<div class="collection-block-head"><h3>' + label + '</h3><span>' + groups.length + '개 묶음</span></div>' +
+        groups.map(function (group) {
+          var title = theme ? ("#" + group.title) : group.title;
+          return '<div class="collection-group">' +
+            '<div class="collection-group-head"><h4>' + esc(title) + '</h4><span>' + group.count + '건</span></div>' +
+            '<div class="collection-strip">' + (group.posts || []).map(collectionMini).join("") + '</div>' +
+            '</div>';
+        }).join("") + '</div>';
+    }
+    wrap.innerHTML = block("폴더별 묶음", folders, false) + block("테마별 묶음", themes, true);
+    if (meta) {
+      meta.textContent = "폴더 " + folders.length + " · 테마 " + themes.length;
+    }
+  }
+
   function renderFreshDrops(data) {
     var grid = byId("freshGrid");
     var meta = byId("freshMeta");
@@ -487,10 +567,7 @@
         : "게시물 #" + post.post_id + (post.tags && post.tags.length ? (" · #" + post.tags[0]) : "");
       var badgeLabel = post.media_count > 1 ? ("NEW +" + post.media_count + "장") : "NEW";
       return '<div class="fresh-item" tabindex="0" role="button" data-post="' + post.id + '">' +
-        '<img class="fresh-item-thumb" loading="lazy" src="' + esc(post.thumbnail) + '" alt=""' +
-        ' data-fallback-title="' + esc(post.uploader_name || post.uploader) + '"' +
-        ' data-fallback-sub="' + esc(post.site) + '"' +
-        ' data-fallback-site="' + esc(post.site) + '">' +
+        '<img class="fresh-item-thumb" loading="lazy" data-media-path="' + esc(post.thumbnail) + '" alt="">' +
         '<div class="fresh-item-body">' +
         '<div class="fresh-item-top">' +
         '<span class="fresh-item-uploader">' + esc(post.uploader_name || post.uploader) + "</span>" +
@@ -507,8 +584,8 @@
 
   function uploaderCard(item) {
     var badge = item.is_rare
-      ? '<span class="rec-chip rare">💎 희소 ' + Math.round((item.rarity || 0) * 100) + "%</span>"
-      : '<span class="rec-chip">희소도 ' + Math.round((item.rarity || 0) * 100) + "%</span>";
+      ? '<span class="rec-chip rare">희소 업로더</span>'
+      : '<span class="rec-chip">업로더</span>';
 
     var thumbs = Array.isArray(item.recent_thumbs) && item.recent_thumbs.length
       ? item.recent_thumbs.slice(0, 3)
@@ -519,10 +596,7 @@
       if (thumbs[i]) {
         stripCells.push(
           '<div class="uploader-strip-cell">' +
-          '<img loading="lazy" src="' + esc(thumbs[i]) + '" alt=""' +
-          ' data-fallback-title="' + esc(item.name || item.uploader) + '"' +
-          ' data-fallback-sub="최근작 #' + (i + 1) + '"' +
-          ' data-fallback-site="' + esc(item.site) + '">' +
+          '<img loading="lazy" data-media-path="' + esc(thumbs[i]) + '" alt="">' +
           "</div>"
         );
       } else {
@@ -536,10 +610,7 @@
       esc(item.uploader) + '" data-site="' + esc(item.site) +
       '" aria-label="' + esc((item.name || item.uploader) + " 작가 작품 필터링") + '">' +
       '<div class="rec-uploader-top">' +
-      '<img class="rec-uploader-avatar" loading="lazy" src="' + esc(item.thumbnail) + '" alt=""' +
-      ' data-fallback-title="' + esc(item.name || item.uploader) + '"' +
-      ' data-fallback-sub="' + esc(item.site) + '"' +
-      ' data-fallback-site="' + esc(item.site) + '">' +
+      '<img class="rec-uploader-avatar" loading="lazy" data-media-path="' + esc(item.thumbnail) + '" alt="">' +
       '<div class="rec-uploader-info">' +
       '<div class="rec-uploader-title-row">' +
       "<strong>" + esc(item.name || item.uploader) + "</strong>" +
@@ -702,10 +773,12 @@
     renderPills(data);
     renderCoverageAndKpi(data);
     renderHeroSpotlight(data);
+    renderHeroRanks(data);
     renderFreshDrops(data);
+    renderCollections(data);
 
     byId("recentMeta").textContent = (data.recent || []).length + "건 표시 · 최신 업로드 순";
-    byId("popularMeta").textContent = (data.popular || []).length + "건 표시 · 사이트 내 백분위 정규화";
+    byId("popularMeta").textContent = (data.popular || []).length + "건 표시 · 반응·상승·소스·희소·복귀 종합";
     byId("rareMeta").textContent = (data.rare_uploaders || []).length + "명 선정 · 희소 주기 & 최근작 3장 스트립";
 
     byId("recentGrid").innerHTML = (data.recent || []).length
@@ -725,7 +798,7 @@
       : emptyBox(
           "반응 지표(좋아요·RT·북마크)가 있는 게시물이 없습니다",
           "이 기간(" + (stats.window_posts || 0) + "건 중 지표 보유 " +
-          (stats.window_with_engagement || 0) + "건)에는 반응 메타데이터가 포함된 게시물이 없습니다. 아래 최신 타임라인이나 숨은 보석 섹션을 확인해 보세요.",
+          (stats.window_with_engagement || 0) + "건)에는 반응 메타데이터가 포함된 게시물이 없습니다. 아래 최신 타임라인이나 희소 업로더 섹션을 확인해 보세요.",
           hasFilter
         );
 
@@ -744,13 +817,18 @@
       "건) · 소스 " + (stats.indexed_sources || 0) + "개" +
       (stats.last_indexed_at ? " · 마지막 색인 " + fmtDate(stats.last_indexed_at) : "");
 
-    bindImageFallbacks(document);
+    bindMissingMedia(document);
+    hydrateMedia(document);
   }
 
   // ------------------------------------------------------------------- modal
   function findPostById(postId) {
     var data = state.data || {};
     var pool = (data.popular || []).concat(data.recent || []).concat(data.fresh_drops || []);
+    var collectionGroups = ((data.collections || {}).folders || []).concat((data.collections || {}).themes || []);
+    collectionGroups.forEach(function (group) {
+      pool = pool.concat(group.posts || []);
+    });
     for (var i = 0; i < pool.length; i += 1) {
       if (String(pool[i].id) === String(postId)) {
         return pool[i];
@@ -777,14 +855,12 @@
       return;
     }
     var modalImg = byId("recModalImage");
-    delete modalImg.dataset.fallbackApplied;
-    delete modalImg.dataset.boundFallback;
-    modalImg.dataset.fallbackTitle = post.title || post.uploader_name || post.post_id;
-    modalImg.dataset.fallbackSub = (post.uploader_name || "") + " · " + (post.site || "");
-    modalImg.dataset.fallbackSite = post.site || "";
-    modalImg.src = post.thumbnail + "?full=1";
+    modalImg.classList.remove("is-missing");
+    // 원격에서는 원본(full=1) 대신 축소본을 쓴다 — 대역폭과 E2E 봉투 크기(6MB) 한계.
+    modalImg.dataset.mediaPath = post.thumbnail + (mediaNeedsAuth() ? "" : "?full=1");
     modalImg.alt = post.uploader_name || post.post_id;
-    bindImageFallbacks(byId("recModal"));
+    bindMissingMedia(byId("recModal"));
+    hydrateMedia(byId("recModal"));
 
     var rows = [
       ["업로더", (post.uploader_name || post.uploader || "-") +
@@ -954,7 +1030,257 @@
     });
   }
 
+  function setupHeroCount() {
+    var input = byId("heroCount");
+    var saved = 0;
+    try {
+      saved = parseInt(window.localStorage.getItem("recHeroCount") || "0", 10) || 0;
+    } catch (error) {
+      saved = 0;
+    }
+    state.heroCount = Math.max(1, Math.min(12, saved || 5));
+    if (!input) {
+      return;
+    }
+    input.value = String(state.heroCount);
+    function update() {
+      var value = parseInt(input.value, 10) || 5;
+      state.heroCount = Math.max(1, Math.min(12, value));
+      input.value = String(state.heroCount);
+      try {
+        window.localStorage.setItem("recHeroCount", String(state.heroCount));
+      } catch (error) {
+        /* storage unavailable */
+      }
+      if (state.data) {
+        renderHeroRanks(state.data);
+      }
+    }
+    input.addEventListener("change", update);
+    input.addEventListener("input", function () {
+      var value = parseInt(input.value, 10);
+      if (value >= 1 && value <= 12) {
+        update();
+      }
+    });
+  }
+
+  // 스크롤하면 상단 마스트헤드를 접어 고정 헤더가 차지하는 넓이를 줄인다.
+  // 내릴 때 84px, 올릴 때 24px 로 임계값을 나눠 경계에서 깜빡이지 않게 한다.
+  var HEADER_COMPACT_AT = 84;
+  var HEADER_EXPAND_AT = 24;
+  // 헤더 높이 전환이 끝날 때까지의 여유(max-height 전환 180ms + 프레임 여유).
+  var HEADER_SETTLE_MS = 260;
+  // 접힌 헤더에 마우스를 올리거나 손가락으로 만지면 접었던 줄을 원래 순서대로 도로
+  // 펼쳐 보여준다. 펼치면 필터 칩이 그만큼 내려가므로, 칩(도구막대) 위에서 시작한
+  // 포인터·터치로는 펼치지 않는다 — 누르려던 칩이 손가락 밑에서 빠지고 클릭이
+  // 마스트헤드 버튼으로 새기 때문이다. 손을 뗀 뒤에는 HEADER_PEEK_MS 뒤에 다시 접힌다.
+  var HEADER_PEEK_MS = 1600;
+
+  function recHeader() {
+    return document.querySelector(".rec-header");
+  }
+
+  function setPeek(on, holdMs) {
+    if (state.peekTimer) {
+      window.clearTimeout(state.peekTimer);
+      state.peekTimer = null;
+    }
+    var header = recHeader();
+    if (!header) {
+      return;
+    }
+    if (!on || !state.compact) {
+      state.peek = false;
+      header.classList.remove("is-peek");
+      return;
+    }
+    if (!state.peek) {
+      state.peek = true;
+      header.classList.add("is-peek");
+    }
+    if (holdMs) {
+      state.peekTimer = window.setTimeout(function () {
+        state.peekTimer = null;
+        setPeek(false);
+      }, holdMs);
+    }
+  }
+
+  // 헤더 높이가 바뀌는 동안 스크롤 앵커링을 끈다(frontend/css/recommend.css 의
+  // body.rec-no-anchor). 앵커링이 줄어든/늘어난 높이만큼 scrollY 를 보정하는데, 그
+  // 값이 접힘 임계값(84px)을 넘나들어 접힘과 펼침이 왕복하며 덜덜 떨렸다.
+  function holdAnchor() {
+    var body = document.body;
+    if (!body) {
+      return;
+    }
+    body.classList.add("rec-no-anchor");
+    if (state.anchorTimer) {
+      window.clearTimeout(state.anchorTimer);
+    }
+    state.anchorTimer = window.setTimeout(function () {
+      state.anchorTimer = null;
+      body.classList.remove("rec-no-anchor");
+    }, HEADER_SETTLE_MS);
+  }
+
+  function setCompact(compact) {
+    if (state.compact === compact) {
+      return;
+    }
+    state.compact = compact;
+    var header = recHeader();
+    if (header) {
+      header.classList.toggle("is-compact", compact);
+    }
+    if (!compact) {
+      // 다시 펼쳐졌으면 peek 은 뜻이 없다(클래스가 남으면 다음 접힘에서 되살아난다).
+      setPeek(false);
+    }
+    holdAnchor();
+  }
+
+  function setupCompactHeader() {
+    if (state.compactBound) {
+      return;
+    }
+    function sync() {
+      var top = window.scrollY || window.pageYOffset || 0;
+      if (top > HEADER_COMPACT_AT) {
+        setCompact(true);
+      } else if (top < HEADER_EXPAND_AT) {
+        setCompact(false);
+      }
+    }
+    var header = recHeader();
+    if (header) {
+      // 도구막대(필터 칩) 위인지 판정한다.
+      function overControls(target) {
+        return !!(target && target.closest && target.closest(".rec-controls"));
+      }
+      // 마우스는 칩이 아닌 헤더 영역에 올리면 펼치고, 헤더를 벗어나면 접는다.
+      // 일단 펼친 뒤에는 칩 위로 내려가도 접지 않는다(칩을 고르러 가는 중이다).
+      header.addEventListener("pointermove", function (event) {
+        if (event.pointerType !== "mouse" || !state.compact) {
+          return;
+        }
+        if (!overControls(event.target)) {
+          setPeek(true);
+        }
+      });
+      header.addEventListener("pointerleave", function (event) {
+        if (event.pointerType === "mouse") {
+          setPeek(false);
+        }
+      });
+      // 터치는 만지는 동안 펼치고, 뗀 뒤 잠시 둔다. 다만 칩에서 시작한 터치는
+      // 펼치지 않는다 — 펼치면 칩이 내려가 그 탭이 사라진다(두 번 눌러야 반응).
+      var peekTouchFromControls = false;
+      header.addEventListener("touchstart", function (event) {
+        peekTouchFromControls = overControls(event.target);
+        if (!peekTouchFromControls) {
+          setPeek(true);
+        }
+      }, { passive: true });
+      header.addEventListener("touchend", function () {
+        if (peekTouchFromControls) {
+          peekTouchFromControls = false;
+          return;
+        }
+        setPeek(true, HEADER_PEEK_MS);
+      }, { passive: true });
+      header.addEventListener("touchcancel", function () {
+        peekTouchFromControls = false;
+        setPeek(false);
+      }, { passive: true });
+      // 사용자가 실제로 넘길 때만 펼침을 접는다. scroll 이벤트로 판정하면 안 된다 —
+      // 헤더가 펼쳐질 때 스크롤 앵커링이 scrollY 를 보정해 스크롤이 발생하고,
+      // 그걸 사용자 스크롤로 읽으면 펼치자마자 접혀 깜빡인다.
+      window.addEventListener("wheel", function () {
+        setPeek(false);
+      }, { passive: true });
+      window.addEventListener("touchmove", function () {
+        setPeek(false);
+      }, { passive: true });
+    }
+    window.addEventListener("scroll", sync, { passive: true });
+    state.compactBound = true;
+    sync();
+  }
+
+  function setupSectionSpy() {
+    if (state.scrollSpyBound) {
+      return;
+    }
+    var title = byId("recSpyTitle");
+    var meta = byId("recSpyMeta");
+    var pageTitle = byId("recPageTitle");
+    if (!title || !meta) {
+      return;
+    }
+    var sections = [
+      ["heroSection", "freshMeta"],
+      ["secPopular", "popularMeta"],
+      ["secRare", "rareMeta"],
+      ["secCollections", "collectionsMeta"],
+      ["secRecent", "recentMeta"]
+    ].map(function (entry) {
+      var section = byId(entry[0]);
+      var metaEl = byId(entry[1]);
+      var heading = section ? section.querySelector("h2") : null;
+      return section && heading ? {
+        section: section,
+        title: heading.textContent.trim(),
+        meta: metaEl
+      } : null;
+    }).filter(Boolean);
+    if (!sections.length) {
+      return;
+    }
+    var frame = null;
+    function update() {
+      frame = null;
+      // 헤더 높이는 접힘 상태에 따라 달라진다(데스크톱 279px ↔ 약 111px). 고정값을
+      // 쓰면 접힌 뒤에도 다음 섹션을 미리 잡아 표시등 제목이 앞서 바뀐다.
+      var header = recHeader();
+      var headerHeight = header ? header.offsetHeight : 200;
+      var offset = (window.scrollY || window.pageYOffset || 0) + headerHeight + 28;
+      var active = null;
+      for (var i = 0; i < sections.length; i += 1) {
+        if (sections[i].section.offsetTop <= offset) {
+          active = sections[i];
+        }
+      }
+      if (!active) {
+        title.textContent = "오늘의 아카이브 큐레이션";
+        if (pageTitle) {
+          pageTitle.textContent = "오늘의 아카이브 큐레이션";
+        }
+        meta.textContent = "아카이브 큐레이션 · 추천";
+        return;
+      }
+      title.textContent = active.title;
+      if (pageTitle) {
+        pageTitle.textContent = active.title;
+      }
+      meta.textContent = active.meta ? (active.meta.textContent || "") : "";
+    }
+    window.addEventListener("scroll", function () {
+      if (!frame) {
+        frame = window.requestAnimationFrame(update);
+      }
+    }, { passive: true });
+    state.scrollSpyBound = true;
+    update();
+  }
+
   function bind() {
+    setupHeroCount();
+    setupSectionSpy();
+    setupCompactHeader();
+    // 인증 썸네일(objectURL)은 브라우저 캐시에 남지 않으므로 페이지를 떠날 때 해제한다.
+    window.addEventListener("pagehide", releaseMedia);
     byId("recDays").addEventListener("change", load);
     byId("recSite").addEventListener("change", load);
     byId("recSensitive").addEventListener("change", load);

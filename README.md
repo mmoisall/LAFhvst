@@ -73,8 +73,10 @@ Behaviour:
   **원격 파괴적 작업 허용** is enabled.
 - `reveal` (open Explorer) and profile login launch are desktop-only.
 - Remote clients receive the 400px thumbnail path only (`THUMBNAIL_MAX_PX`).
-- Pairing tokens are single-use, expire after 5 minutes, and rotate after each successful pairing;
-  the device list and revoke buttons live in the same settings card.
+- Pairing tokens are single-use, expire after 5 minutes, and rotate after each successful pairing.
+  While remote access stays on, an expired link is reissued the next time the panel refreshes, so the
+  settings card never gets stuck on "expired". The device list, per-device revoke and
+  **기기 모두 회수** (revoke every device at once) live in the same settings card.
 - `원격 접속 끄기` stops the relay connection immediately (the public URL becomes unavailable).
 - **Stop a running collection** from the phone: the home *Live queue* widget and the DB source row show
   a `■` button while a source is running (`POST /api/sources/{id}/stop`). Cancelling does not count as
@@ -84,7 +86,9 @@ Behaviour:
   shell and 400px thumbnails only; API JSON is never cached. It does not register over plain-http LAN.
 - **Live updates (SSE)**: `GET /api/events` pushes dashboard changes and watcher events over one
   connection; the home screen skips its 4s polling while the stream is connected and falls back to
-  polling when it drops.
+  polling when it drops. Watcher events carry an SSE `id`, so a reconnect continues from
+  `Last-Event-ID` (no duplicated or lost events). A revoked device token stops the stream and
+  returns to the pairing screen.
 - **Notifications (webhook)**: Settings → **알림 (웹훅)** — set a URL (ntfy / Discord / Slack /
   Telegram or a plain JSON/text endpoint), choose the body format, and toggle success/failure
   alerts. **테스트 전송** sends one immediately. Duplicate alerts are throttled per
@@ -242,6 +246,25 @@ How it works / limits:
   initiated by the node you press **동기화** on, so only that node needs to reach the other
   (works over LAN, Tailscale, or a port forward; Windows Firewall may need to allow the port).
 
+### 휴지통 (삭제 백업)
+
+소스·폴더·프로파일·로그를 삭제하기 전에 `data/trash/`에 JSON 백업을 남긴다. 폴더 삭제는 하위 폴더/소스/로그까지 함께 백업하며, 실패하면 삭제를 중단한다.
+
+- 설정 → **휴지통 (삭제 백업)**에서 최근 백업 목록을 보고 **복원** 또는 **영구 삭제**할 수 있다.
+- 보관: 최근 30일 / 최대 100개. 복원은 새 ID로 행을 다시 만들며, 참조 대상(폴더/프로파일)이 없으면 해당 참조는 비운다.
+- 파일 자체는 삭제 API가 건드리지 않으므로 백업 대상은 DB 행이다. `alt-prune`처럼 실제 파일을 지우는 별도 작업은 이 백업에 포함되지 않는다.
+
+### Recommendations (추천 페이지)
+
+`/recommend` 에서 수집 인덱스를 기반으로 발견물을 랭킹한다. 기준은 반응(좋아요/조회)
+백분위, 상승 속도, 소스 내 순위, 업로더 희소도, 오랜 공백 후 복귀 점수를 합성한 종합
+점수이며, 개별 게시물에 점수 내역이 함께 표시된다.
+
+- 상단 히어로 갤러리 개수는 직접 조절할 수 있고 설정에 저장된다.
+- **컬렉션** 섹션이 폴더별·`#테마` 태그별로 게시물을 묶어 보여준다.
+- 희소 업로더(작품 수가 적은 업로더) 배지가 상단에 표시된다.
+- 인덱스는 수집/새로고침 시 자동 갱신되며 `POST /api/recommendations/refresh` 로 수동 재구축할 수 있다.
+
 ### Legacy HVST migration (separate repo)
 
 The tool that migrates the legacy HVST (`LAFhvst old`) `hvst.db` to the current `lafhvst.db` is
@@ -351,8 +374,9 @@ python main.py --serve    # 창 없이 서버만 실행 (또는 LAF_NO_GUI=1)
   기기에서 거부된다.
 - `reveal`(탐색기 열기), 프로파일 로그인 실행은 데스크톱 전용이다.
 - 원격 클라이언트에는 400px 축소본 경로만 제공된다 (`THUMBNAIL_MAX_PX`).
-- 페어링 토큰은 1회용·5분 만료이며 기기 등록 성공 시 자동 회전한다. 기기 목록과 회수 버튼은
-  같은 설정 카드에 있다.
+- 페어링 토큰은 1회용·5분 만료이며 기기 등록 성공 시 자동 회전한다. 원격 접속이 켜져 있는 동안
+  링크가 만료되면 설정 화면을 다시 조회할 때 자동으로 재발급되어, 카드가 "만료됨" 에서 멈추지
+  않는다. 기기 목록·기기별 회수·**기기 모두 회수** 버튼은 같은 설정 카드에 있다.
 - **원격 접속 끄기**는 릴레이 연결을 즉시 종료한다(공개 주소 사용 불가).
 - **실행 중 수집 정지**: 폰에서 홈 *작업 큐* 위젯과 DB 소스 행에 `■` 버튼이 표시된다
   (`POST /api/sources/{id}/stop`). 취소는 실패로 기록되지 않고 INFO 로그만 남는다.
@@ -360,7 +384,9 @@ python main.py --serve    # 창 없이 서버만 실행 (또는 LAF_NO_GUI=1)
   매니페스트·아이콘·서비스 워커를 앱이 직접 서빙한다. 서비스 워커는 셸과 400px 썸네일만
   캐시하고 API JSON 은 캐시하지 않는다. 평문 http(LAN) 접속에서는 등록되지 않는다.
 - **실시간 갱신(SSE)**: `GET /api/events` 가 대시보드 변화와 감시 이벤트를 한 연결로 밀어준다.
-  연결 중에는 홈 화면의 4초 폴링을 건너뛰고, 끊기면 폴링으로 자동 복귀한다.
+  연결 중에는 홈 화면의 4초 폴링을 건너뛰고, 끊기면 폴링으로 자동 복귀한다. 감시 이벤트에는
+  `id` 가 붙어 재연결 시 `Last-Event-ID` 로 이어받으므로 같은 이벤트가 두 번 오거나 유실되지
+  않는다. 기기가 회수되면 스트림을 멈추고 페어링 화면으로 돌아간다.
 - **알림(웹훅)**: 설정 → **알림 (웹훅)** 에서 URL(ntfy / Discord / Slack / Telegram 또는 일반
   JSON·텍스트 엔드포인트)과 본문 형식, 완료/실패 알림 여부를 지정한다. **테스트 전송**으로 즉시
   확인할 수 있다. 같은 소스·같은 종류의 알림은 `notifyMinIntervalSec` 로 억제하고, 취소된
@@ -491,22 +517,46 @@ python main.py --serve    # 창 없이 서버만 실행 (또는 LAF_NO_GUI=1)
    B에도 A를 같은 방식으로 등록한다.
 4. **테스트**는 연결 확인, **미리보기**는 전송 없이 계획(당김/밀어줌/충돌 건수)만 계산,
    **동기화**는 실제 양방향 전송을 수행한다. **전체 동기화**는 활성 피어 전체를 실행한다.
-5. **옵션**: sha1 무결성 검증(기본 on), 충돌 시 원격 우선, 주기 자동 동기화, 수신 후
-   대체경로 재동기화.
+5. **옵션**: sha1 무결성 검증(기본 on), 충돌 처리(건너뛰기/원격 우선/로컬 우선),
+   상대에게만 있는 소스도 내 목록에 만들기, 주기 자동 동기화, 수신 후 대체경로 재동기화.
 
 동작 방식 / 제약:
 
 - 파일은 소스별 **상대경로 + 크기**로 매칭한다(미디어 + 대응하는 `.metadata/<rel>.json`).
   소스는 `site`+`key` 로 매칭하므로 루트 폴더·표시 이름·저장 폴더명이 서로 달라도 된다. 단,
   두 인스턴스가 **같은 gallery-dl 파일명/디렉터리 템플릿**을 써야 경로가 일치한다.
-- 경로와 크기가 같으면 동일 파일로 간주한다(같은 크기·다른 내용은 감지하지 못함). 같은 경로의
-  크기가 다르면 **충돌**로 보고하며, "충돌 시 원격 우선"을 켜지 않으면 건드리지 않는다.
+- 경로와 크기가 같으면 동일 파일로 본다. 단, `.metadata/*.json` 은 1MB 이하일 때 내용 sha1 까지
+  비교해 태그·메모만 고친 파일도 잡는다. 같은 경로의 내용이 다르면 **충돌**이고, 처리 방식은
+  옵션에서 고른다: 건너뛰기(기본) / 원격 우선 / 로컬 우선. 로컬 우선은 상대가 "자료 받기"를
+  허용해야 한다.
+- 옵션 **상대에게만 있는 소스도 만들기**를 켜면, 상대에게만 있는 소스를 내 목록에 새로 만들고
+  전체 아카이브를 받아온다(상대가 "소스 현황 공유"와 "자료 내려주기"를 허용해야 함). 미리보기는
+  만들어질 소스와 받을 파일 수·용량만 보여주고 아무것도 만들지 않는다.
 - 모든 전송은 sha1 헤더를 함께 보내고 수신 측이 검증한 뒤 원자적으로 교체하므로 중단되어도
   부분 파일이 남지 않는다(`.part` 잔여물 정리).
 - 수신한 미디어/메타데이터는 즉시 재색인되고(추천 페이지), 설정되어 있으면 대체경로도 재동기화한다.
 - 피어 API(`/api/peer/*`)는 공유 토큰이 필요하고, 설정/실행 API는 loopback 전용이므로 앱이 도는
   PC에서 설정한다. 전송은 항상 **동기화**를 누른 쪽이 시작하므로 그 노드만 상대에 접속할 수 있으면
   된다(같은 LAN, Tailscale, 포트포워딩 모두 가능. Windows 방화벽에서 포트 허용이 필요할 수 있음).
+
+### 휴지통 (삭제 백업)
+
+소스·폴더·프로파일·로그를 삭제하기 전에 `data/trash/`에 JSON 백업을 남긴다. 폴더 삭제는
+하위 폴더/소스/로그까지 함께 백업하며, 백업에 실패하면 삭제를 중단한다.
+
+- 설정 → **휴지통 (삭제 백업)**에서 최근 백업 목록을 보고 **복원** 또는 **영구 삭제**할 수 있다.
+- 보관 기준은 최근 30일 / 최대 100개이고, 복원은 새 ID로 행을 다시 만든다.
+- 백업 대상은 DB 행이다(파일 자체는 삭제 API가 건드리지 않는다).
+
+### 추천 페이지
+
+`/recommend` 에서 수집 인덱스 기반으로 발견물을 랭킹한다. 종합 점수는 반응 백분위·상승
+속도·소스 내 순위·업로더 희소도·장기 공백 후 복귀를 합성하며, 게시물별 점수 내역이 함께
+표시된다.
+
+- 히어로 갤러리 개수는 조절할 수 있고 설정에 저장된다.
+- **컬렉션** 섹션이 폴더별·`#테마` 태그별로 게시물을 묶는다.
+- 수집/새로고침 시 인덱스가 자동 갱신되며 `POST /api/recommendations/refresh`로 재구축할 수 있다.
 
 ### 구형 HVST 이관 (별도 저장소)
 

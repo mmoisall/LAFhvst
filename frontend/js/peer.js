@@ -38,6 +38,8 @@
     preview: null,
     inviteResult: null,
     seenRequestIds: null,
+    syncRun: false,   // 직전 폴링에서 동기화가 실행 중이었는지
+    reportAt: "",     // 이미 알린 보고서 시각(토스트 중복 방지)
     pollCount: 0,
     timer: null,
     interval: 0
@@ -98,6 +100,18 @@
       i += 1;
     } while (n >= 1024 && i < units.length - 1);
     return n.toFixed(1) + " " + units[i];
+  }
+
+  function fmtDuration(value) {
+    var seconds = Math.max(0, Math.round(Number(value) || 0));
+    if (seconds < 60) {
+      return seconds + "초";
+    }
+    var minutes = Math.floor(seconds / 60);
+    if (minutes < 60) {
+      return minutes + "분 " + (seconds % 60) + "초";
+    }
+    return Math.floor(minutes / 60) + "시간 " + (minutes % 60) + "분";
   }
 
   function maskToken(token) {
@@ -176,6 +190,18 @@
     }
   }
 
+  function setSelected(id, value) {
+    var el = byId(id);
+    if (el) {
+      el.value = value || "skip";
+    }
+  }
+
+  function selectedValue(id, fallback) {
+    var el = byId(id);
+    return (el && el.value) || fallback;
+  }
+
   // ---- 데이터 조회 ------------------------------------------------------
 
   function findFriend(id) {
@@ -208,6 +234,9 @@
 
   function presenceState(presence) {
     var data = presence || {};
+    if (data.token_invalid) {
+      return { key: "token", label: "재연결 필요" };
+    }
     if (data.hidden) {
       return { key: "hidden", label: "상태 비공개" };
     }
@@ -226,6 +255,9 @@
 
   function allowsHtml(presence) {
     var data = presence || {};
+    if (data.token_invalid) {
+      return badge("친구가 내 토큰을 모릅니다 · 다시 초대 필요", "off");
+    }
     if (data.hidden) {
       return badge("상태 비공개", "off");
     }
@@ -627,6 +659,7 @@
         "</div>" +
         '<div class="friend-head-badges">' +
           '<span class="friend-presence" data-ref="presence">확인 중</span>' +
+          '<span class="friend-badge hidden" data-ref="report-badge"></span>' +
           tokenBadge +
         "</div>" +
       "</header>" +
@@ -676,6 +709,7 @@
       meta: article.querySelector('[data-ref="meta"]'),
       allows: article.querySelector('[data-ref="allows"]'),
       error: article.querySelector('[data-ref="error"]'),
+      reportBadge: article.querySelector('[data-ref="report-badge"]'),
       sources: article.querySelector('[data-ref="sources"]'),
       gaps: article.querySelector('[data-ref="gaps"]'),
       collect: article.querySelector('[data-ref="collect"]'),
@@ -774,6 +808,40 @@
     });
   }
 
+  function friendReportText(report) {
+    if (!report || !report.at) {
+      return "";
+    }
+    var bits = [];
+    if (report.pull) {
+      bits.push("당김 " + fmtNumber(report.pull));
+    }
+    if (report.push) {
+      bits.push("밀어줌 " + fmtNumber(report.push));
+    }
+    if (report.conflicts) {
+      bits.push("충돌 " + fmtNumber(report.conflicts));
+    }
+    if (report.resumed) {
+      bits.push("이어전송 " + fmtNumber(report.resumed));
+    }
+    if (report.skipped) {
+      bits.push("건너뜀 " + fmtNumber(report.skipped));
+    }
+    if (report.errors) {
+      bits.push("오류 " + fmtNumber(report.errors));
+    }
+    var head = report.ok === false
+      ? "최근 동기화 실패"
+      : (report.cancelled ? "최근 동기화 중지" : "최근 동기화");
+    var text = head +
+      (bits.length ? " " + bits.join(" · ") : " (변경 없음)");
+    if (report.error) {
+      text += " — " + report.error;
+    }
+    return text;
+  }
+
   function applyPresence(id) {
     var row = state.rows[String(id)];
     if (!row) {
@@ -803,7 +871,23 @@
       if (friend.last_sync_at) {
         parts.push("마지막 동기화 " + fmtTime(friend.last_sync_at));
       }
+      if (friend.last_report) {
+        parts.push(friendReportText(friend.last_report));
+      }
+      if (friend.next_auto_sync) {
+        parts.push("다음 자동 동기화 " + fmtTime(friend.next_auto_sync));
+      }
       row.meta.textContent = parts.length ? parts.join(" · ") : "확인 기록이 없습니다.";
+    }
+
+    if (row.reportBadge) {
+      var report = friend.last_report || null;
+      var bad = Boolean(report && (report.ok === false || report.errors));
+      row.reportBadge.className = "friend-badge" + (bad ? (report.ok === false ? " off" : " warn") : " hidden");
+      row.reportBadge.textContent = bad
+        ? (report.ok === false ? "동기화 실패" : "오류 " + fmtNumber(report.errors))
+        : "";
+      row.reportBadge.title = bad && report.error ? String(report.error) : "";
     }
 
     if (row.allows) {
@@ -957,18 +1041,56 @@
     return [];
   }
 
-  function toggleGaps(id) {
-    if (!panelEl(id, "gaps")) {
-      return;
+  function gapSourceKeys(entry, reports) {
+    var known = entry.keys || [];
+    var index = {};
+    known.forEach(function (item) {
+      index[item.key] = true;
+    });
+    reports.forEach(function (report) {
+      ((report && report.sources) || []).forEach(function (source) {
+        var key = String(source.site || "") + (source.key ? ":" + source.key : "");
+        if (!source.key || index[key]) {
+          return;
+        }
+        index[key] = true;
+        known.push({ key: key, name: source.name || key });
+      });
+    });
+    return known;
+  }
+
+  // 소스가 둘 이상이면 공백 비교 대상을 골라 볼 수 있게 한다(서버 `sites` 필터).
+  function gapFilterHtml(entry) {
+    var keys = entry.keys || [];
+    if (keys.length < 2) {
+      return "";
     }
-    var entry = panelState(id).gaps;
-    if (entry && entry.open) {
-      closePanel(id, "gaps");
-      return;
-    }
+    var active = entry.sites || [];
+    var chips = ['<button type="button" class="btn btn-sm' + (active.length ? "" : " primary") +
+      '" data-action="gap-site" data-site="">전체 소스</button>'];
+    keys.forEach(function (item) {
+      var on = active.indexOf(item.key) !== -1;
+      chips.push('<button type="button" class="btn btn-sm' + (on ? " primary" : "") +
+        '" data-action="gap-site" data-site="' + escapeHtml(item.key) + '">' +
+        escapeHtml(item.name || item.key) + "</button>");
+    });
+    return '<div class="gap-filter">' + chips.join("") +
+      '<span class="muted">' +
+      (active.length
+        ? "· " + fmtNumber(active.length) + " / " + fmtNumber(keys.length) + " 소스만 비교 중"
+        : "· 모든 소스 비교") +
+      "</span></div>";
+  }
+
+  function loadGaps(id, sites) {
+    var panels = panelState(id);
+    var entry = panels.gaps || {};
+    entry.sites = sites || [];
+    panels.gaps = entry;
     writePanel(id, "gaps", '<p class="muted">공백을 비교하는 중…</p>');
-    window.API.friendGaps(id).then(function (result) {
-      if (!result || !result.ok) {
+    window.API.friendGaps(id, entry.sites).then(function (result) {
+      if (!result || (!result.report && !result.reports)) {
         var message = (result && result.error) ||
           (result && result.hidden ? "상대가 소스 현황 공유를 꺼 두었습니다." : "공백을 비교할 수 없습니다.");
         writePanel(id, "gaps", '<p class="friend-error-text">' + escapeHtml(message) + "</p>");
@@ -979,10 +1101,45 @@
         writePanel(id, "gaps", '<p class="muted">비교 결과가 없습니다.</p>');
         return;
       }
-      writePanel(id, "gaps", reports.map(reportCardHtml).join(""));
+      entry.keys = gapSourceKeys(entry, reports);
+      var filter = gapFilterHtml(entry);
+      // 일부 소스에서만 오류가 난 경우에도 나머지 비교 결과는 보여준다.
+      var note = result.error
+        ? '<p class="friend-error-text">' + escapeHtml(result.error) + "</p>"
+        : "";
+      writePanel(id, "gaps", filter + note + reports.map(reportCardHtml).join(""));
     }).catch(function (error) {
       writePanel(id, "gaps", '<p class="friend-error-text">' + escapeHtml(error.message || "공백 비교 실패") + "</p>");
     });
+  }
+
+  function toggleGapSite(id, site) {
+    var entry = panelState(id).gaps || {};
+    var active = (entry.sites || []).slice();
+    if (!site) {
+      active = [];
+    } else {
+      var index = active.indexOf(site);
+      if (index === -1) {
+        active.push(site);
+      } else {
+        active.splice(index, 1);
+      }
+    }
+    loadGaps(id, active);
+  }
+
+  function toggleGaps(id) {
+    if (!panelEl(id, "gaps")) {
+      return;
+    }
+    var entry = panelState(id).gaps;
+    if (entry && entry.open) {
+      closePanel(id, "gaps");
+      return;
+    }
+    var friend = findFriend(id) || {};
+    loadGaps(id, (entry && entry.sites) || friend.gaps_sites || []);
   }
 
   function startFriendSync(id) {
@@ -1072,6 +1229,8 @@
       toggleSources(id);
     } else if (action === "gaps") {
       toggleGaps(id);
+    } else if (action === "gap-site") {
+      toggleGapSite(id, button.dataset.site || "");
     } else if (action === "sync") {
       startFriendSync(id);
     } else if (action === "collect") {
@@ -1104,12 +1263,30 @@
 
   function renderProgress(sync) {
     var box = byId("friendProgress");
-    if (!box) {
-      return;
-    }
     var running = Boolean(sync && sync.running);
-    box.classList.toggle("hidden", !running);
+    var stopping = Boolean(sync && sync.stopping);
+    if (box) {
+      box.classList.toggle("hidden", !running);
+    }
+    var stopBtn = byId("friendStopBtn");
+    if (stopBtn) {
+      stopBtn.classList.toggle("hidden", !running);
+      stopBtn.disabled = stopping;
+      stopBtn.textContent = stopping ? "중지 중…" : "동기화 중지";
+    }
+    // 피어(기기) 탭에서 시작한 동기화도 같은 상태를 쓴다 — 중지 버튼을 함께 노출한다.
+    var peerStop = byId("peerStopBtn");
+    if (peerStop) {
+      peerStop.classList.toggle("hidden", !running);
+      peerStop.disabled = stopping;
+      peerStop.textContent = stopping ? "중지 중…" : "동기화 중지";
+    }
+    var line = byId("peerProgressLine");
     if (!running) {
+      if (line) {
+        line.classList.add("hidden");
+        line.textContent = "";
+      }
       return;
     }
     var progress = (sync && sync.progress) || {};
@@ -1124,18 +1301,42 @@
     if (progress.site || progress.key) {
       parts.push(String(progress.site || "") + (progress.key ? ":" + progress.key : ""));
     }
-    if (progress.total) {
-      parts.push(fmtNumber(progress.done) + " / " + fmtNumber(progress.total));
+    var files = Number(progress.total || 0);
+    var doneFiles = Number(progress.done || 0);
+    if (files) {
+      parts.push(fmtNumber(doneFiles) + " / " + fmtNumber(files));
     }
-    var text = byId("friendProgressText");
-    if (text) {
-      text.textContent = parts.join(" ") || "동기화 진행 중…";
+    var bytesDone = Number(progress.bytes_done || 0);
+    var bytesTotal = Number(progress.bytes_total || 0);
+    var transfer = bytesTotal > 0 && progress.phase !== "compare" && progress.phase !== "source";
+    var ratio = files > 0 ? doneFiles / files : 0;
+    if (transfer) {
+      var inner = Math.min(1, bytesDone / bytesTotal);
+      parts.push(fmtBytes(bytesDone) + " / " + fmtBytes(bytesTotal) + " (" + Math.round(inner * 100) + "%)");
+      var rate = Number(progress.bytes_per_sec || 0);
+      var eta = Number(progress.eta_seconds || 0);
+      if (rate > 0) {
+        parts.push(fmtBytes(rate) + "/s");
+        if (eta > 0) {
+          parts.push("남은 " + fmtDuration(eta));
+        }
+      }
+      // 전체 진행률 = 끝난 파일 + 지금 파일의 전송 비율
+      var base = Math.max(0, doneFiles - 1);
+      ratio = files > 0 ? (base + inner) / files : inner;
+    }
+    var text = parts.join(" ") || "동기화 진행 중…";
+    var label = byId("friendProgressText");
+    if (label) {
+      label.textContent = text;
+    }
+    if (line) {
+      line.textContent = text;
+      line.classList.remove("hidden");
     }
     var bar = byId("friendProgressBar");
     if (bar) {
-      var total = Number(progress.total || 0);
-      var done = Number(progress.done || 0);
-      bar.style.width = total > 0 ? Math.min(100, Math.round((done / total) * 100)) + "%" : "0%";
+      bar.style.width = Math.min(100, Math.round(ratio * 100)) + "%";
     }
   }
 
@@ -1150,13 +1351,52 @@
 
   function reportTotalsHtml(report) {
     var totals = report.totals || {};
+    var adopted = (report.adopted || []).length;
     return '<div class="peer-report-totals">' +
       "<span>당김 <b>" + fmtNumber(totals.pull) + "</b></span>" +
       "<span>밀어줌 <b>" + fmtNumber(totals.push) + "</b></span>" +
+      (totals.resumed ? "<span>이어전송 <b>" + fmtNumber(totals.resumed) + "</b></span>" : "") +
+      (totals.skipped ? "<span>건너뜀 <b>" + fmtNumber(totals.skipped) + "</b></span>" : "") +
+      (totals.cleaned ? "<span>잔여물 정리 <b>" + fmtNumber(totals.cleaned) + "</b></span>" : "") +
       "<span>충돌 <b>" + fmtNumber(totals.conflicts) + "</b></span>" +
+      (adopted ? "<span>새 소스 <b>" + fmtNumber(adopted) + "</b></span>" : "") +
       "<span>오류 <b>" + fmtNumber(totals.errors) + "</b></span>" +
       "<span>용량 " + fmtBytes(totals.bytes) + "</span>" +
       "</div>";
+  }
+
+  function conflictActionLabel(action) {
+    if (action === "pull") {
+      return "원격 우선";
+    }
+    if (action === "push") {
+      return "로컬 우선";
+    }
+    return "건너뜀";
+  }
+
+  function conflictDetail(sample) {
+    var reason = sample.reason === "meta"
+      ? "메타데이터 내용 다름"
+      : fmtBytes(sample.local_size) + " ↔ " + fmtBytes(sample.remote_size);
+    return reason + " · " + conflictActionLabel(sample.action);
+  }
+
+  function sampleListHtml(entry, field, label) {
+    var samples = entry[field] || [];
+    if (!samples.length) {
+      return "";
+    }
+    var total = field === "pull_samples" ? entry.pull : entry.push;
+    var metaCount = field === "pull_samples" ? entry.pull_meta : entry.push_meta;
+    var heading = label + " " + fmtNumber(total) +
+      (metaCount ? " · 메타 " + fmtNumber(metaCount) : "");
+    return '<details class="peer-samples"><summary>' + escapeHtml(heading) + "</summary><ul>" +
+      samples.map(function (item) {
+        return "<li>" + escapeHtml(item.rel) +
+          ' <span class="muted">' + escapeHtml(item.kind === "meta" ? "메타데이터" : "미디어") +
+          " · " + fmtBytes(item.size) + "</span></li>";
+      }).join("") + "</ul></details>";
   }
 
   function sourceRowHtml(entry) {
@@ -1174,17 +1414,25 @@
       conflictHtml = '<details class="peer-conflicts"><summary>충돌 샘플 ' + fmtNumber(samples.length) + "</summary><ul>" +
         samples.map(function (sample) {
           return "<li>" + escapeHtml(sample.rel) +
-            ' <span class="muted">(' + fmtBytes(sample.local_size) +
-            " ↔ " + fmtBytes(sample.remote_size) + ")</span></li>";
+            ' <span class="muted">(' + escapeHtml(conflictDetail(sample)) + ")</span></li>";
         }).join("") + "</ul></details>";
     }
+    var gapHtml = sampleListHtml(entry, "pull_samples", "당길 파일") +
+      sampleListHtml(entry, "push_samples", "보낼 파일");
     var label = String(entry.site || "") + (entry.key ? ":" + entry.key : "");
+    var adoptedBadge = entry.adopted
+      ? ' <span class="peer-badge preview">새 소스</span>'
+      : "";
+    var conflictCell = fmtNumber(entry.conflicts);
+    if (entry.conflicts_resolved) {
+      conflictCell += ' <span class="muted">(해결 ' + fmtNumber(entry.conflicts_resolved) + ")</span>";
+    }
     return "<tr>" +
-      '<td class="peer-src-name"><div>' + escapeHtml(entry.name || label) + "</div>" +
-        '<div class="muted">' + escapeHtml(label) + "</div>" + conflictHtml + "</td>" +
+      '<td class="peer-src-name"><div>' + escapeHtml(entry.name || label) + adoptedBadge + "</div>" +
+        '<div class="muted">' + escapeHtml(label) + "</div>" + gapHtml + conflictHtml + "</td>" +
       "<td>" + fmtNumber(entry.pull) + "</td>" +
       "<td>" + fmtNumber(entry.push) + "</td>" +
-      "<td>" + fmtNumber(entry.conflicts) + "</td>" +
+      "<td>" + conflictCell + "</td>" +
       "<td>" + fmtNumber(entry.same) + "</td>" +
       "<td>" + fmtBytes(entry.bytes) + "</td>" +
       "<td>" + errHtml + "</td>" +
@@ -1206,11 +1454,31 @@
     var peer = report.peer || {};
     var badgeHtml = report.dry_run
       ? '<span class="peer-badge preview">미리보기</span>'
-      : '<span class="peer-badge ' + (report.ok ? "ok" : "err") + '">' +
-        (report.ok ? "성공" : "오류") + "</span>";
+      : report.cancelled
+        ? '<span class="peer-badge preview">중지됨</span>'
+        : '<span class="peer-badge ' + (report.ok ? "ok" : "err") + '">' +
+          (report.ok ? "성공" : "오류") + "</span>";
     var times = "시작 " + escapeHtml(fmtTime(report.started_at)) +
       (report.finished_at ? " · 종료 " + escapeHtml(fmtTime(report.finished_at)) : "");
     var sources = report.sources || [];
+    // 상대가 이미 갖고 있어 건너뛴 파일(매니페스트만 낡았던 경우)을 접어서 보여준다.
+    var skippedRows = [];
+    sources.forEach(function (source) {
+      (source.skipped_samples || []).forEach(function (sample) {
+        skippedRows.push(
+          String(source.site || "") + (source.key ? ":" + source.key : "") + " / " +
+          String((sample && sample.rel) || "") +
+          ((sample && sample.size) ? " · " + fmtBytes(sample.size) : "")
+        );
+      });
+    });
+    var skippedHtml = skippedRows.length
+      ? '<details class="peer-unmatched"><summary>건너뛴 파일 ' +
+        fmtNumber(report.totals && report.totals.skipped) + "</summary><ul>" +
+        skippedRows.map(function (line) {
+          return "<li>" + escapeHtml(line) + "</li>";
+        }).join("") + "</ul></details>"
+      : "";
     var tableHtml = sources.length
       ? '<div class="peer-src-wrap"><table class="peer-src-table"><thead><tr>' +
         "<th>소스</th><th>당김</th><th>밀어줌</th><th>충돌</th><th>동일</th><th>용량</th><th>오류</th>" +
@@ -1225,6 +1493,28 @@
         }).join("") + "</ul></details>"
       : "";
 
+    var adopted = report.adopted || [];
+    var adoptedHtml = adopted.length
+      ? '<details class="peer-unmatched" open><summary>새로 만든 소스 ' + fmtNumber(adopted.length) +
+        (report.dry_run ? " (미리보기)" : "") + "</summary>" +
+        matchListHtml(adopted, "없음") + "</details>"
+      : "";
+    var policyText = report.conflict
+      ? "충돌 처리: " + conflictActionLabel(report.conflict) +
+        (report.conflict_note ? " · " + report.conflict_note : "") +
+        (report.adopt_disabled ? " · " + report.adopt_disabled : "")
+      : (report.adopt_disabled || "");
+    if (report.cancel_note) {
+      policyText = (policyText ? policyText + " · " : "") + report.cancel_note;
+    }
+    // 중지된 친구 동기화는 남은 소스만 다시 실행할 수 있게 버튼을 붙인다.
+    var resumeBtnHtml = "";
+    var resumeMatch = /^friend:(\d+)$/.exec(String(peer.id || ""));
+    if (resumeMatch && report.cancelled && (report.pending_keys || []).length) {
+      resumeBtnHtml = '<button class="btn peer-resume-btn" data-friend="' + resumeMatch[1] + '">' +
+        "이어서 동기화 (" + fmtNumber(report.pending_keys.length) + " 소스)</button>";
+    }
+
     return '<article class="peer-report-card">' +
       '<header class="peer-report-head"><div><b>' +
         escapeHtml(peer.name || peer.url || "(알 수 없음)") + "</b>" +
@@ -1233,7 +1523,12 @@
       "</div>" + badgeHtml + "</header>" +
       '<p class="muted peer-report-time">' + times + "</p>" +
       reportTotalsHtml(report) +
+      (policyText ? '<p class="muted">' + escapeHtml(policyText) + "</p>" : "") +
+      (report.resume_hint ? '<p class="muted">' + escapeHtml(report.resume_hint) + "</p>" : "") +
+      (resumeBtnHtml ? '<p class="peer-resume-row">' + resumeBtnHtml + "</p>" : "") +
       errorsHtml +
+      adoptedHtml +
+      skippedHtml +
       tableHtml +
       '<details class="peer-unmatched"><summary>한쪽에만 있는 소스 (로컬 ' +
         fmtNumber((report.unmatched_local || []).length) + " · 원격 " +
@@ -1252,6 +1547,41 @@
     container.innerHTML = list.length
       ? list.map(reportCardHtml).join("")
       : '<p class="muted">' + escapeHtml(emptyText || "결과가 없습니다.") + "</p>";
+  }
+
+  // 동기화가 끝났을 때 실패만 알린다(성공은 카드·보고서로 충분하다).
+  function notifySyncResult(wrap) {
+    var reports = (wrap && wrap.reports) || [];
+    if (!reports.length) {
+      if (wrap && wrap.error) {
+        showToast("동기화 실패: " + wrap.error, "error");
+      }
+      return;
+    }
+    var failed = 0;
+    var errors = 0;
+    var first = "";
+    reports.forEach(function (item) {
+      var data = item || {};
+      if (data.ok === false) {
+        failed += 1;
+      }
+      errors += Number((data.totals && data.totals.errors) || 0);
+      if (!first) {
+        var list = data.errors || [];
+        if (list.length) {
+          first = String(list[0]);
+        }
+      }
+    });
+    if (!failed && !errors) {
+      return;
+    }
+    var label = failed ? "동기화 실패 " + fmtNumber(failed) + "곳" : "동기화 완료";
+    if (errors) {
+      label += " · 오류 " + fmtNumber(errors) + "건";
+    }
+    showToast(label + (first ? " — " + first : ""), "error");
   }
 
   function renderReport(sync) {
@@ -1278,7 +1608,8 @@
     setChecked("friendPresenceToggle", settings.presence_enabled !== false);
     setChecked("friendAutoSyncToggle", settings.auto_sync);
     setChecked("friendVerifyToggle", settings.verify);
-    setChecked("friendOverwriteToggle", settings.overwrite);
+    setSelected("friendConflictSelect", settings.conflict || (settings.overwrite ? "pull" : "skip"));
+    setChecked("friendAdoptToggle", settings.adopt === true);
     setChecked("friendSyncAltToggle", settings.sync_alt !== false);
   }
 
@@ -1287,7 +1618,8 @@
       presence_enabled: byId("friendPresenceToggle").checked,
       auto_sync: byId("friendAutoSyncToggle").checked,
       verify: byId("friendVerifyToggle").checked,
-      overwrite: byId("friendOverwriteToggle").checked,
+      conflict: selectedValue("friendConflictSelect", "skip"),
+      adopt: byId("friendAdoptToggle").checked,
       sync_alt: byId("friendSyncAltToggle").checked
     }).then(function (result) {
       if (state.overview && result && result.settings) {
@@ -1414,7 +1746,8 @@
   function renderManualOptions() {
     var config = state.config || {};
     setChecked("peerVerifyToggle", config.verify);
-    setChecked("peerOverwriteToggle", config.overwrite);
+    setSelected("peerConflictSelect", config.conflict || (config.overwrite ? "pull" : "skip"));
+    setChecked("peerAdoptToggle", config.adopt === true);
     setChecked("peerAutoSyncToggle", config.auto_sync);
     setChecked("peerSyncAltToggle", config.sync_alt);
     var hours = byId("peerAutoSyncHours");
@@ -1493,7 +1826,8 @@
     }
     saveConfig({
       verify: byId("peerVerifyToggle").checked,
-      overwrite: byId("peerOverwriteToggle").checked,
+      conflict: selectedValue("peerConflictSelect", "skip"),
+      adopt: byId("peerAdoptToggle").checked,
       auto_sync: byId("peerAutoSyncToggle").checked,
       auto_sync_hours: hours,
       sync_alt: byId("peerSyncAltToggle").checked
@@ -1501,7 +1835,8 @@
       if (config) {
         if (state.overview && state.overview.settings) {
           state.overview.settings.verify = config.verify;
-          state.overview.settings.overwrite = config.overwrite;
+          state.overview.settings.conflict = config.conflict;
+          state.overview.settings.adopt = config.adopt;
           state.overview.settings.sync_alt = config.sync_alt;
         }
         renderFriendOptions();
@@ -1729,6 +2064,16 @@
         map[String(item.id)] = item.presence || {};
       });
       state.presence = map;
+      var sync = state.status.sync || {};
+      var wrap = sync.report || null;
+      var reportAt = String((wrap && wrap.at) || "");
+      if (state.syncRun && !sync.running && reportAt && reportAt !== state.reportAt) {
+        notifySyncResult(wrap);
+      }
+      state.syncRun = Boolean(sync.running);
+      if (reportAt) {
+        state.reportAt = reportAt;
+      }
       renderProgress(state.status.sync);
       renderReport(state.status.sync);
       renderLastSync();
@@ -1840,6 +2185,24 @@
         }
       });
     }
+    bindNodeCopy(byId("friendNodeIdText"), "노드 ID");
+    bindNodeCopy(byId("friendNodeAutoUrl"), "자동 주소");
+    bindNodeCopy(byId("friendNodeUrlsText"), "주소 후보");
+  }
+
+  function bindNodeCopy(el, label) {
+    if (!el) {
+      return;
+    }
+    el.classList.add("copyable");
+    el.title = "클릭하여 " + label + " 복사";
+    el.addEventListener("click", function () {
+      var text = (el.textContent || "").trim();
+      if (!text || text === "-") {
+        return;
+      }
+      copyText(text, label + "를 복사했습니다.");
+    });
   }
 
   function bindInvites() {
@@ -1925,6 +2288,89 @@
     if (save) {
       save.addEventListener("click", saveFriendOptions);
     }
+    var stop = byId("friendStopBtn");
+    if (stop) {
+      stop.addEventListener("click", stopFriendSync);
+    }
+    var reportBox = byId("friendReport");
+    if (reportBox) {
+      reportBox.addEventListener("click", handleReportClick);
+    }
+  }
+
+  function stopFriendSync() {
+    window.API.friendSyncStop().then(function (result) {
+      if (result && result.ok) {
+        showToast("중지 요청을 보냈습니다. 진행 중인 파일을 마저 보낸 뒤 멈춥니다.", "info");
+      } else {
+        showToast((result && result.error) || "중지할 동기화가 없습니다.", "info");
+      }
+      return loadStatus();
+    }).catch(function (error) {
+      showToast(error.message || "중지 요청 실패", "error");
+    });
+  }
+
+  function stopPeerSync() {
+    window.API.peerSyncStop().then(function (result) {
+      if (result && result.ok) {
+        showToast("중지 요청을 보냈습니다. 진행 중인 파일을 마저 보낸 뒤 멈춥니다.", "info");
+      } else {
+        showToast((result && result.error) || "중지할 동기화가 없습니다.", "info");
+      }
+      return loadStatus();
+    }).catch(function (error) {
+      showToast(error.message || "중지 요청 실패", "error");
+    });
+  }
+
+  function resumeKeysFor(friendId) {
+    // 중지된 마지막 보고서가 남긴 소스 키 — 이어서 동기화의 필터로 쓴다.
+    var sync = (state.status && state.status.sync) || {};
+    var wrap = sync.report || {};
+    var target = "friend:" + friendId;
+    var keys = [];
+    (wrap.reports || []).some(function (report) {
+      var peer = (report && report.peer) || {};
+      if (peer.id === target && report.cancelled && (report.pending_keys || []).length) {
+        keys = report.pending_keys.slice();
+        return true;
+      }
+      return false;
+    });
+    return keys;
+  }
+
+  function resumeFriendSync(button) {
+    var friendId = parseInt(button.getAttribute("data-friend"), 10);
+    if (!friendId) {
+      return;
+    }
+    var keys = resumeKeysFor(friendId);
+    if (!keys.length) {
+      showToast("이어서 진행할 소스가 없습니다. 다시 동기화해 주세요.", "info");
+      return;
+    }
+    button.disabled = true;
+    window.API.friendSync(friendId, { sites: keys }).then(function (result) {
+      if (result && result.ok) {
+        showToast("남은 " + fmtNumber(keys.length) + "개 소스를 이어서 동기화합니다.", "info");
+      } else if (result && result.error) {
+        showToast(result.error, "error");
+      }
+      return reload();
+    }).catch(function (error) {
+      button.disabled = false;
+      showToast(error.message || "이어서 동기화 실패", "error");
+    });
+  }
+
+  function handleReportClick(event) {
+    var target = event.target;
+    var button = target && target.closest ? target.closest(".peer-resume-btn") : null;
+    if (button) {
+      resumeFriendSync(button);
+    }
   }
 
   function bindAdvanced() {
@@ -1969,6 +2415,10 @@
       syncAll.addEventListener("click", function () {
         startManualSync({ dry_run: false });
       });
+    }
+    var peerStop = byId("peerStopBtn");
+    if (peerStop) {
+      peerStop.addEventListener("click", stopPeerSync);
     }
     var preview = byId("peerPreview");
     if (preview) {

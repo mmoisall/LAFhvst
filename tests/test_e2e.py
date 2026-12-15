@@ -16,8 +16,8 @@ import server
 from core import remote_access, remote_crypto
 from core.remote_listener import RemoteListener
 
-from conftest import enable_remote
-from test_remote_access import auth
+from tests.conftest import enable_remote
+from tests.test_remote_access import auth
 
 DEVICE_NAME = "E2E 폰"
 
@@ -90,7 +90,11 @@ def paired_phone(local_client, remote_client):
 
 @pytest.fixture
 def inner_listener():
-    """E2E 봉투 안의 요청을 실행할 원격 리스너(앱 내부 1홉)."""
+    """E2E 봉투 안의 요청을 실행할 원격 리스너(앱 내부 1홉).
+
+    포트는 conftest 의 `_isolated_ports` 가 정한 `SERVER_PORT + 1` 이다(내부 홉이 그 값을
+    쓰므로 바꿀 수 없다). 실제 앱이 떠 있어도 충돌하지 않도록 그 픽스처가 포트를 옮긴다.
+    """
     listener = RemoteListener(server.app)
     port = server.SERVER_PORT + 1
     assert listener.start(port), "원격 리스너 기동 실패"

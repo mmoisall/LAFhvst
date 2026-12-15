@@ -1,13 +1,22 @@
-fastapi>=0.110
-uvicorn[standard]>=0.29
-pywebview>=5.0
-SQLAlchemy>=2.0
-APScheduler>=3.10
-gallery-dl>=1.26
-playwright>=1.40
-Pillow>=10.0
-PyYAML>=6.0
-pystray>=0.19
-segno>=1.6
-cryptography>=42.0
-websockets>=13.0
+# 런타임 의존성 — **정확한 버전으로 고정**한다.
+#
+# 예전에는 `>=` 였다. 그래서 릴리스 빌드가 태그 시점의 최신 버전을 새로 해석했고,
+# 실제로 dist 는 gallery-dl 1.32.14, 개발 환경은 1.32.21 이었다. gallery-dl 은 파싱
+# 결과(파일명·메타데이터)가 버전에 따라 달라지므로, 같은 태그가 다른 동작을 내놓을 수
+# 있었다.
+#
+# 버전을 올릴 때: 아래 값을 바꾸고 `pip install -r requirements-dev.txt` 후 전체 테스트를
+# 돌린 뒤 커밋한다. gallery-dl 은 특히 `tests/test_gdl_parse.py` 를 확인한다.
+fastapi==0.141.1
+uvicorn[standard]==0.54.0
+pywebview==6.2.1
+SQLAlchemy==2.1.1
+APScheduler==3.11.3
+gallery-dl==1.32.21
+playwright==1.63.0
+Pillow==12.3.0
+PyYAML==6.0.3
+pystray==0.19.5
+segno==1.6.6
+cryptography==50.0.2
+websockets==17.1

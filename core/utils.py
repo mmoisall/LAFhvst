@@ -7,6 +7,8 @@ import threading
 import time
 from datetime import datetime, timezone
 
+from . import site_url
+
 IH_SUFFIX = ".ih"
 IIH_SUFFIX = ".iih"
 
@@ -72,6 +74,40 @@ def default_profile_dir(profile_id) -> str:
     return os.path.join(profiles_data_dir(), "prof_%s" % profile_id)
 
 
+def normalize_context_dir(path: str) -> str:
+    """프로필 context_dir 저장값을 정규화한다.
+
+    프로젝트 루트 아래 경로는 루트 기준 상대경로로 저장해 저장소/DB 이동과
+    복원에 끊기지 않게 하고, 루트 밖(다른 드라이브 등)은 절대경로 그대로 둔다.
+    """
+    raw = (path or "").strip()
+    if not raw:
+        return ""
+    if not os.path.isabs(raw):
+        return os.path.normpath(raw)
+    abs_path = os.path.normpath(raw)
+    try:
+        rel = os.path.relpath(abs_path, project_root())
+    except ValueError:
+        return abs_path
+    if rel == os.curdir or rel.split(os.sep, 1)[0] == os.pardir:
+        return abs_path
+    return rel
+
+
+def resolve_context_dir(path: str) -> str:
+    """저장된 context_dir을 실제 파일시스템 경로로 해석한다.
+
+    상대경로는 cwd가 아니라 프로젝트 루트 기준으로 합친다(패키징 실행 대응).
+    """
+    raw = (path or "").strip()
+    if not raw:
+        return ""
+    if os.path.isabs(raw):
+        return os.path.normpath(raw)
+    return os.path.normpath(os.path.join(project_root(), raw))
+
+
 def effective_settings(chain_values, own_value):
     """부모(폴더 체인) → 자식 순으로 상속 해석.
 
@@ -101,6 +137,7 @@ IMAGE_EXTENSIONS = {
 }
 
 _IMAGE_CACHE: dict[str, tuple[float, list[dict]]] = {}
+_HAS_IMAGE_CACHE: dict[str, tuple[float, bool]] = {}
 _IMAGE_CACHE_LOCK = threading.Lock()
 _IMAGE_CACHE_TTL = 10.0
 
@@ -119,6 +156,11 @@ def is_loopback(host) -> bool:
 
 
 METADATA_DIRNAME = ".metadata"
+# 갤러리 뷰어가 소스 폴더 안에 만드는 축소본 캐시. 원본과 같은 트리에 있지만 수집물이
+# 아니고, 파일명이 원본에서 파생돼(`a.jpg` → `a.jpg.jpg`) 게시물 ID 추출에 실패한다.
+# 색인·폴더 집계·대체경로 동기화가 이 폴더를 원본으로 세면 같은 작품이 두 게시물이 된다.
+THUMBS_DIRNAME = "laf_gallery_thumbs"
+EXCLUDED_DIRNAMES = frozenset({METADATA_DIRNAME, THUMBS_DIRNAME})
 
 
 def list_image_files(directory: str, limit: int | None = None) -> list[dict]:
@@ -137,7 +179,7 @@ def list_image_files(directory: str, limit: int | None = None) -> list[dict]:
         return items[:limit] if limit else list(items)
     entries: list[dict] = []
     for root, dirs, files in os.walk(directory):
-        dirs[:] = [d for d in dirs if d != METADATA_DIRNAME]
+        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRNAMES]
         for name in files:
             lowered = name.lower()
             if lowered.endswith(".part") or lowered.endswith(".json.tmp"):
@@ -156,22 +198,48 @@ def list_image_files(directory: str, limit: int | None = None) -> list[dict]:
     return entries[:limit] if limit else list(entries)
 
 
+def directory_has_image(directory: str) -> bool:
+    """이미지가 하나라도 있는지만 확인한다(첫 파일에서 멈춘다).
+
+    ``list_image_files`` 는 폴더의 모든 이미지를 stat 한 뒤 mtime 으로 정렬한다 —
+    대시보드 핫픽스는 "썸네일을 만들 수 있는가"만 알면 되는데, 220개 폴더를 그렇게
+    훑어 한 번에 8.5초가 들었다. 결과는 10초 TTL 로 캐시한다.
+    """
+    if not directory or not os.path.isdir(directory):
+        return False
+    now = time.time()
+    with _IMAGE_CACHE_LOCK:
+        cached = _HAS_IMAGE_CACHE.get(directory)
+        if cached is not None and (now - cached[0]) < _IMAGE_CACHE_TTL:
+            return cached[1]
+    found = False
+    for root, dirs, files in os.walk(directory):
+        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRNAMES]
+        for name in files:
+            lowered = name.lower()
+            if lowered.endswith(".part") or lowered.endswith(".json.tmp"):
+                continue
+            if is_image_file(name):
+                found = True
+                break
+        if found:
+            break
+    with _IMAGE_CACHE_LOCK:
+        _HAS_IMAGE_CACHE[directory] = (now, found)
+    return found
+
+
 _DIR_COUNT_CACHE: dict[str, tuple[float, int]] = {}
+_DIR_COUNT_LOCK = threading.Lock()
+_DIR_COUNT_REFRESHING: set[str] = set()
+_DIR_COUNT_REFRESH_SLOTS = threading.BoundedSemaphore(2)
 _DIR_COUNT_TTL = 10.0
 
 
-def count_directory_files(directory: str, use_cache: bool = True) -> int:
-    """다운로드 폴더의 미디어 파일 수(메타데이터 격리 폴더·JSON 제외)."""
-    if not directory or not os.path.isdir(directory):
-        return 0
-    now = time.time()
-    if use_cache:
-        cached = _DIR_COUNT_CACHE.get(directory)
-        if cached and (now - cached[0]) < _DIR_COUNT_TTL:
-            return cached[1]
+def _walk_directory_files(directory: str) -> int:
     count = 0
     for _root, dirs, files in os.walk(directory):
-        dirs[:] = [d for d in dirs if d != METADATA_DIRNAME]
+        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRNAMES]
         for name in files:
             lowered = name.lower()
             if lowered.endswith(".part") or lowered.endswith(".json.tmp"):
@@ -179,8 +247,62 @@ def count_directory_files(directory: str, use_cache: bool = True) -> int:
             if lowered.endswith(".json") or lowered.endswith(".yaml") or lowered.endswith(".yml"):
                 continue
             count += 1
-    _DIR_COUNT_CACHE[directory] = (now, count)
     return count
+
+
+def _refresh_directory_count(directory: str) -> None:
+    try:
+        count = _walk_directory_files(directory)
+        with _DIR_COUNT_LOCK:
+            _DIR_COUNT_CACHE[directory] = (time.time(), count)
+    finally:
+        with _DIR_COUNT_LOCK:
+            _DIR_COUNT_REFRESHING.discard(directory)
+        _DIR_COUNT_REFRESH_SLOTS.release()
+
+
+def _schedule_directory_count(directory: str) -> None:
+    with _DIR_COUNT_LOCK:
+        if directory in _DIR_COUNT_REFRESHING:
+            return
+        _DIR_COUNT_REFRESHING.add(directory)
+    if not _DIR_COUNT_REFRESH_SLOTS.acquire(blocking=False):
+        with _DIR_COUNT_LOCK:
+            _DIR_COUNT_REFRESHING.discard(directory)
+        return
+    try:
+        threading.Thread(
+            target=_refresh_directory_count,
+            args=(directory,),
+            name="lafhvst-dircount",
+            daemon=True,
+        ).start()
+    except RuntimeError:  # 스레드를 만들 수 없으면 슬롯/플래그를 돌려준다
+        with _DIR_COUNT_LOCK:
+            _DIR_COUNT_REFRESHING.discard(directory)
+        _DIR_COUNT_REFRESH_SLOTS.release()
+
+
+def count_directory_files(directory: str, use_cache: bool = True) -> int:
+    """다운로드 폴더의 미디어 파일 수(메타데이터 격리 폴더·JSON 제외).
+
+    캐시가 없거나 만료돼도 **기다리지 않고** 백그라운드 스레드에서 채운다(첫 호출은 0).
+    이 함수는 DB 세션 안(`source_to_dict` → 대시보드/소스 목록)에서 호출되므로,
+    수백 개 폴더를 동기로 훑으면 커넥션을 수십 초 쥐어 풀을 고갈시킨다.
+    즉시 정확한 값이 필요하면 ``use_cache=False`` 로 호출한다(gallery-dl 사용량 계산).
+    """
+    if not directory or not os.path.isdir(directory):
+        return 0
+    if not use_cache:
+        return _walk_directory_files(directory)
+    with _DIR_COUNT_LOCK:
+        cached = _DIR_COUNT_CACHE.get(directory)
+    if cached is None:
+        _schedule_directory_count(directory)
+        return 0
+    if time.time() - cached[0] >= _DIR_COUNT_TTL:
+        _schedule_directory_count(directory)
+    return cached[1]
 
 
 def utcnow() -> datetime:
@@ -229,13 +351,33 @@ def join_save_path(root_name: str, descendant_names) -> str:
     return os.path.normpath(base)
 
 
+#: 등급 태그 접두사 — 등급은 소스 태그 한 토큰(``rating:explicit``)으로만 저장한다.
+RATING_TAG_PREFIX = "rating:"
+
+#: 지역 태그 접두사 — 지역도 소스 태그 한 토큰(``region:kr``)으로 노출한다.
+REGION_TAG_PREFIX = "region:"
+
+#: 분류 태그 접두사 — 태그 칸에서 표기 정규화·중복 규칙을 따로 적용하는 값들.
+CLASSIFICATION_PREFIXES = (RATING_TAG_PREFIX, REGION_TAG_PREFIX)
+
+#: 단일값 분류 태그 접두사 — 태그 목록 전체에서 접두사마다 하나만 유지한다(등급).
+#: 여기 없는 분류 태그(지역)는 다중값이다 — 국가 여럿 + 파생 대륙을 그대로 둔다.
+SINGLE_VALUE_PREFIXES = (RATING_TAG_PREFIX,)
+
+#: 태그 구분자. 반각 쉼표 외에 전각 쉼표(한글 IME)와 줄바꿈도 구분자로 본다.
+TAG_SEPARATORS = re.compile(r"[,\uFF0C\n\r]+")
+
+
 def split_tags(raw) -> list[str]:
     if raw is None:
         return []
     if isinstance(raw, (list, tuple)):
-        tokens = [str(item) for item in raw]
+        chunks = [str(item) for item in raw]
     else:
-        tokens = str(raw).split(",")
+        chunks = [str(raw)]
+    tokens: list[str] = []
+    for chunk in chunks:
+        tokens.extend(TAG_SEPARATORS.split(chunk))
     return [token.strip() for token in tokens if token.strip()]
 
 
@@ -252,36 +394,114 @@ def parse_tag(token: str) -> dict:
 
 
 def parse_tags(raw) -> list[dict]:
-    return [parse_tag(token) for token in split_tags(raw)]
+    return [parse_tag(token) for token in normalize_tag_tokens(raw)]
 
 
 def tag_names(raw) -> list[str]:
     return [tag["name"] for tag in parse_tags(raw) if tag["name"]]
 
 
+def tag_prefix(token) -> str | None:
+    """분류 태그(등급·지역)의 접두사 — 해당 없으면 None. 상속 접미사는 무시한다."""
+    name = parse_tag(token)["name"].lower()
+    for prefix in CLASSIFICATION_PREFIXES:
+        if name.startswith(prefix):
+            return prefix
+    return None
+
+
+def is_rating_tag(token) -> bool:
+    """태그 토큰이 등급 태그인가 — 상속 접미사가 붙어도 접두사로 판별한다."""
+    return tag_prefix(token) == RATING_TAG_PREFIX
+
+
+def is_region_tag(token) -> bool:
+    """태그 토큰이 지역 태그인가 — 상속 접미사가 붙어도 접두사로 판별한다."""
+    return tag_prefix(token) == REGION_TAG_PREFIX
+
+
+def tag_key(token) -> str:
+    """중복 판정용 키 — 대소문자와 상속 접미사를 무시한다."""
+    return parse_tag(token)["name"].lower()
+
+
+def normalize_tag_tokens(raw) -> list[str]:
+    """저장·표시용 태그 토큰으로 정규화한다.
+
+    - 쉼표(반각/전각)·줄바꿈을 구분자로 보고 앞뒤 공백을 지운다
+    - 이름이 같으면(대소문자 무시) 먼저 나온 표기 하나만 남긴다
+    - 단일값 분류 태그(``rating:*``)는 **하나만** 남긴다 — 먼저 나온 것이 이긴다
+    - 다중값 분류 태그(``region:*``)는 여러 값을 남긴다 — 지역은 국가 여럿 + 대륙 파생
+    """
+    tokens: list[str] = []
+    seen: set[str] = set()
+    seen_prefixes: set[str] = set()
+    for token in split_tags(raw):
+        prefix = tag_prefix(token)
+        if prefix in SINGLE_VALUE_PREFIXES and prefix in seen_prefixes:
+            continue
+        key = tag_key(token)
+        if not key or key in seen:
+            continue
+        tokens.append(token)
+        seen.add(key)
+        if prefix in SINGLE_VALUE_PREFIXES:
+            seen_prefixes.add(prefix)
+    return tokens
+
+
+def join_tag_tokens(raw) -> str:
+    """태그 값을 ``tag_list`` 저장 형식(쉼표 구분 문자열)으로 만든다."""
+    return ",".join(normalize_tag_tokens(raw))
+
+
 def resolve_effective_tags(own_raw, ancestor_raws) -> list[dict]:
+    """소스 자신의 태그 + 상속 태그를 유효 태그 목록으로 만든다.
+
+    분류 태그(등급·지역)도 상속되지만, 소스가 그 접두사의 토큰을 하나라도 가지면
+    폴더 값은 상속하지 않는다 — 소스 자신의 값이 이긴다. 등급은 단일값이므로 하나만
+    남고, 지역은 여러 값을 그대로 유지한다(대륙 파생은 작가 쪽 규칙이 담당한다).
+    """
     result: list[dict] = []
     seen: set[str] = set()
+    seen_single: set[str] = set()
+    own_prefixes: set[str] = set()
 
     for tag in parse_tags(own_raw):
-        if not tag["name"] or tag["name"] in seen:
+        name = tag["name"]
+        prefix = tag_prefix(name)
+        if not name or name in seen:
             continue
-        result.append({"name": tag["name"], "inherited": False, "scope": tag["scope"]})
-        seen.add(tag["name"])
+        if prefix in SINGLE_VALUE_PREFIXES and prefix in seen_single:
+            continue
+        result.append({"name": name, "inherited": False, "scope": tag["scope"]})
+        seen.add(name)
+        if prefix:
+            own_prefixes.add(prefix)
+            if prefix in SINGLE_VALUE_PREFIXES:
+                seen_single.add(prefix)
 
     ancestors = list(ancestor_raws or [])
     total = len(ancestors)
     for index, raw in enumerate(ancestors):
         distance = total - index
         for tag in parse_tags(raw):
-            if not tag["name"] or tag["scope"] == "self":
+            name = tag["name"]
+            prefix = tag_prefix(name)
+            if not name or tag["scope"] == "self":
                 continue
             if tag["scope"] == "ih" and distance != 1:
                 continue
-            if tag["name"] in seen:
+            if name in seen:
                 continue
-            result.append({"name": tag["name"], "inherited": True, "scope": tag["scope"]})
-            seen.add(tag["name"])
+            if prefix and prefix in own_prefixes:
+                continue
+            if prefix in SINGLE_VALUE_PREFIXES and prefix in seen_single:
+                continue
+            result.append({"name": name, "inherited": True, "scope": tag["scope"]})
+            seen.add(name)
+            if prefix and prefix in SINGLE_VALUE_PREFIXES:
+                seen_single.add(prefix)
 
     return result
 
@@ -294,9 +514,45 @@ def sanitize_component(value, max_length: int | None = None) -> str:
     return text or "_"
 
 
+_URL_LIKE_RE = re.compile(r"(?i)^[a-z][a-z0-9+.-]*://")
+
+
+def twitter_directory_name(source: dict) -> str | None:
+    """``twitter - <숫자 ID> - <이름>(<핸들>)`` 을 만든다.
+
+    숫자 ID 를 폴더 이름의 기준으로 삼아 핸들·표시명이 바뀌어도 같은 폴더를 계속
+    가리킨다. ID 를 알 수 없으면 None 을 돌려주고 호출자가 옛 규칙을 쓴다.
+    """
+    handle, user_id = site_url.split_twitter_key(source.get("key"))
+    if not user_id:
+        handle, user_id = site_url.split_twitter_key(source.get("directory_key"))
+    if not user_id:
+        return None
+    raw_name = str(source.get("name") or "").strip()
+    if _URL_LIKE_RE.match(raw_name):
+        # 이름 자리에 URL 을 넣어 둔 옛 소스가 있다. 폴더 이름으로는 쓸 수 없으니 핸들로 대체한다.
+        raw_name = ""
+    display = sanitize_component(handle if not raw_name else raw_name, 50)
+    if handle:
+        handle = sanitize_component(handle, 20)
+        if display.lower() != handle.lower() and not display.lower().endswith("(" + handle.lower() + ")"):
+            display = display + "(" + handle + ")"
+    return "twitter - " + user_id + " - " + display
+
+
 def download_directory_name(source: dict) -> str:
     site = sanitize_component(source.get("site") or "unknown", 40)
-    key = sanitize_component(source.get("key") or "-", 40)
+    if site.lower() in ("twitter", "x"):
+        twitter_name = twitter_directory_name(source)
+        if twitter_name:
+            # 트위터는 이름이 ID 로 고정되므로 폴더 이름 pin 이 필요 없다. 옛 pin 이 남아
+            # 있어도 무시해야 예전 이름과 새 이름이 갈라지지 않는다.
+            return twitter_name
+    # 폴더 이름 고정(pin)이 있으면 그것을 쓴다. 이름·키가 바뀌어도 실제 폴더를 계속 찾는다.
+    pinned = source.get("folder_name")
+    if pinned:
+        return sanitize_component(pinned)
+    key = sanitize_component(source.get("directory_key") or source.get("key") or "-", 40)
     name = sanitize_component(source.get("name") or source.get("url") or "item", 50)
     return site + " - " + key + " - " + name
 
@@ -312,7 +568,7 @@ def newest_file_mtime(directory: str, exclude_suffixes=(".info.json",)) -> datet
     newest = None
     fallback = None
     for root, dirs, files in os.walk(directory):
-        dirs[:] = [d for d in dirs if d != METADATA_DIRNAME]
+        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRNAMES]
         for name in files:
             if name.endswith(".part") or name.endswith(".json.tmp"):
                 continue
@@ -459,11 +715,41 @@ def _clean_title(value, limit=80):
     return text[:limit]
 
 
+_DCINSIDE_CATEGORY = "dcinside"
+
+
+def _dcinside_author_title(data: dict) -> str | None:
+    """디시 메타데이터의 작성자 이름을 ``닉네임(아이디)`` 로 만든다.
+
+    닉네임은 바뀌지만 ``user.id`` 는 고정이므로, 닉네임만 이름으로 쓰면 같은 사람이
+    여러 폴더로 갈라진다. 다른 사이트는 ``user.id`` 가 숫자 덩어리(트위터 등)라
+    이름에 붙이지 않는다.
+    """
+    if str(data.get("category") or "").strip().lower() != _DCINSIDE_CATEGORY:
+        return None
+    user = data.get("user") if isinstance(data.get("user"), dict) else {}
+    nick = _clean_title(user.get("name"), 50) or _clean_title(data.get("display_name"), 50)
+    if not nick:
+        return None
+    uid = _clean_title(user.get("id"), 24)
+    if not uid or uid == nick:
+        # 고정 아이디가 없는 글은 IP 가 유일한 구분자다. 디시는 IP 앞 두 자리만 주고
+        # (`118.235`), 이걸 빼면 서로 다른 익명 작성자가 모두 `ㅇㅇ` 한 폴더로 뭉친다.
+        ip = _clean_title(user.get("ip"), 24)
+        if ip and ip != nick:
+            return _clean_title("%s(%s)" % (nick, ip))
+        return nick
+    return _clean_title("%s(%s)" % (nick, uid))
+
+
 def title_from_info(info_path):
     """info.json 에서 아이템 이름으로 쓸 title 을 뽑는다(작성자 표시명 우선)."""
     data = _read_info_json(info_path)
     if not isinstance(data, dict):
         return None
+    dcinside_author = _dcinside_author_title(data)
+    if dcinside_author:
+        return dcinside_author
     for field in _TITLE_SOURCE_FIELDS:
         value = data.get(field)
         if isinstance(value, dict):
@@ -525,7 +811,7 @@ def list_media_events(directory: str, cluster_minutes: float = 5.0) -> list[date
         return []
     moments: list[datetime] = []
     for root, dirs, files in os.walk(directory):
-        dirs[:] = [d for d in dirs if d != METADATA_DIRNAME]
+        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRNAMES]
         for name in files:
             lowered = name.lower()
             if lowered.endswith(".part") or lowered.endswith(".json.tmp"):

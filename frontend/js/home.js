@@ -19,7 +19,8 @@
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function fmtRemaining(totalSeconds) {
@@ -192,9 +193,19 @@
     }
     var status = byId("masterStatus");
     if (status) {
+      var siteLimits = sched.siteConcurrency || {};
+      var siteRunning = sched.siteRunning || {};
+      var siteNames = Object.keys(siteLimits).sort();
+      var siteText = siteNames.slice(0, 3).map(function (name) {
+        return name + " " + (siteRunning[name] || 0) + "/" + siteLimits[name];
+      }).join(", ");
+      if (siteNames.length > 3) {
+        siteText += " 외 " + (siteNames.length - 3);
+      }
       status.textContent =
         "스케줄러 " + (sched.enabled ? "ON" : "OFF") +
         " · 동시 " + (sched.running || 0) + "/" + (sched.maxConcurrency || 0) +
+        (siteText ? " (" + siteText + ")" : "") +
         " · 감시자 " + (watcher.running ? "ON" : "OFF") +
         (watcher.available === false ? " (미설치)" : "");
     }
@@ -233,13 +244,37 @@
   }
 
   // -------------------------------------------------------- Live queue
+  function queueProgress(item) {
+    var downloaded = Math.max(0, Number(item.downloaded) || 0);
+    var percent = (item.percent == null) ? null : Math.max(0, Math.min(99, item.percent));
+    var label = "↓ " + downloaded + "개" + (percent == null ? "" : " · " + percent + "%");
+    var fill = percent == null
+      ? ""
+      : '<span class="queue-bar-fill" style="width:' + percent + '%"></span>';
+    return '<span class="queue-progress">' +
+      '<span class="queue-bar' + (percent == null ? " indeterminate" : "") + '">' + fill + '</span>' +
+      '<span class="queue-stat">' + label + '</span>' +
+      '</span>';
+  }
+
+  // 쿨다운 때문에 이번 주기를 건너뛴 항목의 해제 안내. 지연 항목이 아니면 빈 문자열.
+  function deferredHint(item) {
+    if (!item || item.state !== "deferred") {
+      return "";
+    }
+    var at = String(item.resume_at || "").replace("T", " ");
+    var clock = at.length >= 16 ? at.slice(11, 16) : at;
+    return clock ? clock + " 해제 예정" : "해제 대기";
+  }
+
   function renderQueue(live) {
     var box = byId("liveQueueList");
     if (!box) {
       return;
     }
     var queue = (live && live.queue) || [];
-    var items = queue.slice();
+    var deferred = (live && live.deferred) || [];
+    var items = queue.concat(deferred);
     if (!items.length) {
       box.innerHTML = '<p class="muted">진행 중인 작업이 없습니다.</p>';
       return;
@@ -247,16 +282,22 @@
     box.innerHTML = items.map(function (item) {
       var stopping = item.stopping === true;
       var isRunning = item.state === "running";
+      var deferredUntil = deferredHint(item);
       var badge = stopping
         ? '<span class="badge">정지 중</span>'
-        : (isRunning ? '<span class="badge">진행</span>' : '<span class="badge">대기</span>');
-      var stopBtn = stopping
+        : (isRunning
+          ? '<span class="badge">진행</span>'
+          : (deferredUntil
+            ? '<span class="badge" title="' + esc(deferredUntil) + '">지연</span>'
+            : '<span class="badge">대기</span>'));
+      var stopBtn = (stopping || deferredUntil)
         ? ""
         : '<button class="btn btn-sm danger" type="button" data-stop-id="' + esc(item.id) +
           '" title="수집 정지">■</button>';
       return '<div class="queue-item">' +
         (isRunning ? '<span class="mini-spinner"></span>' : '') +
         '<span class="queue-name">' + esc(item.name || item.id) + '</span>' +
+        (isRunning ? queueProgress(item) : '') +
         badge + stopBtn + '</div>';
     }).join("");
   }
@@ -380,13 +421,23 @@
       return;
     }
     track.innerHTML = picks.map(function (p) {
-      var img = p.thumbnail;
+      // 원격(기기 토큰)에서는 `<img src>` 가 401 이라 공용 클라이언트가 blob 으로 물려준다.
       return '<a class="hot-card" href="#" data-source-id="' + p.source_id + '">' +
-        '<img class="hot-thumb" loading="lazy" src="' + esc(img) +
+        '<img class="hot-thumb" loading="lazy" data-media-path="' + esc(p.thumbnail) +
         '" alt="' + esc(p.name || "") + '" onerror="this.style.opacity=0.2">' +
         '<div class="hot-meta"><span class="hot-name">' + esc(p.name || "") + "</span>" +
         '<span class="muted">' + (p.image_count || 0) + "개</span></div></a>";
     }).join("");
+    if (window.API && window.API.attachImages) {
+      window.API.attachImages(track);
+    }
+  }
+
+  // 처음 렌더는 기준선만 잡는다 — 과거 알림을 새 것처럼 띄우지 않는다.
+  var seenAlertKeys = null;
+
+  function alertKey(alert) {
+    return String(alert.id) + "|" + String(alert.last_at || "");
   }
 
   function renderAlerts(live) {
@@ -395,6 +446,18 @@
       return;
     }
     var alerts = (live && live.recent_alerts) || [];
+    var keys = alerts.map(alertKey);
+    if (seenAlertKeys) {
+      alerts.forEach(function (alert, index) {
+        if (seenAlertKeys.indexOf(keys[index]) === -1 && window.Toast) {
+          window.Toast.show(
+            alert.message || "새 알림",
+            alert.level === "ERROR" ? "error" : "info"
+          );
+        }
+      });
+    }
+    seenAlertKeys = keys;
     if (!alerts.length) {
       box.innerHTML = '<p class="muted">알림 없음</p>';
       return;
@@ -416,6 +479,17 @@
     { label: "Tumblr", url: "https://www.tumblr.com" }
   ];
 
+  function sourceOpenUrl(source) {
+    var site = String((source && source.site) || "").toLowerCase();
+    var key = String((source && source.key) || "").replace(/^@/, "");
+    var pair = key.match(/^([A-Za-z0-9_]{1,15})\s*\(\s*(\d+)\s*\)$/);
+    if (site === "twitter" || site === "x") {
+      if (pair) return "https://x.com/" + pair[1];
+      if (/^\d+$/.test(key)) return "https://x.com/i/user/" + key;
+    }
+    return (source && source.url) || "";
+  }
+
   function renderQuickLinks() {
     var box = byId("quickLinksList");
     if (!box) {
@@ -423,8 +497,9 @@
     }
     var links = DEFAULT_LINKS.slice();
     state.sources.slice(0, 2).forEach(function (source) {
-      if (source.url) {
-        links.unshift({ label: source.name || source.url, url: source.url });
+      var url = sourceOpenUrl(source);
+      if (url) {
+        links.unshift({ label: source.name || url, url: url });
       }
     });
     box.innerHTML = links.slice(0, 5).map(function (link) {
@@ -519,43 +594,55 @@
     var btn = byId("quickDownloadBtn");
     var status = byId("quickStatus");
     var url = input ? input.value.trim() : "";
+    var idleStatus = "DB에 등록하지 않고 즉시 1회 수집합니다.";
     if (!url) {
       if (status) {
-        status.textContent = "URL을 입력하세요.";
+        status.textContent = idleStatus;
+      }
+      if (window.Toast) {
+        window.Toast.show("수집할 URL을 입력하세요.", "error");
+      }
+      if (input) {
+        input.focus();
       }
       return;
     }
     if (btn) {
       btn.disabled = true;
+      btn.textContent = "수집 중…";
+      btn.setAttribute("aria-busy", "true");
     }
     if (status) {
-      status.textContent = "수집 중... " + url;
+      status.textContent = "수집 중…";
     }
     window.API.quickDownload({ url: url }).then(function (result) {
       var ok = result && result.ok;
+      var count = result && result.yaml_count ? "YAML " + result.yaml_count : "";
+      var firstError = result && result.errors && result.errors.length ? result.errors[0] : "";
       var msg = ok
-        ? "완료: " + url + (result.yaml_count ? " (YAML " + result.yaml_count + ")" : "")
-        : "실패: " + url;
+        ? "빠른 수집 완료" + (count ? " · " + count : "")
+        : "빠른 수집 실패" + (firstError ? " · " + firstError : "");
       if (status) {
-        status.textContent = msg;
+        status.textContent = idleStatus;
       }
       if (window.Toast) {
         window.Toast.show(msg, ok ? "success" : "error");
       }
-      if (input) {
+      if (input && ok) {
         input.value = "";
       }
     }).catch(function (error) {
-      var msg = error.message || "수집 실패";
       if (status) {
-        status.textContent = msg;
+        status.textContent = idleStatus;
       }
       if (window.Toast) {
-        window.Toast.show(msg, "error");
+        window.Toast.show(error.message || "빠른 수집 실패", "error");
       }
     }).finally(function () {
       if (btn) {
         btn.disabled = false;
+        btn.textContent = "수집";
+        btn.removeAttribute("aria-busy");
       }
     });
   }
@@ -619,7 +706,9 @@
     var errCard = byId("widgetErrors");
     if (errCard) {
       function openLogs() {
-        if (window.Nav && window.Nav.switchPage) {
+        if (window.Router && window.Router.go) {
+          window.Router.go("log");
+        } else if (window.Nav && window.Nav.switchPage) {
           window.Nav.switchPage("log");
         }
       }
@@ -643,6 +732,8 @@
         var match = state.sources.filter(function (s) { return s.id === sourceId; })[0];
         if (match && window.Modals && window.Modals.openSource) {
           window.Modals.openSource(match);
+        } else if (window.Router && window.Router.go) {
+          window.Router.go("db");
         } else if (window.Nav) {
           window.Nav.switchPage("db");
         }

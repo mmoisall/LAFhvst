@@ -6,7 +6,8 @@
     stats: null,
     unresolvedOnly: false,
     loaded: false,
-    timer: null
+    timer: null,
+    selectedId: null
   };
 
   function byId(id) {
@@ -78,11 +79,83 @@
       return;
     }
     var s = state.stats || {};
+    var levelEl = byId("logLevelFilter");
+    var level = levelEl ? levelEl.value : "";
     bar.innerHTML =
-      '<span class="log-stat open">미해결 <b>' + (s.open || 0) + "</b></span>" +
-      '<span class="log-stat err">오류 <b>' + (s.errors || 0) + "</b></span>" +
-      '<span class="log-stat warn">경고 <b>' + (s.warnings || 0) + "</b></span>" +
-      '<span class="log-stat">전체 <b>' + (s.total || 0) + "</b></span>";
+      '<button class="log-stat open' + (state.unresolvedOnly ? " active" : "") +
+        '" type="button" data-stat="open" aria-pressed="' + (state.unresolvedOnly ? "true" : "false") +
+        '">미해결 <b>' + (s.open || 0) + "</b></button>" +
+      '<button class="log-stat err' + (level === "ERROR" ? " active" : "") +
+        '" type="button" data-stat="errors" aria-pressed="' + (level === "ERROR" ? "true" : "false") +
+        '">오류 <b>' + (s.errors || 0) + "</b></button>" +
+      '<button class="log-stat warn' + (level === "WARN" ? " active" : "") +
+        '" type="button" data-stat="warnings" aria-pressed="' + (level === "WARN" ? "true" : "false") +
+        '">경고 <b>' + (s.warnings || 0) + "</b></button>" +
+      '<button class="log-stat" type="button" data-stat="all">전체 <b>' + (s.total || 0) + "</b></button>";
+  }
+
+  function closeDetail() {
+    state.selectedId = null;
+    var box = byId("logDetail");
+    if (box) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+    }
+    var rows = document.querySelectorAll(".log-row.selected");
+    Array.prototype.forEach.call(rows, function (row) {
+      row.classList.remove("selected");
+    });
+  }
+
+  function renderDetail(log) {
+    var box = byId("logDetail");
+    if (!box) {
+      return;
+    }
+    if (!log) {
+      closeDetail();
+      return;
+    }
+    state.selectedId = log.id;
+    var scope = log.source_name || log.scope || "시스템";
+    var keySite = siteKeysSite(log);
+    box.dataset.logId = String(log.id);
+    box.dataset.sourceId = log.source_id || "";
+    box.dataset.profileId = log.profile_id || "";
+    box.innerHTML =
+      '<div class="log-detail-head">' +
+        '<div><span class="log-level">' + escapeHtml(log.level) + "</span>" +
+        '<span class="log-cat">' + escapeHtml(categoryLabel(log.category, log.scope)) + "</span></div>" +
+        '<button class="btn icon-btn" type="button" data-detail-close title="닫기" aria-label="닫기">✕</button>' +
+      "</div>" +
+      '<div class="log-detail-msg">' + escapeHtml(log.message) + "</div>" +
+      '<dl class="log-detail-grid">' +
+        "<div><dt>상태</dt><dd>" + escapeHtml(STATUS_LABEL[log.status] || log.status) + "</dd></div>" +
+        "<div><dt>범위</dt><dd>" + escapeHtml(scope) + "</dd></div>" +
+        "<div><dt>코드</dt><dd>" + escapeHtml(log.error_code || "-") + "</dd></div>" +
+        "<div><dt>반복</dt><dd>×" + (log.repeat_count || 1) + "</dd></div>" +
+        "<div><dt>최근</dt><dd>" + escapeHtml(fmtTime(log.last_at || log.created_at)) + "</dd></div>" +
+        "<div><dt>최초</dt><dd>" + escapeHtml(fmtTime(log.created_at)) + "</dd></div>" +
+      "</dl>" +
+      (log.resolution ? '<p class="log-detail-resolution">해결: ' + escapeHtml(log.resolution) + "</p>" : "") +
+      (keySite ? '<p class="field-help">자격증명 이슈: ' + escapeHtml(keySite) + "</p>" : "") +
+      '<div class="log-actions log-detail-actions">' + actionButtons(log) + "</div>";
+    box.classList.remove("hidden");
+    var rows = document.querySelectorAll(".log-row.selected");
+    Array.prototype.forEach.call(rows, function (row) {
+      row.classList.remove("selected");
+    });
+    var row = document.querySelector('.log-row[data-id="' + log.id + '"]');
+    if (row) {
+      row.classList.add("selected");
+    }
+  }
+
+  function openDetail(log) {
+    if (!log) {
+      return;
+    }
+    renderDetail(log);
   }
 
   // 자격증명(앱/내장 키) 이슈 로그 → 로그에서 바로 입력할 수 있게 사이트를 돌려준다
@@ -98,14 +171,15 @@
         (category === "auth" || /invalid|client-id|client_secret|401/.test(text))) {
       return "deviantart";
     }
+    if (text.indexOf("gelbooru") >= 0 &&
+        (category === "auth" ||
+         /api-key|user-id|missing authentication|unauthorized|401/.test(text))) {
+      return "gelbooru";
+    }
     return null;
   }
 
-  function logRow(log) {
-    var levelClass = LEVEL_CLASS[log.level] || "log-info";
-    var scopeLabel = log.source_name
-      ? escapeHtml(log.source_name)
-      : (log.scope === "watcher" ? "감시" : log.scope || "시스템");
+  function actionButtons(log) {
     var actions = "";
     if (log.status === "open") {
       actions += '<button class="btn btn-sm primary" type="button" data-action="resolve" title="해결">✔ 해결</button>';
@@ -113,9 +187,9 @@
       if (log.source_id) {
         actions += '<button class="btn btn-sm" type="button" data-action="retry" title="재시도">⚡ 재시도</button>';
       }
-    } else {
-      actions += '<button class="btn btn-sm" type="button" data-action="reopen" title="다시 열기">↺ 열기</button>';
     }
+    // 해결/무시된 로그를 다시 open 으로 되돌리는 API 는 없다(서버는 resolve/ignore/retry 만 지원).
+    // 예전에는 모든 비-open 행에 '열기' 버튼을 띄워 눌러도 실패 토스트만 났다 → 버튼을 두지 않는다.
     if (log.source_id) {
       actions += '<button class="btn btn-sm" type="button" data-action="locate-source" title="DB에서 이 소스 위치로 이동">📍 소스 위치</button>';
     }
@@ -130,6 +204,15 @@
     }
     actions += '<button class="btn btn-sm" type="button" data-action="guide" title="해결 가이드">💡</button>';
     actions += '<button class="btn btn-sm danger" type="button" data-action="delete" title="삭제">🗑️</button>';
+    return actions;
+  }
+
+  function logRow(log) {
+    var levelClass = LEVEL_CLASS[log.level] || "log-info";
+    var scopeLabel = log.source_name
+      ? escapeHtml(log.source_name)
+      : (log.scope === "watcher" ? "감시" : log.scope || "시스템");
+    var actions = actionButtons(log);
 
     var repeat = (log.repeat_count || 1) > 1
       ? '<span class="log-repeat" title="반복 횟수">×' + log.repeat_count + "</span>"
@@ -169,6 +252,14 @@
       btn.classList.toggle("active", state.unresolvedOnly);
     }
     renderStats();
+    if (state.selectedId != null) {
+      var selected = logById(state.selectedId);
+      if (selected) {
+        renderDetail(selected);
+      } else {
+        closeDetail();
+      }
+    }
   }
 
   function filters() {
@@ -228,11 +319,11 @@
     if (!button) {
       return;
     }
-    var row = button.closest(".log-row");
+    var row = button.closest(".log-row, .log-detail");
     if (!row) {
       return;
     }
-    var id = parseInt(row.dataset.id, 10);
+    var id = parseInt(row.dataset.id || row.dataset.logId, 10);
     var log = logById(id);
     if (!log) {
       return;
@@ -256,14 +347,6 @@
       }).catch(function (error) {
         showToast(error.message || "무시 실패", "error");
       });
-    } else if (action === "reopen") {
-      window.API.request("/api/logs/" + id + "/resolve", {
-        method: "POST",
-        body: { resolution: null }
-      }).catch(function () {});
-      window.API.getLogs(filters()).then(load);
-      // reopen: set open via clear? no dedicated endpoint -> re-fetch will show resolved
-      showToast("다시 열기는 지원되지 않습니다. 재시도를 사용하세요.", "info");
     } else if (action === "retry") {
       window.API.retryLog(id).then(function (result) {
         showToast("재시도를 시작했습니다.", "info");
@@ -292,7 +375,9 @@
         showToast("연결된 프로파일이 없습니다.", "info");
         return;
       }
-      if (window.Nav && window.Nav.switchPage) {
+      if (window.Router && window.Router.go) {
+        window.Router.go("profiles");
+      } else if (window.Nav && window.Nav.switchPage) {
         window.Nav.switchPage("profiles");
       }
       if (window.Profiles && window.Profiles.focusProfile) {
@@ -332,6 +417,31 @@
     });
   }
 
+  function applyStatFilter(stat) {
+    var status = byId("logStatusFilter");
+    var level = byId("logLevelFilter");
+    var scope = byId("logScopeFilter");
+    if (stat === "open") {
+      state.unresolvedOnly = !state.unresolvedOnly;
+    } else if (stat === "errors") {
+      state.unresolvedOnly = false;
+      if (level) {
+        level.value = level.value === "ERROR" ? "" : "ERROR";
+      }
+    } else if (stat === "warnings") {
+      state.unresolvedOnly = false;
+      if (level) {
+        level.value = level.value === "WARN" ? "" : "WARN";
+      }
+    } else {
+      state.unresolvedOnly = false;
+      if (status) { status.value = ""; }
+      if (level) { level.value = ""; }
+      if (scope) { scope.value = ""; }
+    }
+    load();
+  }
+
   function init() {
     var refresh = byId("logRefreshBtn");
     if (refresh) {
@@ -361,9 +471,37 @@
     if (clearBtn) {
       clearBtn.addEventListener("click", clearResolved);
     }
+    var stats = byId("logStatsBar");
+    if (stats) {
+      stats.addEventListener("click", function (event) {
+        var button = event.target.closest("[data-stat]");
+        if (button) {
+          applyStatFilter(button.dataset.stat);
+        }
+      });
+    }
     var list = byId("logList");
     if (list) {
       list.addEventListener("click", handleAction);
+      list.addEventListener("click", function (event) {
+        if (event.target.closest("button[data-action]")) {
+          return;
+        }
+        var row = event.target.closest(".log-row");
+        if (row) {
+          openDetail(logById(parseInt(row.dataset.id, 10)));
+        }
+      });
+    }
+    var detail = byId("logDetail");
+    if (detail) {
+      detail.addEventListener("click", function (event) {
+        if (event.target.closest("[data-detail-close]")) {
+          closeDetail();
+          return;
+        }
+        handleAction(event);
+      });
     }
     load();
   }

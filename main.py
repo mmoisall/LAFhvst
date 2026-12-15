@@ -2,6 +2,8 @@ import multiprocessing
 import os
 import sys
 import threading
+import traceback
+from datetime import datetime
 
 import uvicorn
 
@@ -11,7 +13,12 @@ from core.database import init_db
 from core.utils import local_ipv4_addresses, resource_root
 from server import app, wait_for_server
 
-HOST = "0.0.0.0"
+def _resolve_host() -> str:
+    """바인딩 주소. 기본은 LAN(휴대폰 직접 접속)까지 열고, `LAF_HOST=127.0.0.1` 로 잠글 수 있다."""
+    return (os.environ.get("LAF_HOST") or "0.0.0.0").strip() or "0.0.0.0"
+
+
+HOST = _resolve_host()
 DEFAULT_PORT = 17363
 
 
@@ -79,6 +86,41 @@ def _on_closing() -> bool:
     return True
 
 
+STARTUP_ERROR_LOG = os.path.join(resource_root(), "log", "startup-error.log")
+STARTUP_ERROR_MAX_BYTES = 256 * 1024
+
+
+def _report_startup_failure() -> str:
+    """기동 실패를 파일과 메시지 상자에 남긴다.
+
+    창 모드(dist 의 LAFhvst.exe, `pythonw`)에서는 stdout/stderr 가 아무 데도 가지 않는다.
+    그래서 DB 잠금·포트 충돌·누락된 의존성으로 기동이 실패하면 **창도 로그도 없이**
+    프로세스만 사라져 원인을 알 수 없었다. 최소한 흔적은 남긴다.
+    """
+    text = traceback.format_exc()
+    path = STARTUP_ERROR_LOG
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.isfile(path) and os.path.getsize(path) > STARTUP_ERROR_MAX_BYTES:
+            os.replace(path, path + ".prev")
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(
+                "\n[%s]\n%s\n"
+                % (datetime.now().isoformat(sep=" ", timespec="seconds"), text)
+            )
+    except OSError:
+        path = "(로그를 쓸 수 없습니다)"
+    try:  # Windows 한정. 실패하면 조용히 넘어간다.
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(
+            None, text[-1500:], "LAFhvst 시작 실패", 0x10
+        )
+    except Exception:
+        pass
+    return path
+
+
 def main() -> None:
     init_db()
 
@@ -142,4 +184,8 @@ def main() -> None:
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
-    main()
+    try:
+        main()
+    except Exception:
+        print("LAFhvst 기동 실패 — 기록: " + _report_startup_failure(), file=sys.stderr)
+        raise

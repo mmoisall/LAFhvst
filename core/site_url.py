@@ -8,6 +8,8 @@ import re
 
 URL_TEMPLATES: dict[str, list[str]] = {
     "twitter": [
+        "https://x.com/i/user/{key}",
+        "https://twitter.com/i/user/{key}",
         "https://x.com/{key}",
         "https://twitter.com/{key}",
     ],
@@ -24,6 +26,11 @@ URL_TEMPLATES: dict[str, list[str]] = {
     ],
     "artstation": ["https://www.artstation.com/{key}"],
     "furaffinity": ["https://www.furaffinity.net/user/{key}/"],
+    "inkbunny": [
+        "https://inkbunny.net/{key}",
+        "https://inkbunny.net/gallery/{key}",
+        "https://inkbunny.net/scraps/{key}",
+    ],
     "e621": ["https://e621.net/posts?tags={key}"],
     "gelbooru": ["https://gelbooru.com/index.php?page=post&s=list&tags={key}"],
     "danbooru": ["https://danbooru.donmai.us/posts?tags={key}"],
@@ -32,7 +39,13 @@ URL_TEMPLATES: dict[str, list[str]] = {
     "sankaku": ["https://chan.sankakucomplex.com/?tags={key}"],
     "fanbox": ["https://www.pixiv.net/fanbox/creator/{key}"],
     "nijie": ["https://nijie.info/members.php?id={key}"],
-    "kemono": ["https://kemono.cr/{key}"],
+    # kemono 계열 아카이브의 정식 도메인은 pawchive.pw 다(kemono.cr 의 파일 서버가
+    # 닫히고 이주). 개별 소스가 아직 kemono.cr URL 을 들고 있을 수 있으므로 두 템플릿을
+    # 모두 두고, 새 URL 생성에 쓰이는 첫 항목만 pawchive 로 둔다.
+    "kemono": [
+        "https://pawchive.pw/{key}",
+        "https://kemono.cr/{key}",
+    ],
 }
 
 SITE_PATTERNS: dict[str, list[str]] = {
@@ -47,6 +60,7 @@ SITE_PATTERNS: dict[str, list[str]] = {
     "naver": ["blog.naver"],
     "artstation": ["artstation.com"],
     "furaffinity": ["furaffinity.net"],
+    "inkbunny": ["inkbunny.net"],
     "e621": ["e621.net", "e926.net"],
     "gelbooru": ["gelbooru.com"],
     "danbooru": ["danbooru.donmai.us"],
@@ -55,7 +69,7 @@ SITE_PATTERNS: dict[str, list[str]] = {
     "sankaku": ["chan.sankakucomplex.com"],
     "fanbox": ["fanbox.cc"],
     "nijie": ["nijie.info"],
-    "kemono": ["kemono.cr", "kemono.su", "kemono.party"],
+    "kemono": ["pawchive.pw", "pawchive.st", "kemono.cr", "kemono.su", "kemono.party"],
 }
 
 SITE_HOME_URLS: dict[str, str] = {
@@ -70,6 +84,7 @@ SITE_HOME_URLS: dict[str, str] = {
     "naverwebtoon": "https://comic.naver.com",
     "artstation": "https://www.artstation.com",
     "furaffinity": "https://www.furaffinity.net",
+    "inkbunny": "https://inkbunny.net",
     "e621": "https://e621.net",
     "gelbooru": "https://gelbooru.com",
     "danbooru": "https://danbooru.donmai.us",
@@ -78,7 +93,7 @@ SITE_HOME_URLS: dict[str, str] = {
     "sankaku": "https://chan.sankakucomplex.com",
     "fanbox": "https://www.fanbox.cc",
     "nijie": "https://nijie.info",
-    "kemono": "https://kemono.cr",
+    "kemono": "https://pawchive.pw",
 }
 
 SITE_ALIASES: dict[str, str] = {
@@ -90,8 +105,19 @@ SITE_ALIASES: dict[str, str] = {
     "kemono.cr": "kemono",
     "kemono.su": "kemono",
     "kemono.party": "kemono",
+    "pawchive": "kemono",
+    "pawchive.pw": "kemono",
+    "pawchive.st": "kemono",
     "r34": "rule34",
     "rule34.xxx": "rule34",
+}
+
+# 앱의 site 값과 gallery-dl 추출기 카테고리가 다른 경우의 대응.
+# kemono 소스는 pawchive.pw 로 수집되므로 실제 추출기는 `pawchive` 다. 아직 kemono.cr
+# URL 을 쓰는 소스(discord 서버)는 `kemono` 추출기가 처리하므로 둘 다 돌려준다.
+# `extractor.<카테고리>.*` 옵션(프록시/자격증명)은 이 이름으로 걸어야 적용된다.
+GDL_CATEGORIES: dict[str, list[str]] = {
+    "kemono": ["pawchive", "kemono"],
 }
 
 supported_sites = list(URL_TEMPLATES.keys())
@@ -100,6 +126,14 @@ supported_sites = list(URL_TEMPLATES.keys())
 def normalize_site(site) -> str:
     name = (site or "").strip().lower()
     return SITE_ALIASES.get(name, name)
+
+
+def gdl_categories(site) -> list[str]:
+    """앱 site → gallery-dl 추출기 카테고리 이름 목록."""
+    name = normalize_site(site)
+    if not name:
+        return []
+    return list(GDL_CATEGORIES.get(name, [name]))
 
 
 def site_home_url(site) -> str | None:
@@ -114,11 +148,38 @@ def site_home_url(site) -> str | None:
     return None
 
 
+TW_HANDLE_ID_RE = re.compile(
+    r"^@?(?P<handle>[A-Za-z0-9_]{1,15})\s*\(\s*(?P<id>\d{1,25})\s*\)$"
+)
+
+
+def split_twitter_key(key) -> tuple[str | None, str | None]:
+    """Return (handle, numeric_id) for Twitter's three accepted key forms.
+
+    numeric:       1234567890
+    handle:        gamou131 / @gamou131
+    handle(id):    gamou131(1234567890) / gamou131 (1234567890)
+    """
+    text = (key or "").strip()
+    if text.startswith("@"):
+        text = text[1:].strip()
+    match = TW_HANDLE_ID_RE.match(text)
+    if match:
+        return match.group("handle"), match.group("id")
+    if text.isdigit():
+        return None, text
+    return (text or None), None
+
+
+def make_twitter_key(handle, user_id) -> str:
+    if handle and user_id:
+        return "%s(%s)" % (handle, user_id)
+    return handle or (str(user_id) if user_id else "")
+
+
 def make_url(site, key) -> str | None:
     site = normalize_site(site)
     key = (key or "").strip()
-    if key.startswith("@"):
-        key = key[1:].strip()
     if not site:
         return None
     if not key:
@@ -126,8 +187,14 @@ def make_url(site, key) -> str | None:
     templates = URL_TEMPLATES.get(site)
     if not templates:
         return site_home_url(site)
-    if site == "twitter" and not key.isdigit():
-        return "https://x.com/{key}".format(key=key)
+    if site == "twitter":
+        handle, user_id = split_twitter_key(key)
+        # Hyperlinks use the handle whenever it is known. The numeric-only key is
+        # an internal id and falls back to X's app route, not x.com/<id>.
+        if handle:
+            return "https://x.com/{handle}".format(handle=handle)
+        if user_id:
+            return "https://x.com/i/user/{key}".format(key=user_id)
     if site == "bluesky":
         if key.startswith("did:") or "." in key:
             return "https://bsky.app/profile/{key}".format(key=key)
@@ -143,6 +210,12 @@ def _extract_key(site: str, url: str) -> str | None:
         pattern = pattern.replace(r"\{any\}", r"[^/]+")
         if site == "kemono":
             pattern = pattern.replace(r"\{key\}", r"(?P<key>.+)")
+        elif site == "inkbunny":
+            # 사용자 URL은 inkbunny.net/<user>. gallery/scraps 서브 경로는 전용
+            # 템플릿이 처리하므로 여기서 키로 읽지 않는다.
+            pattern = pattern.replace(
+                r"\{key\}", r"(?P<key>(?!(?:gallery|scraps)/)[^/?#]+)"
+            )
         else:
             pattern = pattern.replace(r"\{key\}", r"(?P<key>[^/?#]+)")
         match = re.search(pattern, url)
@@ -160,7 +233,12 @@ def url_to_site_key(url) -> tuple[str | None, str | None]:
         key = _extract_key(site, text)
         if key:
             return site, key
-    # 2) 도메인 폴백 (사이트만)
+    # 2) X/Twitter의 내부 숫자 user_id URL (intent/user?user_id=...)
+    #    템플릿은 i/user/<id>를 처리하지만 intent 링크는 쿼리라 별도로 읽는다.
+    match = re.search(r"(?:x|twitter)\.com/intent/user\?[^#]*\buser_id=(\d+)", text, re.IGNORECASE)
+    if match:
+        return "twitter", match.group(1)
+    # 3) 도메인 폴백 (사이트만)
     low = text.lower()
     best: tuple[str, str] | None = None
     for site, patterns in SITE_PATTERNS.items():
@@ -179,3 +257,11 @@ def resolve(url) -> dict:
 
 def build(site, key) -> dict:
     return {"url": make_url(site, key)}
+
+
+def normalize_twitter_key(key) -> str:
+    """Preserve numeric/handle forms; combine when both parts are present."""
+    handle, user_id = split_twitter_key(key)
+    if handle and user_id:
+        return make_twitter_key(handle, user_id)
+    return (key or "").strip().lstrip("@")

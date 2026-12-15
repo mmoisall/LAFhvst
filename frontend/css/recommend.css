@@ -907,6 +907,11 @@
   transform: scale(1.03);
 }
 
+/* 로드에 실패한 미디어는 대체 그림을 그리지 않는다 — 타일 배경만 남는다. */
+img.is-missing {
+  visibility: hidden;
+}
+
 .rec-rank {
   position: absolute;
   top: var(--sz-8);
@@ -1376,6 +1381,8 @@
 .rec-nav-track {
   pointer-events: auto;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: var(--sp-4);
   padding: var(--sp-6);
   max-width: calc(100vw - var(--sz-16));
@@ -1541,4 +1548,322 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* 2026-11-06 추천 피드백: 다중 히어로 · 스크롤 스파이 · 테마/폴더 묶음 */
+.rec-section-spy {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 2px 6px;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+.rec-section-spy .spy-kicker {
+  flex: 0 0 auto;
+  font-size: 8px;
+  letter-spacing: 1.2px;
+  font-weight: 800;
+  color: var(--accent);
+}
+.rec-section-spy strong {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rec-section-spy .spy-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 9px;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hero-head-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.hero-count-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.hero-count-control input {
+  width: 48px;
+  padding: 4px 5px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  text-align: center;
+}
+.hero-rank-strip {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding: 12px 2px 4px;
+  scroll-snap-type: x proximity;
+}
+.hero-rank-strip.hidden { display: none; }
+.hero-rank-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: 9px;
+  align-items: center;
+  flex: 0 0 238px;
+  min-height: 86px;
+  padding: 7px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  cursor: pointer;
+  scroll-snap-align: start;
+}
+.hero-rank-card:hover { border-color: var(--accent); }
+.hero-rank-card img {
+  width: 74px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: 7px;
+  background: var(--panel-2);
+}
+.hero-rank-num {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  z-index: 1;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: rgba(8, 12, 19, .84);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 800;
+}
+.hero-rank-body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.hero-rank-body b, .hero-rank-body span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hero-rank-body b { font-size: 10px; }
+.hero-rank-body span { color: var(--text-muted); font-size: 9px; }
+.hero-rank-body small { color: var(--accent); font-size: 8.5px; font-weight: 700; }
+.collection-block { margin: 4px 0 18px; }
+.collection-block-head, .collection-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.collection-block-head h3 { margin: 0 0 7px; font-size: 13px; }
+.collection-block-head span, .collection-group-head span { color: var(--text-muted); font-size: 9px; }
+.collection-group { margin: 0 0 12px; }
+.collection-group-head h4 { margin: 0 0 6px; font-size: 11px; }
+.collection-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 1px 7px;
+  scroll-snap-type: x proximity;
+}
+.collection-card {
+  flex: 0 0 124px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  padding: 5px;
+  cursor: pointer;
+  scroll-snap-align: start;
+}
+.collection-card:hover { border-color: var(--accent); }
+.collection-card img {
+  width: 100%;
+  aspect-ratio: 4 / 5;
+  object-fit: cover;
+  border-radius: 6px;
+  background: var(--panel-2);
+  display: block;
+}
+.collection-card b, .collection-card span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.collection-card b { font-size: 9px; margin-top: 5px; }
+.collection-card span { font-size: 8.5px; color: var(--text-muted); }
+@media (max-width: 720px) {
+  .rec-section-spy .spy-kicker { display: none; }
+  .hero-rank-card { flex-basis: 220px; }
+  .collection-card { flex-basis: 112px; }
+}
+
+/* ---------------------------------------------------------------------------
+   스크롤 시 상단 영역 접기 (2026-12-08 큐레이션 탭)
+
+   헤더가 sticky 라 스크롤해도 마스트헤드가 화면에 붙어 있는데, 그 높이가 데스크톱
+   279px·모바일 366px 라 목록이 늘 가려졌다. 스크롤이 임계값을 넘으면 js/recommend.js
+   가 `.rec-header.is-compact` 를 붙이고, 아래 규칙이 발행 정보·제목·KPI 를 접어
+   섹션 표시등과 필터 도구막대만 남긴다(데스크톱 279 → 약 111px, 모바일 366 → 약 124px).
+
+   - 접는 방식은 max-height 전환이라 레이아웃이 함께 줄어든다(겹쳐 덮지 않는다).
+   - 접힌 영역은 visibility 로 탭 순서에서도 빠지고, 전환이 끝난 뒤 숨긴다.
+   - 필터 도구막대와 "지금 보는 섹션" 표시등은 접지 않는다(스크롤 중에도 쓴다).
+   - 접힌 상태에서도 다시 보고 싶으면 맨 위로 올리거나(24px 이하), 마우스를 올리거나
+     손가락으로 만지면 `.is-peek` 가 붙어 원래 순서대로 도로 펼쳐진다.
+   --------------------------------------------------------------------------- */
+.rec-header {
+  transition: padding 180ms ease, box-shadow 180ms ease, background-color 180ms ease,
+    border-color 180ms ease;
+}
+
+/* 접힘/펼침 전환 동안만 스크롤 앵커링을 끈다(js/recommend.js 가 클래스를 붙였다 뗀다).
+
+   헤더 높이가 바뀌면 브라우저가 앵커링으로 scrollY 를 그만큼 보정하는데, 그 값이
+   접힘 임계값(84px)을 넘나들어 맨 위 부근에서 접힘↔펼침이 왕복하며 덜덜 떨렸다
+   (모바일 실측 3~5회). 전환 중에만 끄면 목록이 헤더와 함께 매끄럽게 따라 움직이고,
+   평소에는 앵커링이 그대로 살아 있어 썸네일이 늦게 로드될 때의 위치 보정을 유지한다. */
+body.rec-no-anchor {
+  overflow-anchor: none;
+}
+
+.rec-header-inner {
+  transition: gap 180ms ease;
+}
+
+.rec-header .masthead-top,
+.rec-header .masthead-title-row {
+  max-height: 220px;
+  overflow: hidden;
+  opacity: 1;
+  transition: max-height 180ms ease, opacity 140ms ease, padding 180ms ease, visibility 0s;
+}
+
+.rec-header.is-compact {
+  padding-top: 7px;
+  padding-bottom: 7px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.22);
+}
+
+.rec-header.is-compact .rec-header-inner {
+  gap: 6px;
+}
+
+.rec-header.is-compact .masthead-top,
+.rec-header.is-compact .masthead-title-row {
+  max-height: 0;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: max-height 180ms ease, opacity 100ms ease, padding 180ms ease, visibility 0s 180ms;
+}
+
+/* 접힌 줄의 아래 여백·구분선은 높이에 남으므로 함께 없앤다(6px + 1px 잔여). */
+.rec-header.is-compact .masthead-title-row {
+  padding-bottom: 0;
+  border-bottom-color: transparent;
+}
+
+.rec-header.is-compact .rec-section-spy {
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+/* 마우스를 올리거나 손가락으로 만지면 접었던 줄을 도로 펼친다(.is-peek).
+
+   펼치는 순서는 마크업 그대로다(발행 정보 → 제목 → 섹션 표시등 → 필터 도구막대).
+   한때 `order` 로 펼친 줄을 도구막대 아래에 붙였더니 필터 칩은 제자리였지만 헤더
+   위아래가 뒤집혀 보였다. 지금은 순서를 건드리지 않고, 대신 js/recommend.js 가
+   도구막대(필터 칩) 위에서 시작한 포인터·터치로는 펼치지 않는다. 칩이 손가락
+   밑에서 내려가 탭이 빗나가던 문제는 그쪽에서 막는다. */
+.rec-header.is-compact.is-peek .masthead-top,
+.rec-header.is-compact.is-peek .masthead-title-row {
+  max-height: 220px;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: max-height 180ms ease, opacity 140ms ease 40ms, padding 180ms ease, visibility 0s;
+}
+
+.rec-header.is-compact.is-peek .masthead-title-row {
+  padding-bottom: 6px;
+  border-bottom-color: var(--border-subtle);
+}
+
+@media (max-width: 720px) {
+  .rec-header.is-compact {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   접힌 헤더는 판을 지우고 요소만 띄운다 (2026-12-08 큐레이션 탭)
+
+   접힌 상태에서는 헤더의 배경·테두리·그림자·블러를 모두 지운다. 남는 것은
+   "지금 보는 섹션" 표시등과 필터 도구막대뿐이라, 이 둘을 각자 테두리·배경·
+   그림자를 가진 알약으로 만들어 화면 위에 떠 있는 것처럼 보이게 한다. 목록은
+   알약 사이와 헤더 여백으로 그대로 비쳐 지나간다.
+
+   펼친 상태(.is-peek)에는 발행 정보·제목·KPI 가 다시 올라오므로 판을 되살린다
+   — 글자가 목록 위에 겹치면 읽을 수 없다. 그래서 아래 규칙은 `.is-peek` 를 뺀
+   `.is-compact:not(.is-peek)` 에만 건다.
+   --------------------------------------------------------------------------- */
+.rec-header.is-compact:not(.is-peek) {
+  background: transparent;
+  border-bottom-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* 표시등은 내용만큼만 차지하는 알약이 된다(구분선은 알약 테두리로 대신한다). */
+.rec-header.is-compact:not(.is-peek) .rec-section-spy {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 4px 12px 5px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-1);
+  box-shadow: var(--shadow-sm);
+}
+
+/* 필터 칩·검색창·민감 포함 토글도 각자 떠 있는다. */
+.rec-header.is-compact:not(.is-peek) .filter-pill,
+.rec-header.is-compact:not(.is-peek) .rec-input,
+.rec-header.is-compact:not(.is-peek) .rec-check {
+  box-shadow: var(--shadow-sm);
+}
+
+.rec-header.is-compact:not(.is-peek) .rec-check {
+  padding: 5px 11px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-1);
+}
+
+/* 가로 스크롤 트랙은 세로로도 잘라내므로 칩 그림자가 잘리지 않게 여백을 준다. */
+.rec-header.is-compact:not(.is-peek) .filter-scroll-track {
+  padding: 5px 2px 6px;
+  margin-top: -5px;
+  margin-bottom: -5px;
+}
+
+/* 필터가 걸려 있을 때 뜨는 띠도 함께 띄운다. */
+.rec-header.is-compact:not(.is-peek) .active-filter-bar {
+  box-shadow: var(--shadow-sm);
 }

@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>홈 화면 재구성안 5종</title>
+<link rel="stylesheet" href="mockups/assets/mock.css">
+<style>
+  .intro {
+    max-width: 78ch;
+    margin: 0 auto 26px;
+  }
+
+  .intro h1 { font-size: 24px; letter-spacing: -0.02em; }
+  .intro p { color: var(--muted); font-size: 13px; margin-top: 10px; line-height: 1.65; }
+  .intro .facts { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 14px; }
+  .intro .facts span { font-size: 11px; color: var(--muted-dim); }
+  .intro .facts b { color: var(--text); font-family: var(--font-mono); font-weight: 600; }
+
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+    gap: 18px;
+  }
+
+  .pcard {
+    display: grid;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    min-width: 0;
+  }
+
+  .pcard:hover { border-color: #33456a; }
+
+  .pcard .shot {
+    display: block;
+    aspect-ratio: 16 / 8.4;
+    overflow: hidden;
+    background: var(--panel-3);
+    border-bottom: 1px solid var(--border-soft);
+  }
+
+  .pcard .shot img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: top center;
+    display: block;
+  }
+
+  .pcard .body { padding: 14px 16px 16px; display: grid; gap: 9px; }
+
+  .pcard .head { display: flex; align-items: center; gap: 9px; }
+  .pcard .idx {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 7px;
+    background: var(--accent);
+    color: #0b1220;
+    font-family: var(--font-mono);
+    font-weight: 700;
+    font-size: 12px;
+  }
+
+  .pcard h2 { font-size: 15px; }
+  .pcard .kind { font-size: 10px; color: var(--muted-dim); margin-left: auto; }
+  .pcard .thesis { font-size: 12px; color: var(--muted); line-height: 1.55; }
+
+  .pcard ul { margin: 0; padding-left: 16px; display: grid; gap: 3px; }
+  .pcard li { font-size: 11px; color: var(--muted); }
+  .pcard li b { color: var(--text); font-weight: 600; }
+
+  .pcard .foot { display: flex; align-items: center; gap: 10px; margin-top: 2px; }
+  .pcard .foot .risk { font-size: 10px; color: var(--muted-dim); }
+  .pcard .foot .btn { margin-left: auto; }
+
+  .back { font-size: 11px; color: var(--muted-dim); }
+
+  @media (max-width: 700px) {
+    .cards { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+</head>
+<body>
+<header class="chrome">
+  <span class="brand">LAFhvst</span>
+  <nav>
+    <span>Home</span><span>DB</span><span>Profiles</span><span>Rules</span>
+    <span>Log</span><span>Friend</span><span>Settings</span>
+  </nav>
+  <span class="proposal-tag"><b>홈 재구성안</b> · 5종</span>
+</header>
+
+<main class="page">
+  <div class="intro">
+    <h1>홈 화면 재구성안 5종</h1>
+    <p>
+      현재 홈은 카드 12개 + 히트맵 1개가 같은 무게로 늘어서 있어, 어디를 먼저 봐야 하는지가 없다.
+      다섯 안은 같은 실데이터를 쓰되 <b>무엇을 홈의 주인공으로 삼을지</b>를 서로 다르게 정했다.
+      각 안은 독립 HTML 목업이므로 브라우저로 바로 열어 확인할 수 있다.
+    </p>
+    <div class="facts">
+      <span>스냅샷 <b id="stamp"></b></span>
+      <span>소스 <b id="fSources"></b></span>
+      <span>보관 파일 <b id="fFiles"></b></span>
+      <span>사이트 <b id="fSites"></b></span>
+      <span>색인 게시물 <b id="fPosts"></b></span>
+    </div>
+  </div>
+
+  <div class="cards" id="cards"></div>
+
+  <div class="mock-note">
+    <span><b>공통 데이터</b> mockups/assets/snapshot.js — 실행 중인 앱에서 캡처</span>
+    <span><b>공통 스타일</b> mockups/assets/mock.css — 앱 토큰 이식</span>
+    <span><b>읽는 법</b> 각 카드의 캡처를 클릭하면 전체 페이지 목업이 열립니다</span>
+  </div>
+</main>
+
+<script src="mockups/assets/snapshot.js"></script>
+<script src="mockups/assets/common.js"></script>
+<script>
+(function () {
+  "use strict";
+  var S = window.Mock.S;
+  var M = window.Mock;
+
+  document.getElementById("stamp").textContent = S.generatedAt.replace("T", " ").slice(0, 16);
+  document.getElementById("fSources").textContent = M.num(S.library.sources);
+  document.getElementById("fFiles").textContent = M.num(S.library.files);
+  document.getElementById("fSites").textContent = String(S.library.sites);
+  document.getElementById("fPosts").textContent = M.num(S.library.postsIndexed);
+
+  var proposals = [
+    {
+      file: "01-command-deck.html",
+      shot: "01-command-deck.png",
+      name: "관제 데크",
+      kind: "상태 우선",
+      thesis: "한 줄 상태 리본 + 실행/순번/슬롯 좌측 + 행동 우측. \"지금 돌아가고 있나\"에 3초 안에 답한다.",
+      good: [
+        "<b>판정이 빠르다</b> — 스케줄러·큐·에러·다음 도래가 한 줄에 모인다",
+        "읽기(운영)와 하기(수집·추천)를 좌우로 분리해 시선이 엇갈리지 않는다",
+        "사이트 슬롯처럼 새로 생긴 개념을 넣을 자리가 명확하다"
+      ],
+      risk: "정보량이 가장 많다 · 모바일에서 리본이 2열로 접힌다"
+    },
+    {
+      file: "02-activity-feed.html",
+      shot: "02-activity-feed.png",
+      name: "활동 피드",
+      kind: "이력 우선",
+      thesis: "수집·감사·알림·감시를 하나의 시간축으로 합친다. 우측 레일에 운영 상태를 고정.",
+      good: [
+        "<b>사건의 순서가 남는다</b> — 흩어져 있던 이벤트가 한 흐름으로 읽힌다",
+        "필터 칩으로 유형만 골라 볼 수 있다",
+        "알림 이력·감사 결과를 별도 화면 없이 소화한다"
+      ],
+      risk: "정적인 '요약'이 없어 처음 보는 사람은 숫자를 못 잡는다 · 피드가 계속 길어진다"
+    },
+    {
+      file: "03-library-first.html",
+      shot: "03-library-first.png",
+      name: "보관함 우선",
+      kind: "결과 우선",
+      thesis: "주인공을 '모은 것'으로. 총량 히어로 + 사이트/폴더 분포 + 최근 수집, 운영은 하단 띠.",
+      good: [
+        "<b>축적이 보인다</b> — 10.8만 파일이 사이트·폴더로 어떻게 쌓였는지 즉시 파악",
+        "운영 알림이 줄어 조용한 홈이 된다",
+        "사이트·폴더 탐색으로 바로 이어지기 쉽다"
+      ],
+      risk: "수집이 멈춰도 티가 안 난다(에러는 하단 띠의 숫자 하나) · 운영 감시 용도로는 약하다"
+    },
+    {
+      file: "04-triage-inbox.html",
+      shot: "04-triage-inbox.png",
+      name: "예외 우선",
+      kind: "개입 우선",
+      thesis: "홈은 '할 일'이다. 중단·에러·쿨다운만 올리고 정상은 한 줄로 접는다.",
+      good: [
+        "<b>방치가 줄어든다</b> — 소스 220개에서 실패한 것만 남는다",
+        "각 항목에 근거와 즉시 조치 버튼이 붙는다",
+        "정상일 때 화면이 거의 비어 조용하다"
+      ],
+      risk: "평상시 홈이 허전하다 · 유형별 우선순위 규칙을 제품이 정해야 한다"
+    },
+    {
+      file: "05-bento.html",
+      shot: "05-bento.png",
+      name: "벤토",
+      kind: "밀도 우선",
+      thesis: "12열 그리드에 모든 위젯을 흡수. 정보량에 따라 타일 크기를 계층화하고 드래그로 재배치.",
+      good: [
+        "<b>스크롤 없이 전부</b> — 1,100px 높이에 기존 위젯 전부가 들어간다",
+        "타일 크기가 곧 중요도라 위계가 생긴다",
+        "사용자별 배치 저장으로 확장 가능"
+      ],
+      risk: "구현·유지비가 가장 크다(배치 저장, 반응형 재배치) · 타일마다 압축 규칙이 필요하다"
+    }
+  ];
+
+  M.mount("#cards", proposals.map(function (item, index) {
+    return '<article class="pcard">' +
+      '<a class="shot" href="mockups/' + item.file + '">' +
+      '<img src="screenshots/' + item.shot + '" alt="' + M.esc(item.name) + ' 목업"></a>' +
+      '<div class="body">' +
+      '<div class="head"><span class="idx">' + (index + 1) + "</span>" +
+      "<h2>" + M.esc(item.name) + '</h2><span class="kind">' + M.esc(item.kind) + "</span></div>" +
+      '<p class="thesis">' + M.esc(item.thesis) + "</p>" +
+      "<ul>" + item.good.map(function (line) { return "<li>" + line + "</li>"; }).join("") + "</ul>" +
+      '<div class="foot"><span class="risk">' + M.esc(item.risk) + "</span>" +
+      '<a class="btn sm primary" href="mockups/' + item.file + '">목업 열기</a></div>' +
+      "</div></article>";
+  }).join(""));
+})();
+</script>
+</body>
+</html>

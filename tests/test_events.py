@@ -14,27 +14,28 @@ import pytest
 import server
 from core import browser_watcher, remote_access
 
-from conftest import pair_device
+from tests.conftest import pair_device
 
-from test_remote_access import auth
+from tests.test_remote_access import auth
 
 
 class StubRequest:
     """`api_events` 가 요구하는 최소 Request 대역."""
 
-    def __init__(self, device=None):
+    def __init__(self, device=None, headers=None):
         self.state = types.SimpleNamespace(remote_device=device)
         self.scope = {"type": "http"}
+        self.headers = dict(headers or {})
 
     async def is_disconnected(self) -> bool:
         return False
 
 
-def collect_frames(count: int, timeout: float = 12.0):
+def collect_frames(count: int, timeout: float = 12.0, headers: dict | None = None):
     """`api_events` 제너레이터에서 SSE 프레임을 count 개 모은다(이벤트 단위)."""
 
     async def scenario():
-        response = await server.api_events(StubRequest())
+        response = await server.api_events(StubRequest(headers=headers))
         iterator = response.body_iterator
         frames = []
         try:
@@ -73,10 +74,41 @@ def test_stream_emits_dashboard_event():
 def test_stream_forwards_watcher_events():
     browser_watcher.watcher._add_event(kind="test", message="sse 확인")
     frames = collect_frames(3)
-    watcher = [frame for frame in frames if frame.startswith("event: watcher")]
+    watcher = [frame for frame in frames if "event: watcher" in frame]
     assert watcher, frames
     payload = json.loads(watcher[0].split("data: ", 1)[1].strip())
     assert payload["message"] == "sse 확인"
+
+
+def test_watcher_events_carry_sequence_id():
+    """재연결 시 이어받을 수 있도록 감시 이벤트에 `id:`(시퀀스)를 붙인다."""
+    event = browser_watcher.watcher._add_event(kind="test", message="id 확인")
+    frames = collect_frames(3, headers={"last-event-id": str(event["seq"] - 1)})
+    watcher = [frame for frame in frames if "event: watcher" in frame]
+    assert watcher, frames
+    assert watcher[0].startswith("id: %d\n" % event["seq"]), watcher[0]
+    assert json.loads(watcher[0].split("data: ", 1)[1].strip())["seq"] == event["seq"]
+
+
+def test_stream_resumes_after_last_event_id():
+    """`Last-Event-ID` 를 보내면 그 뒤 이벤트만 온다(중복·유실 없음)."""
+    first = browser_watcher.watcher._add_event(kind="test", message="이미 받은 이벤트")
+    second = browser_watcher.watcher._add_event(kind="test", message="놓친 이벤트")
+    frames = collect_frames(3, headers={"last-event-id": str(first["seq"])})
+    payloads = [
+        json.loads(frame.split("data: ", 1)[1].strip())
+        for frame in frames
+        if "event: watcher" in frame
+    ]
+    seqs = [payload["seq"] for payload in payloads]
+    assert first["seq"] not in seqs, payloads
+    assert second["seq"] in seqs, payloads
+
+
+def test_last_event_id_garbage_falls_back_to_history():
+    browser_watcher.watcher._add_event(kind="test", message="처음부터")
+    frames = collect_frames(3, headers={"last-event-id": "not-a-number"})
+    assert any("event: watcher" in frame for frame in frames), frames
 
 
 def test_stream_heartbeat_is_shorter_than_relay_idle_timeout():

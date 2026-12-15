@@ -1,0 +1,589 @@
+﻿<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>홈 재구성안 01 · 관제 데크</title>
+<link rel="stylesheet" href="assets/mock.css">
+<style>
+  /* ---- proposal 01: command deck -------------------------------------- */
+  .ribbon {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 1px;
+    background: var(--border);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    margin-bottom: 16px;
+  }
+
+  .ribbon .cell {
+    background: var(--panel);
+    padding: 11px 14px;
+    min-width: 0;
+  }
+
+  .ribbon .k {
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted-dim);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+
+  .ribbon .v {
+    font-family: var(--font-mono);
+    font-size: 19px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+  }
+
+  .ribbon .v small {
+    font-size: 11px;
+    color: var(--muted-dim);
+    font-weight: 400;
+  }
+
+  .ribbon .v.hot { color: var(--accent); }
+  .ribbon .v.bad { color: #fca5a5; }
+
+  .deck {
+    display: grid;
+    grid-template-columns: minmax(0, 1.85fr) minmax(300px, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+
+  .deck .col { display: grid; gap: 16px; min-width: 0; }
+
+  /* running row */
+  .run-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 6px 14px;
+    align-items: center;
+    padding: 11px 13px;
+    border-radius: var(--radius-md);
+    background: var(--panel-3);
+    border: 1px solid var(--border-soft);
+  }
+
+  .run-row .name {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    min-width: 0;
+  }
+
+  .run-row .name span.t {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .run-row .bar { grid-column: 1 / -1; }
+
+  .run-row .meta {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: space-between;
+    font-size: 10px;
+    color: var(--muted-dim);
+    font-family: var(--font-mono);
+  }
+
+  /* upcoming list */
+  .up {
+    display: grid;
+    gap: 2px;
+  }
+
+  .up-row {
+    display: grid;
+    grid-template-columns: 62px 1fr auto;
+    gap: 10px;
+    align-items: center;
+    padding: 7px 8px;
+    border-radius: var(--radius-sm);
+  }
+
+  .up-row:hover { background: var(--panel-3); }
+
+  .up-row .t {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--accent);
+  }
+
+  .up-row .t.zero { color: var(--muted-dim); }
+
+  .up-row .who {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .up-row .who .n {
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .up-row .cyc {
+    font-size: 10px;
+    color: var(--muted-dim);
+    white-space: nowrap;
+  }
+
+  /* slots */
+  .slot-row {
+    display: grid;
+    grid-template-columns: 104px 1fr 58px;
+    gap: 10px;
+    align-items: center;
+    font-size: 11px;
+    padding: 4px 0;
+  }
+
+  .slot-pips { display: flex; gap: 3px; }
+
+  .slot-pips i {
+    width: 22px;
+    height: 8px;
+    border-radius: 2px;
+    background: var(--panel-2);
+  }
+
+  .slot-pips i.on { background: var(--accent); }
+  .slot-pips i.free { background: rgba(255, 255, 255, 0.08); }
+
+  /* action tiles */
+  .actions { display: grid; gap: 10px; }
+
+  .action-quick { display: grid; gap: 8px; }
+
+  .action-quick .row { display: flex; gap: 8px; }
+  .action-quick .input { flex: 1; }
+
+  .action-split { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+  .action-card {
+    display: grid;
+    gap: 3px;
+    padding: 11px 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--panel-3);
+    cursor: pointer;
+  }
+
+  .action-card:hover { border-color: var(--accent); }
+
+  .action-card .t { font-size: 12px; font-weight: 600; }
+  .action-card .d { font-size: 10px; color: var(--muted-dim); }
+
+  /* store summary */
+  .store {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1px;
+    background: var(--border-soft);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+  }
+
+  .store div { background: var(--panel-3); padding: 9px 10px; }
+  .store .k { font-size: 10px; color: var(--muted-dim); }
+  .store .v { font-family: var(--font-mono); font-size: 15px; font-weight: 650; }
+
+  /* site table */
+  .site-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+
+  .site-table th {
+    text-align: left;
+    font-size: 10px;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--muted-dim);
+    font-weight: 500;
+    padding: 0 10px 8px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+
+  .site-table td {
+    padding: 8px 10px;
+    border-bottom: 1px solid rgba(38, 51, 73, 0.45);
+    vertical-align: middle;
+  }
+
+  .site-table tr:last-child td { border-bottom: 0; }
+  .site-table td.r, .site-table th.r { text-align: right; }
+  .site-table .share { display: flex; align-items: center; gap: 8px; }
+  .site-table .share .bar { flex: 1; max-width: 150px; }
+
+  .trend-line {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 30px;
+    margin-top: 2px;
+  }
+
+  .trend-line i {
+    flex: 1;
+    background: rgba(249, 115, 22, 0.25);
+    border-radius: 2px 2px 0 0;
+    min-height: 2px;
+  }
+
+  .trend-line i.on { background: var(--accent); }
+
+  @media (max-width: 1180px) {
+    .ribbon { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .deck { grid-template-columns: minmax(0, 1fr); }
+  }
+
+  @media (max-width: 720px) {
+    .ribbon { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .action-split { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header class="chrome">
+  <span class="brand">LAFhvst</span>
+  <nav>
+    <span class="on">Home</span><span>DB</span><span>Profiles</span><span>Rules</span>
+    <span>Log</span><span>Friend</span><span>Settings</span>
+  </nav>
+  <span class="proposal-tag"><span class="idx">01</span><b>관제 데크</b> · 상태 우선</span>
+</header>
+
+<main class="page">
+  <div class="page-head">
+    <div>
+      <h1>관제 데크</h1>
+      <p class="thesis">
+        홈은 "지금 돌아가고 있나"에 3초 안에 답한다. 상태를 한 줄 리본으로 압축하고,
+        실행·순번·사이트 슬롯을 왼쪽에, 사용자가 직접 하는 행동을 오른쪽에 둔다.
+        읽기(운영 상태)와 하기(수집·추천)를 시각적으로 분리한 구조.
+      </p>
+    </div>
+    <span class="stamp" id="stamp"></span>
+  </div>
+
+  <div class="ribbon" id="ribbon"></div>
+
+  <div class="deck">
+    <div class="col">
+      <section class="panel">
+        <div class="panel-head">
+          <h2>지금 실행 중</h2>
+          <span class="aside" id="runMeta"></span>
+        </div>
+        <div id="running"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>다음 순번</h2>
+          <span class="aside">가까운 8건</span>
+        </div>
+        <div class="up" id="upcoming"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>사이트 슬롯</h2>
+          <span class="aside" id="slotMeta"></span>
+        </div>
+        <div id="slots"></div>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="panel">
+        <div class="panel-head"><h2>바로 하기</h2></div>
+        <div class="actions">
+          <div class="action-quick">
+            <div class="row">
+              <div class="input"><span class="ph">수집할 URL · DB 등록 없이 1회</span></div>
+              <button class="btn primary" type="button">수집</button>
+            </div>
+            <span class="dim" style="font-size:10px">Shift+Enter 로 폴더 지정 수집</span>
+          </div>
+          <div class="action-split">
+            <div class="action-card">
+              <span class="t">새 소스</span>
+              <span class="d">URL 넣고 주기 설정</span>
+            </div>
+            <div class="action-card">
+              <span class="t">추천 열기 ↗</span>
+              <span class="d" id="recommendMeta"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>보관 현황</h2>
+          <span class="aside">홈 요약</span>
+        </div>
+        <div class="store" id="store"></div>
+        <div class="trend-line" id="trendLine"></div>
+        <p class="dim" style="font-size:10px;margin-top:6px" id="trendNote"></p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>프로파일 대기</h2>
+          <span class="aside" id="profileMeta"></span>
+        </div>
+        <div id="profiles"></div>
+      </section>
+    </div>
+  </div>
+
+  <section class="panel" style="margin-top:16px">
+    <div class="panel-head">
+      <h2>사이트별 수집 현황</h2>
+      <span class="aside" id="siteMeta"></span>
+    </div>
+    <table class="site-table" id="siteTable"></table>
+  </section>
+
+  <p class="mock-note">
+    <span><b>데이터</b> 실행 중인 앱에서 캡처한 실측값</span>
+    <span><b>재구성 축</b> 상태 리본 · 실행/순번/슬롯 좌측 · 행동 우측 · 사이트 표</span>
+    <span><b>포기한 것</b> 히트맵 · 알림 이력 · 핫 갤러리 (하위 화면으로 이동)</span>
+  </p>
+</main>
+
+<script src="assets/snapshot.js"></script>
+<script src="assets/common.js"></script>
+<script>
+(function () {
+  "use strict";
+  var S = window.Mock.S;
+  var M = window.Mock;
+
+  document.getElementById("stamp").textContent =
+    "snapshot " + S.generatedAt.replace("T", " ").slice(0, 16);
+
+  // ---- status ribbon ------------------------------------------------------
+  var sched = S.scheduler || {};
+  var watcher = S.watcher || {};
+  var nextFirst = (S.upcoming || [])[0] || null;
+  var runningCount = (S.queue || []).filter(function (item) { return item.state === "running"; }).length;
+  var deferredCount = (S.deferred || []).length;
+  var queuedCount = (S.queue || []).filter(function (item) { return item.state !== "running"; }).length;
+
+  var ribbonCells = [
+    {
+      k: "스케줄러",
+      v: sched.enabled ? "ON" : "OFF",
+      cls: sched.enabled ? "" : "bad",
+      dot: sched.enabled ? "ok" : "err"
+    },
+    {
+      k: "동시 실행",
+      v: (sched.running || 0) + "\u2009/\u2009" + (sched.maxConcurrency || 0),
+      small: "전체 슬롯"
+    },
+    {
+      k: "대기",
+      v: String(queuedCount),
+      small: "큐",
+      cls: queuedCount ? "" : "zero"
+    },
+    {
+      k: "쿨다운 지연",
+      v: String(deferredCount),
+      small: "다음 틱 재시도"
+    },
+    {
+      k: "미해결",
+      v: String(S.errors || 0),
+      small: "에러 · 로그",
+      cls: S.errors ? "bad" : ""
+    },
+    {
+      k: "다음 도래",
+      v: nextFirst ? M.due(nextFirst.due_in) : "없음",
+      small: nextFirst ? nextFirst.name.slice(0, 14) : ""
+    },
+    {
+      k: "감시자",
+      v: watcher.running ? "ON" : "OFF",
+      small: watcher.available === false ? "미설치" : (watcher.sites || []).join(", "),
+      dot: watcher.running ? "ok" : ""
+    }
+  ];
+
+  M.mount("#ribbon", ribbonCells.map(function (cell) {
+    return '<div class="cell">' +
+      '<div class="k">' +
+      (cell.dot ? '<span class="dot ' + cell.dot + '"></span>' : "") +
+      M.esc(cell.k) + "</div>" +
+      '<div class="v ' + (cell.cls || "") + '">' + M.esc(cell.v) +
+      (cell.small ? "<small>" + M.esc(cell.small) + "</small>" : "") +
+      "</div></div>";
+  }).join(""));
+
+  // ---- running ------------------------------------------------------------
+  var running = (S.queue || []).filter(function (item) { return item.state === "running"; });
+  document.getElementById("runMeta").textContent =
+    runningCount + "건 실행 · 전체 슬롯 " + (sched.running || 0) + "/" + (sched.maxConcurrency || 0);
+
+  if (!running.length) {
+    M.mount("#running", '<div class="notice">지금 실행 중인 수집이 없습니다. 다음 틱에서 ' +
+      ((sched.maxConcurrency || 8)) + "개까지 병렬로 시작합니다.</div>");
+  } else {
+    M.mount("#running", running.map(function (item) {
+      var percent = item.percent;
+      var bar = percent == null
+        ? '<div class="bar"><i class="info indeterminate"></i></div>'
+        : '<div class="bar"><i class="info" style="width:' + percent + '%"></i></div>';
+      return '<div class="run-row">' +
+        '<div class="name"><span class="dot live"></span>' +
+        '<span class="t">' + M.esc(item.name) + "</span></div>" +
+        '<span class="badge info">수집 중</span>' +
+        bar +
+        '<div class="meta"><span>↓ ' + (item.downloaded || 0) + "개 처리" +
+        (percent == null ? " · 진행률 미보고" : " · " + percent + "%") +
+        "</span><span>정지하려면 ✕</span></div>" +
+        "</div>";
+    }).join(""));
+  }
+
+  // ---- upcoming -----------------------------------------------------------
+  var upcoming = (S.upcoming || []).slice(0, 8);
+  M.mount("#upcoming", upcoming.map(function (item) {
+    var zero = !item.due_in;
+    return '<div class="up-row">' +
+      '<span class="t' + (zero ? " zero" : "") + '">' + M.due(item.due_in) + "</span>" +
+      '<span class="who"><span class="n">' + M.esc(item.name) + "</span>" +
+      (item.label ? '<span class="cyc">' + M.esc(item.label) + "</span>" : "") +
+      "</span>" +
+      '<span class="badge">' + (zero ? "도래" : "대기") + "</span>" +
+      "</div>";
+  }).join("") || '<div class="notice">예약된 소스가 없습니다.</div>');
+
+  // ---- site slots ---------------------------------------------------------
+  var limits = S.siteConcurrency || {};
+  var names = Object.keys(limits);
+  document.getElementById("slotMeta").textContent =
+    "전체 " + (sched.running || 0) + "/" + (sched.maxConcurrency || 0) +
+    (names.length ? " · 사이트 한도 " + names.length + "개" : " · 사이트 한도 없음");
+
+  var slotRows = names.map(function (name) {
+    var limit = limits[name];
+    var used = 0;
+    var pips = "";
+    for (var i = 0; i < Math.max(limit, 1); i += 1) {
+      pips += '<i class="' + (i < used ? "on" : "free") + '"></i>';
+    }
+    return '<div class="slot-row">' +
+      M.siteChip(name, null, true) +
+      '<div class="slot-pips">' + pips + "</div>" +
+      '<span class="mono dim">' + used + " / " + limit + "</span>" +
+      "</div>";
+  });
+  if (!slotRows.length) {
+    slotRows.push('<div class="notice" style="text-align:left">사이트별 한도를 지정하지 않았습니다. ' +
+      "전체 슬롯 " + (sched.maxConcurrency || 0) + "개만 적용됩니다.</div>");
+  }
+  slotRows.push('<div class="slot-row" style="margin-top:6px;border-top:1px solid var(--border-soft);padding-top:8px">' +
+    '<span class="dim" style="font-size:11px">전체 슬롯</span>' +
+    '<div class="slot-pips">' + Array.apply(null, Array(sched.maxConcurrency || 8)).map(function (_, index) {
+      return '<i class="' + (index < (sched.running || 0) ? "on" : "free") + '"></i>';
+    }).join("") + "</div>" +
+    '<span class="mono dim">' + (sched.running || 0) + " / " + (sched.maxConcurrency || 0) + "</span></div>");
+  M.mount("#slots", slotRows.join(""));
+
+  // ---- store --------------------------------------------------------------
+  var lib = S.library;
+  M.mount("#store", [
+    { k: "보관 파일", v: M.short(lib.files) },
+    { k: "소스", v: M.num(lib.sources) },
+    { k: "색인 게시물", v: M.short(lib.postsIndexed) }
+  ].map(function (cell) {
+    return '<div><div class="k">' + cell.k + '</div><div class="v">' + cell.v + "</div></div>";
+  }).join(""));
+
+  var daily = (S.trend && S.trend.daily) || [];
+  var maxDaily = 1;
+  daily.forEach(function (row) { maxDaily = Math.max(maxDaily, row.count || 0); });
+  M.mount("#trendLine", daily.map(function (row) {
+    var h = Math.max(2, Math.round((row.count || 0) / maxDaily * 100));
+    return '<i class="' + (row.count ? "on" : "") + '" style="height:' + h + '%" title="' +
+      M.esc(row.date) + " · " + (row.count || 0) + '건"></i>';
+  }).join(""));
+  var total30 = daily.reduce(function (acc, row) { return acc + (row.count || 0); }, 0);
+  var activeDays = daily.filter(function (row) { return row.count > 0; }).length;
+  document.getElementById("trendNote").textContent =
+    "최근 30일 " + total30 + "건 · 수집이 있었던 날 " + activeDays + "일 — 일간 막대는 대부분 0이라 " +
+    "주 단위 누적으로 바꾸는 편이 낫습니다.";
+
+  document.getElementById("recommendMeta").textContent =
+    "색인 " + M.short(lib.postsIndexed) + " · 기간 내 " + M.num(lib.windowPosts) + "건";
+
+  // ---- profiles -----------------------------------------------------------
+  var profiles = S.profiles || [];
+  document.getElementById("profileMeta").textContent = profiles.length + "개 프로파일";
+  M.mount("#profiles", profiles.length ? profiles.map(function (p) {
+    var cooling = (p.cooldown_seconds || 0) > 0;
+    var ratio = Math.round((p.usage_ratio || 0) * 100);
+    return '<div style="display:grid;gap:6px;padding:8px 0">' +
+      '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center">' +
+      '<span style="font-size:12px">' + M.esc(p.name) + " " +
+      M.siteChip(p.site, null, true) + "</span>" +
+      '<span class="badge ' + (cooling ? "warn" : "ok") + '">' +
+      (cooling ? M.duration(p.cooldown_seconds) + " 남음" : "사용 가능") + "</span></div>" +
+      '<div class="bar"><i class="' + (cooling ? "warn" : "ok") + '" style="width:' + ratio + '%"></i></div>' +
+      '<span class="dim" style="font-size:10px">사용 ' + (p.recent_usage_count || 0) +
+      " / 한도 " + M.num(p.learned_capacity) +
+      (p.last_error_kind ? " · 마지막 오류 " + M.esc(p.last_error_kind) : "") + "</span></div>";
+  }).join("") : '<div class="notice">쿨다운 중인 프로파일이 없습니다.</div>');
+
+  // ---- site table ---------------------------------------------------------
+  var sites = S.sites || [];
+  var totalFiles = sites.reduce(function (acc, row) { return acc + row.files; }, 0) || 1;
+  document.getElementById("siteMeta").textContent =
+    sites.length + "개 사이트 · " + totalFiles.toLocaleString("ko-KR") + "개 파일";
+
+  var head = "<tr><th>사이트</th><th class=r>소스</th><th class=r>파일</th>" +
+    "<th>보관 비중</th><th>마지막 수집</th><th class=r>자동/수동</th><th class=r>오류</th></tr>";
+  var rows = sites.slice(0, 12).map(function (row) {
+    var share = Math.round(row.files / totalFiles * 100);
+    var last = row.last ? M.rel(row.last) : "-";
+    var recent = row.last && (M.NOW - new Date(row.last)) < 1000 * 60 * 60 * 6;
+    return "<tr>" +
+      "<td>" + M.siteChip(row.site, row.label, true) + "</td>" +
+      '<td class="r num">' + row.sources + "</td>" +
+      '<td class="r num">' + M.num(row.files) + "</td>" +
+      '<td><div class="share"><div class="bar"><i style="width:' + share + '%"></i></div>' +
+      '<span class="dim mono" style="font-size:10px">' + share + "%</span></div></td>" +
+      '<td class="muted">' + last + "</td>" +
+      '<td class="r mono dim">' + row.auto + "/" + (row.sources - row.auto) + "</td>" +
+      '<td class="r">' + (row.errors
+        ? '<span class="badge err">' + row.errors + "</span>"
+        : '<span class="dim">0</span>') + "</td>" +
+      "</tr>";
+  }).join("");
+  document.getElementById("siteTable").innerHTML = head + rows;
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>홈 재구성안 04 · 정돈된 벤토</title>
+<link rel="stylesheet" href="mock.css?v=1">
+<style>
+  .strip {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 9px 14px; border-radius: var(--radius);
+    border: 1px solid var(--border); background: var(--panel-3);
+  }
+  .strip .spacer { flex: 1 1 auto; }
+
+  .bento { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 14px; }
+  .c3 { grid-column: span 3; }
+  .c4 { grid-column: span 4; }
+  .c5 { grid-column: span 5; }
+  .c6 { grid-column: span 6; }
+  .c7 { grid-column: span 7; }
+  .c8 { grid-column: span 8; }
+  .c12 { grid-column: span 12; }
+
+  .kpi {
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 13px 15px; border-radius: var(--radius);
+    border: 1px solid var(--border); background: linear-gradient(180deg, #131c2b, var(--panel-3));
+  }
+  .kpi .k { font-size: 10.5px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted-dim); }
+  .kpi .v { font-family: var(--mono); font-size: 27px; font-weight: 600; line-height: 1.05; }
+  .kpi .v small { font-size: 13px; color: var(--muted); font-weight: 400; }
+  .kpi .m { font-size: 10.5px; color: var(--muted); }
+  .kpi.is-danger { border-color: rgba(239,68,68,.4); background: linear-gradient(180deg, rgba(239,68,68,.12), var(--panel-3)); }
+
+  .mock-bars { display: flex; align-items: flex-end; gap: 3px; height: 96px; }
+  .mock-bar { flex: 1 1 auto; min-width: 2px; border-radius: 2px 2px 0 0; background: var(--accent); opacity: .85; }
+  .mock-bar.is-zero { background: #253044; opacity: 1; }
+  .axis { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 9.5px; color: var(--muted-dim); margin-top: 5px; }
+
+  .kv-list { display: flex; flex-direction: column; gap: 7px; }
+  .kv { display: flex; align-items: center; gap: 9px; }
+  .kv .k { flex: 0 0 92px; font-size: 11.5px; color: var(--muted); }
+  .kv .meter { flex: 1 1 auto; }
+  .kv .v { font-family: var(--mono); font-size: 11px; min-width: 54px; text-align: right; }
+
+  .split-bar { display: flex; height: 8px; border-radius: 99px; overflow: hidden; background: rgba(148,163,184,.16); }
+  .split-bar i { display: block; height: 100%; }
+  .legend { display: flex; gap: 14px; margin-top: 7px; font-size: 10.5px; color: var(--muted); flex-wrap: wrap; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .legend b { color: var(--text); font-family: var(--mono); font-weight: 600; }
+
+  .alert-group {
+    display: flex; align-items: center; gap: 10px; padding: 9px 11px;
+    border-radius: 10px; border: 1px solid var(--border-soft); background: rgba(234,179,8,.06);
+  }
+  .alert-group .grow { flex: 1 1 auto; min-width: 0; }
+  .alert-group .title { font-size: 12px; }
+  .alert-group .sub { font-size: 10.5px; color: var(--muted-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .mini-row { display: flex; align-items: center; gap: 9px; padding: 6px 0; border-bottom: 1px solid var(--border-soft); }
+  .mini-row:last-child { border-bottom: 0; }
+  .mini-row .grow { flex: 1 1 auto; min-width: 0; }
+
+  .links { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 7px; }
+  .links a {
+    padding: 7px 10px; border-radius: 9px; border: 1px solid var(--border);
+    background: rgba(148,163,184,.05); font-size: 11.5px; color: var(--muted);
+  }
+  .links a:hover { color: var(--text); border-color: var(--accent); }
+
+  @media (max-width: 1180px) {
+    .c3, .c4, .c5, .c6, .c7, .c8 { grid-column: span 12; }
+  }
+</style>
+</head>
+<body>
+<div id="mockTopbar"></div>
+
+<main class="mock-canvas">
+  <div class="page-title">
+    <div>
+      <h1>정돈된 벤토 <span class="dim" style="font-size:12px;font-weight:400">Current v2</span></h1>
+      <p>현재 12개 위젯을 버리지 않고 위계만 다시 잡은 안. 결론 · 실행 · 상태 · 부가 순으로 4단을 만들고,
+         값이 없는 위젯은 “왜 비었는지”를 말하게 한다. 구현 비용이 가장 낮다.</p>
+    </div>
+    <div class="stamp" id="stamp"></div>
+  </div>
+
+  <section class="strip" id="strip"></section>
+
+  <div class="bento">
+    <section class="kpi c3" id="kpiRun"></section>
+    <section class="kpi c3" id="kpiNext"></section>
+    <section class="kpi c3" id="kpiErr"></section>
+    <section class="kpi c3" id="kpiIndex"></section>
+
+    <section class="panel c7">
+      <div class="panel-head">
+        <h2>실행 큐 <span class="panel-sub" id="queueSub"></span></h2>
+        <span class="chip is-mute">정지 가능</span>
+      </div>
+      <div id="queueList"></div>
+    </section>
+
+    <section class="panel c5">
+      <div class="panel-head">
+        <h2>수집 추이</h2>
+        <div class="filters" style="display:flex;gap:5px">
+          <button class="chip is-accent" type="button" data-mode="daily">일간</button>
+          <button class="chip" type="button" data-mode="monthly">월간</button>
+        </div>
+      </div>
+      <div id="trendBody"></div>
+    </section>
+
+    <section class="panel c5">
+      <div class="panel-head"><h2>소스 구성</h2><span class="chip is-mute" id="sourceChip"></span></div>
+      <div id="sourceBody"></div>
+    </section>
+
+    <section class="panel c4">
+      <div class="panel-head"><h2>사이트 분포</h2><span class="panel-sub">상위 6</span></div>
+      <div class="kv-list" id="siteBody"></div>
+    </section>
+
+    <section class="panel c3">
+      <div class="panel-head"><h2>알림</h2><span class="chip is-warn" id="alertChip"></span></div>
+      <div id="alertBody"></div>
+    </section>
+
+    <section class="panel c12">
+      <details>
+        <summary style="cursor:pointer;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)">
+          부가 · 빠른 링크 / 커뮤니티 / 업로드 히트맵 / 프로파일 쿨다운 (클릭하여 펼치기)
+        </summary>
+        <div class="bento" style="margin-top:12px">
+          <div class="c4">
+            <div class="panel-head"><h2>빠른 링크</h2></div>
+            <div class="links" id="linkBody"></div>
+          </div>
+          <div class="c4">
+            <div class="panel-head"><h2>프로파일 쿨다운</h2><span class="chip is-mute" id="coolChip"></span></div>
+            <div id="coolBody"></div>
+          </div>
+          <div class="c4">
+            <div class="panel-head"><h2>업로드 히트맵</h2><span class="panel-sub">소스 상세로 이동</span></div>
+            <p class="tiny dim" style="margin:0">
+              현재 홈 하단에 있던 KDE 히트맵은 소스별 학습 데이터라, 홈보다 소스 모달에 두는 편이 낫다.
+              소스 선택 드롭다운만 남기고 상세로 보낸다.
+            </p>
+          </div>
+        </div>
+      </details>
+    </section>
+  </div>
+
+  <details class="mock-notes">
+    <summary>설계 메모 · 04 정돈된 벤토</summary>
+    <div class="notes-grid">
+      <div>
+        <h3>왜 이렇게</h3>
+        <ul>
+          <li>현재 홈은 12개 카드가 동일 무게라 시선 순서가 없다. 결론(KPI) → 실행(큐) → 상태(추이/구성) → 부가로 4단.</li>
+          <li>추이처럼 값이 거의 없는 위젯은 빈 차트 대신 “값 있는 날 1일”을 명시한다.</li>
+          <li>중복 알림 5건은 한 줄로 접고 건수만 남긴다.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>필요 데이터</h3>
+        <ul>
+          <li>기존 <code>/api/dashboard/live</code>만으로 전부 렌더 가능(신규 API 없음)</li>
+          <li>사이트 분포는 <code>/api/sources</code>(501KB)에서 계산 → 서버 집계 필드 추가 권장</li>
+          <li>KDE는 <code>/api/sources/{id}/kde</code> 그대로, 다만 노출 위치만 이동</li>
+        </ul>
+      </div>
+      <div>
+        <h3>트레이드오프</h3>
+        <ul>
+          <li>+ 가장 빠르게 적용 가능. 위젯 ID·핸들러를 그대로 살릴 수 있다.</li>
+          <li>+ 접근성/키보드 동작도 기존 코드 재사용.</li>
+          <li>− 카드 나열이라는 인상은 남는다. “다른 앱 같다”는 느낌은 약하다.</li>
+        </ul>
+      </div>
+    </div>
+  </details>
+</main>
+
+<script src="mock.js?v=1"></script>
+<script>
+MOCK.ready("04", function (data) {
+  var dash = data.dashboard || {};
+  var sched = data.scheduler || {};
+  var byId = MOCK.byId(data);
+  var queue = dash.queue || [];
+  var next = dash.next || [];
+  var watcher = dash.watcher || {};
+  var sites = sched.siteConcurrency || {};
+  var siteRunning = sched.siteRunning || {};
+
+  document.getElementById("stamp").innerHTML = MOCK.stamp(data);
+
+  // ---------------------------------------------------------------- strip
+  document.getElementById("strip").innerHTML =
+    '<span class="chip ' + ((dash.scheduler || {}).enabled ? "is-accent" : "is-mute") + '">' +
+      '<i class="dot live"></i>스케줄러 <b>' + ((dash.scheduler || {}).enabled ? "ON" : "OFF") + '</b></span>' +
+    '<span class="chip">동시 <b>' + ((dash.scheduler || {}).running || 0) + '/' +
+      ((dash.scheduler || {}).maxConcurrency || 0) + '</b></span>' +
+    '<span class="chip">사이트 ' + (Object.keys(sites).map(function (site) {
+      return '<b>' + MOCK.esc(site) + ' ' + (siteRunning[site] || 0) + '/' + sites[site] + '</b>';
+    }).join(" ") || "<b>—</b>") + '</span>' +
+    '<span class="chip ' + (watcher.running ? "is-ok" : "is-mute") + '">감시자 <b>' + (watcher.running ? "ON" : "OFF") + '</b></span>' +
+    '<span class="spacer"></span>' +
+    '<span class="chip is-mute">실행 ' + queue.length + '건 · 예약 ' + next.length + '건</span>';
+
+  // ----------------------------------------------------------------- KPIs
+  var run = (dash.scheduler || {}).running || 0;
+  var max = (dash.scheduler || {}).maxConcurrency || 1;
+  document.getElementById("kpiRun").innerHTML =
+    '<div class="k"><span class="dot accent"></span> 동시 실행</div>' +
+    '<div class="v">' + run + ' <small>/ ' + max + '</small></div>' +
+    '<div class="meter"><i style="width:' + MOCK.percent(run, max) + '%"></i></div>' +
+    '<div class="m">사이트 슬롯 ' + (Object.keys(sites).length
+      ? Object.keys(sites).map(function (s) { return s + " " + (siteRunning[s] || 0) + "/" + sites[s]; }).join(", ")
+      : "설정 없음") + '</div>';
+
+  var first = next[0];
+  document.getElementById("kpiNext").innerHTML =
+    '<div class="k"><span class="dot"></span> 다음 수집</div>' +
+    '<div class="v">' + (first ? MOCK.dur(first.due_in) : "—") + '</div>' +
+    '<div class="m">' + (first ? MOCK.esc(first.name) + " · " + MOCK.esc(first.label || "고정 주기") : "예약된 소스 없음") + '</div>' +
+    '<div class="m dim">예약 ' + next.length + '건 · 지연 ' + (dash.deferred || []).length + '건</div>';
+
+  var errors = dash.unresolved_errors || 0;
+  document.getElementById("kpiErr").className = "kpi c3" + (errors ? " is-danger" : "");
+  document.getElementById("kpiErr").innerHTML =
+    '<div class="k"><span class="dot ' + (errors ? "danger" : "ok") + '"></span> 미해결 에러</div>' +
+    '<div class="v">' + errors + '</div>' +
+    '<div class="m">로그 열림 ' + ((data.logs_stats || {}).open || 0) + '건 · 전체 ' +
+      ((data.logs_stats || {}).total || 0) + '건</div>';
+
+  var recommend = data.recommend || {};
+  document.getElementById("kpiIndex").innerHTML =
+    '<div class="k"><span class="dot"></span> 색인 게시물</div>' +
+    '<div class="v">' + MOCK.num(recommend.indexed_posts || 0) + '</div>' +
+    '<div class="m">소스 ' + (recommend.indexed_sources || 0) + '개 · 최근 창 ' +
+      MOCK.num(recommend.window_posts || 0) + '건</div>' +
+    '<div class="m dim">추천 페이지 열기 ↗</div>';
+
+  // ----------------------------------------------------------------- queue
+  document.getElementById("queueSub").textContent = queue.length + "건 실행 중";
+  document.getElementById("queueList").innerHTML = queue.map(function (item) {
+    var source = byId[item.id] || {};
+    var percent = item.percent;
+    var bar = percent == null
+      ? '<span class="chip is-mute" style="width:150px;justify-content:center">진행률 미보고</span>'
+      : '<span class="meter" style="width:150px"><i style="width:' + percent + '%"></i></span>';
+    return '<div class="mini-row">' + MOCK.siteChip(source.site || "") +
+      '<span class="grow name">' + MOCK.esc(item.name) + '</span>' +
+      bar +
+      '<span class="num tiny" style="min-width:44px;text-align:right">↓' + (item.downloaded || 0) + '</span>' +
+      '<span class="num tiny dim" style="min-width:58px;text-align:right">' +
+        MOCK.num(source.file_count || 0) + '개</span>' +
+      '<button class="btn is-sm is-ghost" type="button">정지</button></div>';
+  }).join("") || '<div class="empty">실행 중인 작업이 없습니다.</div>';
+
+  // ----------------------------------------------------------------- trend
+  var mode = "daily";
+  function renderTrend() {
+    var trend = dash.trend || {};
+    var rows = mode === "monthly" ? (trend.monthly || []) : (trend.daily || []);
+    var valued = rows.filter(function (row) { return row.count > 0; });
+    var total = rows.reduce(function (sum, row) { return sum + (row.count || 0); }, 0);
+    var note = valued.length === 0
+      ? "최근 " + rows.length + "일 동안 값이 없습니다 — 수집이 쌓이면 채워집니다."
+      : "최근 " + rows.length + (mode === "monthly" ? "개월" : "일") + " 중 값이 있는 " +
+        (mode === "monthly" ? "달" : "날") + " " + valued.length + " · 합계 " + total + "건";
+    document.getElementById("trendBody").innerHTML =
+      MOCK.bars(rows) +
+      '<div class="axis"><span>' + MOCK.esc(String((rows[0] || {}).date || (rows[0] || {}).month || "").slice(0, 10)) +
+      '</span><span>' + MOCK.esc(String((rows[rows.length - 1] || {}).date || (rows[rows.length - 1] || {}).month || "").slice(0, 10)) +
+      '</span></div>' +
+      '<p class="tiny dim" style="margin:8px 0 0">' + note + '</p>';
+  }
+  document.querySelectorAll("[data-mode]").forEach(function (button) {
+    button.addEventListener("click", function () {
+      mode = button.getAttribute("data-mode");
+      document.querySelectorAll("[data-mode]").forEach(function (other) {
+        other.className = "chip" + (other === button ? " is-accent" : "");
+      });
+      renderTrend();
+    });
+  });
+  renderTrend();
+
+  // --------------------------------------------------------------- sources
+  var active = data.sources.filter(function (s) { return s.status === "ACTIVE"; }).length;
+  var deleted = data.sources.filter(function (s) { return s.status === "DELETED"; }).length;
+  var ended = data.sources.filter(function (s) { return s.status === "ENDED"; }).length;
+  var auto = dash.active_sources || 0;
+  var manual = dash.manual_sources || 0;
+  var totalSources = data.sources.length;
+  document.getElementById("sourceChip").textContent = MOCK.num(totalSources) + "개";
+  document.getElementById("sourceBody").innerHTML =
+    '<div class="split-bar">' +
+      '<i style="width:' + MOCK.percent(active, totalSources) + '%;background:var(--success)"></i>' +
+      '<i style="width:' + MOCK.percent(deleted, totalSources) + '%;background:var(--danger)"></i>' +
+      '<i style="width:' + MOCK.percent(ended, totalSources) + '%;background:#475569"></i>' +
+    '</div>' +
+    '<div class="legend">' +
+      '<span><i class="dot ok"></i>활성 <b>' + active + '</b></span>' +
+      '<span><i class="dot danger"></i>종료 확인 <b>' + deleted + '</b></span>' +
+      '<span><i class="dot"></i>종료 <b>' + ended + '</b></span>' +
+    '</div>' +
+    '<div class="kv-list" style="margin-top:11px">' +
+      '<div class="kv"><span class="k">자동 수집</span><span class="meter"><i style="width:' +
+        MOCK.percent(auto, totalSources) + '%"></i></span><span class="v">' + auto + '</span></div>' +
+      '<div class="kv"><span class="k">수동 전용</span><span class="meter is-cool"><i style="width:' +
+        MOCK.percent(manual, totalSources) + '%"></i></span><span class="v">' + manual + '</span></div>' +
+    '</div>' +
+    '<p class="tiny dim" style="margin:9px 0 0">에러 상태 소스 ' +
+      data.sources.filter(function (s) { return s.run_status === "error"; }).length +
+      '개 · 진행 중 ' + data.sources.filter(function (s) { return s.run_status === "running"; }).length + '개</p>';
+
+  // ------------------------------------------------------------ site split
+  var siteCounts = MOCK.siteCounts(data).slice(0, 6);
+  var siteMax = siteCounts.length ? siteCounts[0].count : 1;
+  document.getElementById("siteBody").innerHTML = siteCounts.map(function (row) {
+    return '<div class="kv"><span class="k">' + MOCK.siteChip(row.site) + '</span>' +
+      '<span class="meter is-thin"><i style="width:' + MOCK.percent(row.count, siteMax) + '%"></i></span>' +
+      '<span class="v">' + row.count + '</span></div>';
+  }).join("");
+
+  // ------------------------------------------------------------- alerts
+  var alerts = dash.recent_alerts || [];
+  document.getElementById("alertChip").textContent = alerts.length + "건";
+  if (!alerts.length) {
+    document.getElementById("alertBody").innerHTML = '<div class="empty">알림 없음</div>';
+  } else {
+    var names = alerts.map(function (alert) { return (alert.context || {}).name || "소스"; });
+    document.getElementById("alertBody").innerHTML =
+      '<div class="alert-group"><i class="dot warn"></i><div class="grow">' +
+        '<div class="title">소스 중지 · X 조회 404 <b>' + alerts.length + '건</b></div>' +
+        '<div class="sub">' + MOCK.esc(names.join(", ")) + ' · ' + MOCK.esc(MOCK.clock(alerts[0].last_at)) + '</div>' +
+      '</div><button class="btn is-sm is-ghost" type="button">펼치기</button></div>' +
+      '<p class="tiny dim" style="margin:9px 0 0">같은 원인의 경고를 한 줄로 접었다. 개별 확인은 로그 탭에서.</p>';
+  }
+
+  // ------------------------------------------------------------- extras
+  var links = [
+    { label: "X (Twitter)", url: "https://x.com" },
+    { label: "Pixiv", url: "https://www.pixiv.net" },
+    { label: "Bluesky", url: "https://bsky.app" },
+    { label: "Tumblr", url: "https://www.tumblr.com" }
+  ];
+  data.sources.slice(0, 2).forEach(function (source) {
+    if (source.url) {
+      links.unshift({ label: source.name || source.url, url: source.url });
+    }
+  });
+  document.getElementById("linkBody").innerHTML = links.slice(0, 5).map(function (link) {
+    return '<a href="' + MOCK.esc(link.url) + '" target="_blank" rel="noopener">' +
+      MOCK.esc(link.label) + '</a>';
+  }).join("");
+
+  var cooling = (dash.profiles || []).filter(function (p) { return p.in_cooldown; });
+  document.getElementById("coolChip").textContent = cooling.length + " / " + (data.profile_count || 0);
+  document.getElementById("coolBody").innerHTML = cooling.map(function (profile) {
+    return '<div class="mini-row"><span class="grow"><span class="name">' + MOCK.esc(profile.name) +
+      '</span> <span class="dim tiny">' + MOCK.esc(profile.site) + '</span></span>' +
+      '<span class="chip is-warn">' + MOCK.dur(profile.cooldown_seconds) + '</span></div>';
+  }).join("") || '<div class="empty">쿨다운 중인 프로파일 없음</div>';
+});
+</script>
+</body>
+</html>

@@ -222,6 +222,31 @@ def test_error_event_disabled(receiver):
     assert receiver.count == 0
 
 
+def test_source_stop_event_is_on_by_default(receiver):
+    # 설정 키가 없는 기존 사용자도 자동 중지는 받는다(기본값 True).
+    cfg = _settings(receiver.url)
+    assert "notifyOnSourceStop" not in cfg
+    res = notifier.notify("source_stop", title="t", message="m", settings=cfg)
+    assert res["ok"] is True
+    assert json.loads(receiver.last()["body"])["event"] == "source_stop"
+
+
+def test_source_stop_ignores_the_error_switch(receiver):
+    # 수집 실패 알림을 꺼도 소스 중지 알림은 따로 켜고 끈다.
+    cfg = _settings(receiver.url, notifyOnError=False)
+    assert notifier.notify("source_stop", title="t", message="m", settings=cfg)["ok"] is True
+    assert notifier.notify("source_resume", title="t", message="m", settings=cfg)["ok"] is True
+    assert receiver.count == 2
+
+
+def test_source_stop_and_resume_share_one_switch(receiver):
+    cfg = _settings(receiver.url, notifyOnSourceStop=False)
+    for event in ("source_stop", "source_resume"):
+        res = notifier.notify(event, title="t", message="m", settings=cfg)
+        assert res["skipped"] == "event-disabled"
+    assert receiver.count == 0
+
+
 def test_notify_success_and_error_wrappers(receiver):
     cfg = _settings(receiver.url)
     res = notifier.notify_success("소스A", source_id=5, message="끝", settings=cfg)
@@ -336,3 +361,129 @@ def test_status_shape():
     assert set(st) == {"enabled", "preset", "url_host", "throttled_keys"}
     assert isinstance(st["enabled"], bool)
     assert isinstance(st["throttled_keys"], int)
+
+# ---------------------------------------------------------------------------
+# 최근 알림 기록 / 로컬(트레이) 전달
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def local_sender():
+    calls = []
+
+    def sender(title, message):
+        calls.append((title, message))
+        return True
+
+    notifier.clear_recent()
+    notifier.set_local_sender(sender)
+    try:
+        yield calls
+    finally:
+        notifier.set_local_sender(None)
+        notifier.clear_recent()
+
+
+def test_recent_records_disabled_webhook():
+    notifier.clear_recent()
+    try:
+        res = notifier.notify("error", title="t", message="m", settings=_settings(""))
+        assert res == {"ok": False, "skipped": "disabled", "status": None, "error": None}
+        events = notifier.recent()
+        assert len(events) == 1
+        entry = events[0]
+        assert entry["event"] == "error"
+        assert entry["title"] == "t"
+        assert entry["webhook"]["skipped"] == "disabled"
+        assert entry["local"] is False
+        assert entry["at"]
+    finally:
+        notifier.clear_recent()
+
+
+def test_recent_is_newest_first(local_sender):
+    notifier.notify("error", title="첫번째", message="m", source_id=1, settings=_settings(""))
+    notifier.notify("error", title="두번째", message="m", source_id=2, settings=_settings(""))
+    titles = [entry["title"] for entry in notifier.recent()]
+    assert titles == ["두번째", "첫번째"]
+    assert [entry["title"] for entry in notifier.recent(1)] == ["두번째"]
+
+
+def test_recent_limit_is_bounded(local_sender):
+    for index in range(notifier.RECENT_LIMIT + 5):
+        notifier.notify(
+            "error", title="t%d" % index, message="m", settings=_settings("")
+        )
+    events = notifier.recent(1000)
+    assert len(events) == notifier.RECENT_LIMIT
+    assert events[0]["title"] == "t%d" % (notifier.RECENT_LIMIT + 4)
+
+
+def test_clear_recent_returns_count(local_sender):
+    notifier.notify("error", title="t", message="m", settings=_settings(""))
+    assert notifier.clear_recent() == 1
+    assert notifier.recent() == []
+    assert notifier.clear_recent() == 0
+
+
+def test_event_disabled_is_not_recorded():
+    notifier.clear_recent()
+    try:
+        res = notifier.notify(
+            "error", title="t", message="m", settings=_settings("", notifyOnError=False)
+        )
+        assert res["skipped"] == "event-disabled"
+        assert notifier.recent() == []
+    finally:
+        notifier.clear_recent()
+
+
+def test_local_sender_runs_without_webhook(local_sender):
+    res = notifier.notify(
+        "error", title="제목", message="본문", settings=_settings("", notifyLocal=True)
+    )
+    assert res["skipped"] == "disabled"  # 웹훅은 꺼져 있음
+    assert local_sender == [("제목", "본문")]
+    entry = notifier.recent()[0]
+    assert entry["local"] is True
+    assert entry["webhook"]["skipped"] == "disabled"
+
+
+def test_local_sender_respects_toggle(local_sender):
+    notifier.notify(
+        "error", title="제목", message="본문", settings=_settings("", notifyLocal=False)
+    )
+    assert local_sender == []
+
+
+def test_local_sender_failure_is_swallowed():
+    notifier.clear_recent()
+    notifier.set_local_sender(lambda title, message: (_ for _ in ()).throw(RuntimeError("x")))
+    try:
+        res = notifier.notify(
+            "error", title="t", message="m", settings=_settings("", notifyLocal=True)
+        )
+        assert res["skipped"] == "disabled"
+        assert notifier.recent()[0]["local"] is False
+    finally:
+        notifier.set_local_sender(None)
+
+
+def test_local_only_notification_is_throttled(local_sender):
+    cfg = _settings("", notifyLocal=True, notifyMinIntervalSec=3600)
+    assert notifier.notify("error", title="t", message="m", source_id=9, settings=cfg)["skipped"] == "disabled"
+    second = notifier.notify("error", title="t", message="m", source_id=9, settings=cfg)
+    assert second["skipped"] == "throttled"
+    assert local_sender == [("t", "m")]
+
+
+def test_send_test_is_recorded(receiver):
+    notifier.clear_recent()
+    try:
+        res = notifier.send_test(settings=_settings(receiver.url))
+        assert res["ok"] is True
+        events = notifier.recent()
+        assert events[0]["event"] == "test"
+        assert events[0]["webhook"]["ok"] is True
+    finally:
+        notifier.clear_recent()

@@ -1,0 +1,1698 @@
+"""디시인사이드 수집.
+
+gallery-dl의 dcinside 추출기는 게시물 URL 하나만 처리하고, 이미지도 인라인 뷰
+(`dcimg*.dcinside.co.kr/viewimage.php`)만 잡는다. 게시물 원본은 첨부 파일
+(`image.dcinside.com/download.php`)로 내려오고 축소본보다 화질이 좋은데, 그 요청에는
+게시물 URL의 Referer가 필요하다. 목록을 훑어 원본을 받으려면 순회와 Referer 처리가
+필요하므로 앱이 직접 수집한다.
+
+수집 대상(`parse_target`)은 디시 주소 네 가지를 그대로 받는다.
+
+    갤러리    https://gall.dcinside.com/board/lists/?id=<board>
+    검색      같은 목록 URL + `s_type=search_subject&s_keyword=<검색어>`
+    갤로그    https://gallog.dcinside.com/<uid>/posting
+    게시물    https://gall.dcinside.com/board/view/?id=<board>&no=<번호>
+
+산출물은 gallery-dl 수집과 같은 규약을 따른다.
+
+    {YYYY-MM-DD HHMMSS} - {작성자} - dcinside - {게시물번호}-{순번}({제목} - {원본 첨부파일명}).{ext}
+    .metadata/{같은 이름}.json
+
+원본 첨부파일명은 DC가 게시물의 "원본 첨부파일"로 보여 주는 이름 그대로 남긴다. 파일명
+에서는 괄호 안에 붙이고(규약 유지), 메타데이터에는 `original_filename` 으로 따로 남긴다.
+DC는 이미지 첨부를 업로드 시 UUID(`01a26c61-b5f7-73d4-b186-c4a3a050ffe1.jpg`)로 바꿔
+저장하므로 게시자가 쓴 이름(`IMG_0500.jpg`)이 남는 경우는 문서 첨부뿐이다. 어느 쪽이든
+이름이 잘리면 원문과 대조할 수 없어 첨부 이름은 통째로 두고 제목을 줄인다.
+본문에 인라인으로만 박힌 이미지(첨부 목록 `appending_file` 이 없는 글)는 페이지에 이름이
+없지만, 파일 응답 헤더(`Content-Disposition`)에 저장 이름이 오므로 그것을 쓴다.
+
+그래서 색인(`post_index`)·감사(`post_audit`)·추천이 gallery-dl 수집물과 동일하게
+동작한다. 메타데이터에는 `board`와 `post_url`이 들어가므로 원격 소실 확인도 가능하다.
+
+주의: 파일명의 게시물 번호는 갤러리 안에서만 유일하다. 갤로그처럼 여러 갤러리를
+한 폴더에 모으면 서로 다른 갤러리의 같은 번호가 같은 게시물로 취급된다. 갤러리 ID는
+메타데이터(`board`)와 색인(`post_url`)에 남으므로 원문 확인은 그쪽으로 한다.
+"""
+
+from __future__ import annotations
+
+import html as html_lib
+import http.cookiejar
+import json
+import os
+import random
+import re
+import time
+from datetime import datetime
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
+
+import requests
+
+from . import site_url, utils
+
+SITE = "dcinside"
+ROOT = "https://gall.dcinside.com"
+GALLOG_ROOT = "https://gallog.dcinside.com"
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+# 수집 대상 종류. 주소 모양이 곧 종류다.
+KIND_GALLERY = "gallery"
+KIND_SEARCH = "search"
+KIND_GALLOG = "gallog"
+KIND_POST = "post"
+
+# 목록 1페이지 = 50건(갤러리) / 20건(검색·갤로그). 실측값이다.
+GALLERY_PAGE_SIZE = 50
+COMPACT_PAGE_SIZE = 20
+# 목록 요청을 다시 조립할 때 버리는 파라미터(갤러리 ID·페이지는 우리가 정한다).
+_DROP_PARAMS = (
+    "id",
+    "page",
+    "p",
+    "s_page",
+    "no",
+    # 모바일 검색 전용. 데스크톱 목록에 붙이면 의미가 없거나 무시된다.
+    "serval",
+    "recommend",
+    "headid",
+)
+# 옛 디시 링크의 검색 종류 이름. 현행 값은 search_subject 계열이고, 옛 값은 서버가
+# 무시해서 **갤러리 전체 목록**이 내려온다. 붙여넣은 링크가 조용히 전체 수집이 되지
+# 않도록 현행 이름으로 옮긴다.
+_SEARCH_TYPE_ALIASES = {
+    "search_title": "search_subject",
+    "search_title_memo": "search_subject_memo",
+    "search_content": "search_memo",
+    "search_nick": "search_name",
+    "search_reply": "search_comment",
+}
+# 현행 검색 종류. 이 밖의 값(빈 값·옛 이름·오타)을 보내면 디시는 검색을 적용하지 않고
+# 목록을 내려준다. 붙여넣은 링크의 검색어를 살리려면 유효한 값으로 바꿔 보낸다.
+_SEARCH_TYPES = frozenset(
+    ("search_subject", "search_subject_memo", "search_memo", "search_name", "search_comment")
+)
+# 모바일 검색은 파라미터 이름이 다르다(`?s_type=name&serval=<검색어>`). 그대로 데스크톱
+# 목록에 넘기면 디시가 조건을 무시하고 갤러리 전체를 내려준다. 그래서 이름을 옮긴다.
+_MOBILE_SEARCH_TYPES = {
+    "name": "search_name",
+    "subject": "search_subject",
+    "memo": "search_memo",
+    "subject_memo": "search_subject_memo",
+    "comment": "search_comment",
+}
+# 디시는 검색어를 `.EC.96.B4.EC.8A.A4...`(UTF-8 바이트의 점-헥스)로도 적는다. 서버는 이
+# 표기를 그대로 해석하므로 요청 자체는 되지만, 주소를 저장·표시하면 검색어를 읽을 수 없고
+# 로그에서 어떤 조건으로 긁었는지 확인할 수 없다. 파싱 단계에서 글자로 되돌린다.
+_DOT_HEX_RE = re.compile(r"(?:\.(?:[0-9A-Fa-f]{2}))+")
+
+# 페이지를 멈추는 조건은 둘 중 하나다 — 목록 끝(한 페이지가 덜 찼다) 또는 날짜 기준
+# 통과(컷오프보다 오래된 글). 고정 상한을 두면 갤러리가 커질수록 과거 글을 놓치므로
+# 증분은 컷오프를 지날 때까지, 전체 수집은 목록 끝까지 훑는다. 아래 값은 그 둘이 오지
+# 않는 상황(디시가 같은 페이지를 계속 돌려주는 등)에서 무한 순회에 빠지지 않게 하는
+# 안전선이다. 수집 범위가 아니라 폭주 방지선이므로 50건/쪽 × 20만 = 1,000만 건으로,
+# 국내 최대 갤러리(약 300만 건)보다 훨씬 크다.
+RUNAWAY_MAX_PAGES = 200_000
+# 역스캔을 이어받을 때 매번 다시 보는 최신 페이지 수(새 글 확인용).
+HEAD_RESCAN_PAGES = 2
+DEFAULT_SLEEP = (1.0, 1.8)
+DEFAULT_TIMEOUT = 60
+# Referer 없이 download.php를 호출하면 200에 **0바이트**로 응답한다. 실패를
+# 조용히 빈 파일로 저장하지 않도록 최소 크기를 둔다.
+MIN_IMAGE_BYTES = 64
+# 과거 페이지를 수백 장 훑으면 디시가 일시적으로 429·5xx 를 준다. 한 번 받고 포기하면
+# 그 소스는 "목록이 비었다"로 끝나므로, 다시 시도하고 간격을 늘린다.
+RETRY_STATUS = frozenset((429, 500, 502, 503, 504))
+# 차단·장애로 게시물 조회가 연달아 실패하면 남은 글을 계속 두드리지 않고 멈춘다.
+# 한 건씩 실패하는 것(삭제된 글)과 갑자기 전부 실패하는 것(차단)은 다르게 다룬다.
+MAX_CONSECUTIVE_FAILURES = 5
+# 200 으로 오지만 목록 대신 차단·인증 안내가 오는 경우. 목록이 비었다고 넘기면
+# 그 소스는 영원히 신규 0건인 "정상" 상태가 된다.
+BLOCK_MARKERS = (
+    "비정상적인 접근",
+    "접근이 차단",
+    "차단된 IP",
+    "자동입력 방지",
+    "잠시 후 다시 시도",
+    "성인인증이 필요",
+    "로그인 후 이용",
+)
+
+_ROW_RE = re.compile(r'<tr[^>]*class="ub-content[^"]*"[^>]*>.*?</tr>', re.S)
+_TAG_RE = re.compile(r"<[^>]+>")
+# 본문 안에 섞이는 스크립트·스타일. 태그만 지우면 스크립트 **내용**이 본문으로 남는다.
+_SCRIPT_RE = re.compile(r"<(script|style)\b.*?</\1\s*>", re.S | re.I)
+_WS_RE = re.compile(r"[ \t\r\n\u00a0]+")
+_ILLEGAL_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+_EXT_RE = re.compile(r"\.([A-Za-z0-9]{2,5})$")
+# 첨부 링크에 파일명이 없을 때 후보로 올라오는 서버 스크립트 이름·확장자.
+_SCRIPT_NAMES = ("download.php", "viewimage.php", "viewimagePop.php", "dccon.php")
+_SCRIPT_EXTS = ("php", "html", "htm")
+_IMAGE_HOSTS = ("dcimg", "image.dcinside.com")
+# 갤로그 목록의 게시물 링크. 마이너 갤러리는 `/mgallery/board/view` 로 온다.
+_GALLOG_LINK_RE = re.compile(
+    r'href="(https://gall\.dcinside\.com/[^"]*?[?&]id=([A-Za-z0-9_]+)&(?:amp;)?no=(\d+)[^"]*)"'
+)
+# 갤로그 검색 폼의 숨은 토큰. `?keyword=` 만 보내면 200 + 빈 목록이 온다(검색이 적용되지
+# 않은 것이 아니라 결과가 없다고 보이는 상태). 토큰은 세션마다 새로 발급된다.
+_GALLOG_TOKEN_RE = re.compile(r'name="service_code"\s+value="([0-9A-Za-z]+)"')
+
+
+# --------------------------------------------------------------------- 정규화
+def is_dcinside(site) -> bool:
+    return site_url.normalize_site(site) == SITE
+
+
+def _query_of(parsed) -> dict:
+    return {
+        name: values[0] for name, values in parse_qs(parsed.query, keep_blank_values=True).items()
+    }
+
+
+def _paths_of(path: str) -> list[str]:
+    return [part for part in (path or "").split("/") if part]
+
+
+def _board_from_path(path: str) -> str | None:
+    """`/board/<board>`, `/mini/<board>`, `/mgallery/<board>` 처럼 경로에 담긴 ID."""
+    segments = _paths_of(path)
+    if len(segments) >= 2 and segments[0] in ("board", "mini", "mgallery", "person"):
+        return segments[1]
+    return None
+
+
+def _page_size(params: dict, default: int) -> int:
+    try:
+        listed = int(str(params.get("list_num") or "").strip())
+    except (TypeError, ValueError):
+        listed = 0
+    return listed if listed > 0 else default
+
+
+def _decode_dot_hex(value) -> str:
+    """`.EC.96.B4` 같은 점-헥스 검색어를 글자로 되돌린다(해석 실패하면 원문)."""
+    text = str(value or "").strip()
+    if not text or not _DOT_HEX_RE.fullmatch(text):
+        return text
+    try:
+        return bytes.fromhex("".join(re.findall(r"[0-9A-Fa-f]{2}", text))).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return text
+
+
+def _gallog_target(uid: str, path: str = "/posting", query=None) -> dict:
+    suffix = "/" + "/".join(_paths_of(path)) if _paths_of(path) else "/posting"
+    params = {
+        name: value for name, value in (query or {}).items() if name not in _DROP_PARAMS
+    }
+    return {
+        "kind": KIND_GALLOG,
+        "uid": uid,
+        "path": suffix,
+        "board": None,
+        "prefix": "",
+        "params": params,
+        "page_size": _page_size(params, COMPACT_PAGE_SIZE),
+    }
+
+
+def _target_from_url(url: str) -> dict | None:
+    parsed = urlparse(url if "//" in url else "https://" + url)
+    host = (parsed.netloc or "").lower()
+    if "dcinside" not in host:
+        return None
+    query = _query_of(parsed)
+    # 검색어만 점-헥스로 오는 경우가 있다(디시가 스스로 만드는 표기). 글자로 되돌려 둔다.
+    for name in ("s_keyword", "serval", "keyword"):
+        if query.get(name):
+            query[name] = _decode_dot_hex(query[name])
+    path = parsed.path or ""
+    if host.startswith("gallog."):
+        segments = _paths_of(path)
+        if not segments:
+            return None
+        # 갤로그 첫 경로 조각이 사용자 ID다. 이후 경로(/posting·/comment·/posting/minor)는
+        # 그대로 살려서 같은 탭을 계속 훑는다.
+        return _gallog_target(segments[0], "/" + "/".join(segments[1:]), query)
+    board = str(query.get("id") or "").strip() or (_board_from_path(path) or "")
+    prefix = "mgallery/" if "/mgallery/" in path else ""
+    # 모바일 작성자 검색(`m.dcinside.com/board/<갤>?s_type=name&serval=<닉>`)은 검색어가
+    # `serval`, 종류가 `name`·`memo` 같은 짧은 이름이다. 데스크톱 이름으로 옮긴다.
+    mobile_keyword = str(query.get("serval") or "").strip()
+    if mobile_keyword and not str(query.get("s_keyword") or "").strip():
+        query["s_keyword"] = mobile_keyword
+        query["s_type"] = _MOBILE_SEARCH_TYPES.get(
+            str(query.get("s_type") or "").strip().lower(), "search_subject"
+        )
+    no = str(query.get("no") or "").strip()
+    if not board:
+        return None
+    if no:
+        return {
+            "kind": KIND_POST,
+            "board": board,
+            "no": no,
+            "prefix": prefix,
+            "params": {},
+            "page_size": GALLERY_PAGE_SIZE,
+        }
+    params = {name: value for name, value in query.items() if name not in _DROP_PARAMS}
+    search_type = str(params.get("s_type") or "").strip()
+    if search_type in _SEARCH_TYPE_ALIASES:
+        search_type = _SEARCH_TYPE_ALIASES[search_type]
+    keyword = str(params.get("s_keyword") or "").strip()
+    if keyword:
+        # 검색어만 있고 `s_type` 이 없거나 모르는 값이면 디시는 검색을 적용하지 않고
+        # 목록을 그대로 준다(200, 조건만 무시). 붙여넣은 링크가 조용히 "갤러리 전체"
+        # 수집이 되지 않도록 유효한 검색 종류로 바꿔 보낸다.
+        params["s_type"] = search_type if search_type in _SEARCH_TYPES else "search_subject"
+        return {
+            "kind": KIND_SEARCH,
+            "board": board,
+            "prefix": prefix,
+            "params": params,
+            "page_size": _page_size(params, COMPACT_PAGE_SIZE),
+        }
+    return {
+        "kind": KIND_GALLERY,
+        "board": board,
+        "prefix": prefix,
+        "params": params,
+        "page_size": _page_size(params, GALLERY_PAGE_SIZE),
+    }
+
+
+def parse_target(value) -> dict | None:
+    """소스 dict 또는 URL 문자열 → 수집 대상 명세.
+
+    돌려주는 dict 는 `kind`(gallery·search·gallog·post)와 목록 재조립에 필요한 값이다.
+
+    - 갤러리·검색: `board`, `prefix`(`mgallery/`), `params`(말머리·정렬 등 목록 쿼리)
+    - 갤로그: `uid`, `path`(`/posting`, `/comment` …), `params`(`keyword`·`cno`)
+    - `page_size`: 실측한 한 페이지 게시물 수. 마지막 페이지 판정에 쓴다.
+
+    주소를 못 읽으면 `key`만 있는 소스(예: `key=furry`)를 갤러리로 본다.
+    """
+    if isinstance(value, dict):
+        source = value
+        url = str(source.get("url") or "").strip()
+    else:
+        source = {}
+        url = str(value or "").strip()
+    if url:
+        target = _target_from_url(url)
+        if target is not None:
+            return target
+    key = str(source.get("key") or "").strip()
+    if key.startswith(KIND_GALLOG + "/"):
+        uid = key.split("/", 1)[1].strip()
+        if uid:
+            return _gallog_target(uid)
+        return None
+    if key and "/" not in key and "?" not in key:
+        return {
+            "kind": KIND_GALLERY,
+            "board": key,
+            "prefix": "",
+            "params": {},
+            "page_size": GALLERY_PAGE_SIZE,
+        }
+    return None
+
+
+def target_url(target: dict, page: int = 1) -> str:
+    """대상 명세 + 페이지 번호 → 실제 요청 URL."""
+    params = dict(target.get("params") or {})
+    if target.get("kind") == KIND_GALLOG:
+        params["p"] = str(page)
+        return "%s/%s%s?%s" % (
+            GALLOG_ROOT,
+            target.get("uid") or "",
+            target.get("path") or "/posting",
+            urlencode(params),
+        )
+    params["id"] = target.get("board") or ""
+    params["page"] = str(page)
+    return "%s/%sboard/lists/?%s" % (
+        ROOT,
+        target.get("prefix") or "",
+        urlencode(params),
+    )
+
+
+def walk_target(target: dict) -> dict | None:
+    """검색·목록 대상 → 갤러리 목록 역스캔 대상(검색 조건 없이 목록만).
+
+    말머리로 좁힌 검색은 디시가 페이지 파라미터를 무시해서 1페이지(5건)에서 끝나고,
+    검색 인덱스도 89건쯤에서 끊긴다. 과거 글은 조건이 다른 문제가 아니라 **검색으로
+    닿지 않는다**. 그래서 전체 수집은 갤러리 목록을 끝까지 내려가면서 행을 로컬
+    필터(`collection_filters`)로 거른다.
+    """
+    if not target or target.get("kind") not in (KIND_SEARCH, KIND_GALLERY):
+        return None
+    board = str(target.get("board") or "").strip()
+    if not board:
+        return None
+    return {
+        "kind": KIND_GALLERY,
+        "board": board,
+        "prefix": target.get("prefix") or "",
+        "params": {},
+        "page_size": GALLERY_PAGE_SIZE,
+    }
+
+
+def view_url(board: str, prefix: str, no) -> str:
+    return "%s/%sboard/view/?id=%s&no=%s" % (ROOT, prefix or "", board, no)
+
+
+def served_page(url) -> int:
+    """응답이 실제로 보여준 목록 페이지 번호.
+
+    디시는 범위를 넘는 페이지를 빈 목록 대신 **마지막 페이지**로 되돌려 준다(실측:
+    `page=99999` → `page=40042`). 그래서 되돌려 받은 번호가 요청보다 작으면 그
+    페이지가 목록의 끝이다. 빈 목록을 기다리며 수만 쪽을 내려갈 필요가 없다.
+    """
+    match = re.search(r"[?&](?:page|p)=(\d+)", str(url or ""))
+    if not match:
+        return 0
+    try:
+        return int(match.group(1))
+    except ValueError:
+        return 0
+
+
+def board_prefix(url) -> str:
+    """목록 응답 URL에서 마이너 갤러리 여부를 읽는다."""
+    return "mgallery/" if "/mgallery/" in (url or "") else ""
+
+
+
+# ----------------------------------------------------------------------- 파싱
+def _text(fragment) -> str:
+    plain = _TAG_RE.sub(" ", fragment or "")
+    return _WS_RE.sub(" ", html_lib.unescape(plain)).strip()
+
+
+def _int(value) -> int:
+    digits = re.sub(r"[^0-9]", "", str(value or ""))
+    return int(digits) if digits else 0
+
+
+def _parse_day(raw) -> datetime | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    for fmt in (
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%y.%m.%d %H:%M:%S",
+        "%y.%m.%d",
+        # 갤로그 목록은 `2026.12.14` 처럼 연도를 네 자리로 준다.
+        "%Y.%m.%d",
+        # 갤러리 목록의 날짜 칸은 `26/12/14` 꼴이다. 이 형식을 못 읽으면 게시물 날짜가
+        # 전부 None 이 되어 증분 수집의 컷오프 판정이 **한 번도** 걸리지 않는다.
+        "%y/%m/%d %H:%M:%S",
+        "%y/%m/%d",
+        "%Y/%m/%d %H:%M:%S",
+        "%Y/%m/%d",
+        "%y.%m.%d %H:%M",
+    ):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    # 당일 글의 날짜 칸은 시각만 적는다(`13:22`). 목록이 최신순이라 오늘로 본다.
+    clock = re.fullmatch(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", text)
+    if clock:
+        now = datetime.now()
+        return now.replace(
+            hour=int(clock.group(1)),
+            minute=int(clock.group(2)),
+            second=int(clock.group(3) or 0),
+            microsecond=0,
+        )
+    # 올해 글은 `12.14` 처럼 월·일만 적는다.
+    month_day = re.fullmatch(r"(\d{1,2})\.(\d{1,2})", text)
+    if month_day:
+        try:
+            return datetime(datetime.now().year, int(month_day.group(1)), int(month_day.group(2)))
+        except ValueError:
+            return None
+    return utils.parse_datetime(text)
+
+
+def parse_list_page(page: str) -> list[dict]:
+    """갤러리 목록 HTML → 게시물 목록(최신순, 게시물 dict)."""
+    posts: list[dict] = []
+    for row in _ROW_RE.findall(page or ""):
+        match = re.search(r'data-no="(\d+)"', row)
+        if not match:
+            continue
+        title_cell = re.search(r'<td class="gall_tit[^"]*">(.*?)</td>', row, re.S)
+        title_html = title_cell.group(1) if title_cell else ""
+        title_html = re.sub(r'<a class="reply_numbox".*?</a>', " ", title_html, flags=re.S)
+        comments = 0
+        reply = re.search(r'<span class="reply_num">\s*\[([\d,]+)\]', row)
+        if reply:
+            comments = _int(reply.group(1))
+        writer = re.search(r'<td class="gall_writer[^"]*"([^>]*)>', row)
+        attributes = writer.group(1) if writer else ""
+        date_match = re.search(r'class="gall_date"[^>]*title="([^"]+)"', row)
+        if not date_match:
+            date_match = re.search(r'class="gall_date"[^>]*>\s*([^<]+)<', row)
+        posts.append(
+            {
+                "no": match.group(1),
+                "title": _text(title_html),
+                "comments": comments,
+                "posted": _parse_day(date_match.group(1) if date_match else ""),
+                "nick": _attr(attributes, "data-nick"),
+                "uid": _attr(attributes, "data-uid"),
+                "ip": _attr(attributes, "data-ip"),
+                "views": _int(_cell(row, "gall_count")),
+                "recommend": _int(_cell(row, "gall_recommend")),
+                "type": _attr(row, "data-type"),
+                # 말머리. 갤러리 목록에서만 있고 검색·갤로그 행에는 없다.
+                "subject": _cell(row, "gall_subject"),
+            }
+        )
+    return posts
+
+
+def _attr(fragment: str, name: str) -> str:
+    match = re.search(r'%s="([^"]*)"' % re.escape(name), fragment or "")
+    return html_lib.unescape(match.group(1)).strip() if match else ""
+
+
+def _div_inner(page: str, marker: str) -> str:
+    """`marker` 로 시작하는 `<div>` 의 **내부 HTML**.
+
+    본문(`.write_div`)은 안에 div 가 여러 겹 들어 있고 뒤에 무엇이 오는지도 글마다
+    다르다. 종료 지점을 정규식으로 짐작하면(`</div>` 다음이 특정 마크업이라고 가정)
+    스크립트 템플릿까지 삼킨다. 여기서는 div 중첩 수를 세어 정확히 닫는 지점을 찾는다.
+    """
+    start = (page or "").find(marker)
+    if start < 0:
+        return ""
+    body_start = page.find(">", start)
+    if body_start < 0:
+        return ""
+    body_start += 1
+    depth = 1
+    for match in re.finditer(r"<div\b|</div>", page[body_start:]):
+        if match.group(0) == "</div>":
+            depth -= 1
+            if depth == 0:
+                return page[body_start : body_start + match.start()]
+        else:
+            depth += 1
+    return ""
+
+
+def _cell(row: str, class_name: str) -> str:
+    match = re.search(r'<td class="%s"[^>]*>(.*?)</td>' % class_name, row, re.S)
+    return _text(match.group(1)) if match else ""
+
+
+def _attachment_name(url: str, label: str) -> str:
+    """첨부의 **원본 파일명**.
+
+    DC 는 `f_no` 에 원본 이름(`IMG_0500.jpg`)을 넣지만, 경로에 따라 해시를 주고
+    진짜 이름은 링크 텍스트에만 있는 경우가 있다. 확장자가 붙은 쪽이 원본 이름이다.
+    `download.php`·`viewimage.php` 같은 스크립트 이름은 파일명이 아니므로 버린다.
+    """
+    query = parse_qs(urlparse(url).query)
+    candidates = [(query.get(key) or [""])[0] for key in ("f_no", "filename", "filenames")]
+    candidates.append(label)
+    candidates.append(os.path.basename(urlparse(url).path))
+    names = [html_lib.unescape(value or "").strip() for value in candidates]
+    names = [value for value in names if value and value not in _SCRIPT_NAMES]
+    for value in names:
+        extension = _EXT_RE.search(value)
+        if extension and extension.group(1).lower() not in _SCRIPT_EXTS:
+            return value
+    return names[0] if names else ""
+
+
+def _content_disposition_name(headers) -> str:
+    """파일 응답 헤더의 원본 이름(`Content-Disposition`).
+
+    본문에 인라인으로만 박힌 이미지는 `appending_file` 목록이 없어 페이지 어디에도
+    이름이 없다. 그런 글도 DC 는 파일 응답 헤더에 저장 이름을 함께 준다
+    (`attachment; filename=1796745782.jpg`). 첨부 글에서는 같은 값이 `f_no` 에도
+    있으므로, 페이지에서 읽은 이름이 없을 때만 쓰는 보조 수단이다.
+    """
+    raw = ""
+    if hasattr(headers, "get"):
+        raw = headers.get("Content-Disposition") or ""
+    raw = str(raw or "").strip()
+    if not raw:
+        return ""
+    # RFC 5987 형식(`filename*=UTF-8''%ED%8C%9C.jpg`)이 있으면 그쪽이 우선이다.
+    extended = re.search(r"filename\*\s*=\s*([^;]+)", raw, re.I)
+    if extended:
+        value = extended.group(1).strip().strip('"')
+        if "''" in value:
+            value = value.split("''", 1)[1]
+        value = unquote(value, encoding="utf-8", errors="replace").strip()
+        if value:
+            return value
+    plain = re.search(r'filename\s*=\s*"?([^";]+)"?', raw, re.I)
+    return unquote(plain.group(1)).strip() if plain else ""
+
+
+def _extension(name: str, url: str = "") -> str:
+    match = _EXT_RE.search(name or "")
+    if match:
+        return match.group(1).lower()
+    match = _EXT_RE.search(urlparse(url or "").path)
+    return match.group(1).lower() if match else "jpg"
+
+
+def parse_view_page(page: str) -> dict:
+    """게시물 HTML → 제목·작성자·날짜·첨부/인라인 이미지."""
+    page = page or ""
+    title = ""
+    heading = re.search(r'<span class="title_subject">(.*?)</span>\s*(?:<span|<h3|</h3)', page, re.S)
+    if heading:
+        title = _text(heading.group(1))
+    if not title:
+        headline = re.search(r'"headline":"(.*?)",', page, re.S)
+        if headline:
+            title = _text(headline.group(1))
+            # JSON-LD 제목은 `{제목} - {갤러리명}` 꼴이다.
+            title = re.sub(r"\s+-\s+[^-]+$", "", title).strip()
+
+    writer = re.search(r'<div class="gall_writer[^"]*"([^>]*)>', page)
+    attributes = writer.group(1) if writer else ""
+
+    date_value = ""
+    date_tag = re.search(r'class="gall_date"[^>]*title="([^"]+)"', page)
+    if date_tag:
+        date_value = date_tag.group(1)
+    else:
+        iso = re.search(r'"datePublished":"([^"]+)"', page)
+        if iso:
+            date_value = iso.group(1).replace("T", " ").split("+")[0]
+
+    body = ""
+    fragment = _div_inner(page, '<div class="write_div') or _div_inner(page, '<div id="write_div"')
+    if fragment:
+        # 본문 안에 섞인 스크립트 템플릿(`dc official App` 같은 문구가 들어 있다)은 본문이
+        # 아니다. 태그를 지우면 텍스트만 남아 제목·검색어에 섞이므로 먼저 통째로 버린다.
+        cleaned = _SCRIPT_RE.sub(" ", fragment)
+        body = _text(re.sub(r"<br\s*/?>", "\n", cleaned))[:2000]
+
+    attachments: list[dict] = []
+    block = re.search(r'class="appending_file[^"]*"[^>]*>(.*?)</ul>', page, re.S)
+    if block:
+        for link in re.finditer(r'<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', block.group(1), re.S):
+            url = html_lib.unescape(link.group(1)).strip()
+            if "download.php" not in url and "image.dcinside" not in url:
+                continue
+            name = _attachment_name(url, _text(link.group(2)))
+            if not name:
+                continue
+            attachments.append({"url": url, "name": name})
+
+    inline: list[str] = []
+    images = fragment or ""
+    for tag in re.finditer(r"<img[^>]*>", images, re.S):
+        raw = _attr(tag.group(0), "data-original") or _attr(tag.group(0), "src")
+        if not raw:
+            continue
+        url = raw if raw.startswith("http") else "https:" + raw.lstrip(".")
+        if not any(host in url for host in _IMAGE_HOSTS):
+            continue
+        if url not in inline:
+            inline.append(url)
+
+    return {
+        "title": title,
+        "posted": _parse_day(date_value),
+        "nick": _attr(attributes, "data-nick"),
+        "uid": _attr(attributes, "data-uid"),
+        "ip": _attr(attributes, "data-ip"),
+        "body": body,
+        "views": _int(_cell(page, "gall_count")),
+        "recommend": _int(_cell(page, "gall_recommend")),
+        "attachments": attachments,
+        "inline": inline,
+    }
+
+
+# -------------------------------------------------------------------- 갤로그
+def parse_gallog_page(page: str) -> list[dict] | None:
+    """갤로그 목록 HTML → 게시물 목록.
+
+    갤로그 골격은 있는데 글이 없으면 빈 목록(`[]`)이다 — 공개 글이 0건인 사용자도
+    정상 사용자다. 갤로그 페이지가 아예 아니면 None.
+
+    갤로그(`/posting`, `/comment`)는 갤러리 목록과 마크업이 다르다. 항목이 `<li
+    data-no>`이고, 안의 링크가 **게시물 원문**(`board/view?id=`·`no=`)을 가리킨다.
+    그 링크에서 갤러리 ID와 게시물 번호를 읽으므로 한 갤로그에 섞인 여러 갤러리를
+    그대로 처리할 수 있다. `data-no`는 갤로그 항목 번호라 게시물 번호가 아니다.
+
+    목록에는 날짜만 있고 시각이 없다(`date_only`). 파일명·메타데이터 시각은 게시물
+    페이지에서 읽는다.
+    """
+    if 'class="cont_listbox"' not in (page or ""):
+        # 목록 컨테이너가 없다. 갤로그 골격(`gallog_wrap`)이 보이면 공개 글이 없는
+        # 것이다(비공개·미니갤 글은 작성자만 볼 수 있다). 골격조차 없으면 목록 대신
+        # 안내 페이지가 온 것이므로 구분해서 알린다.
+        return [] if "gallog_wrap" in (page or "") else None
+    body = page.split('class="cont_listbox"', 1)[1]
+    posts: list[dict] = []
+    seen: set[str] = set()
+    for chunk in re.split(r"(?=<li\b)", body):
+        header = re.match(r"<li\b([^>]*)>", chunk)
+        if not header:
+            continue
+        link = _GALLOG_LINK_RE.search(chunk)
+        if not link:
+            continue
+        href, board, no = link.group(1), link.group(2), link.group(3)
+        if no in seen:
+            continue
+        seen.add(no)
+        heading = re.search(r'<div class="galltit">(.*?)</div>', chunk, re.S)
+        # 제목 옆 `[댓글수]`는 별도 표식이다. 그대로 두면 제목에 섞여 들어간다.
+        title_html = re.sub(
+            r'<span class="comment_num">.*?</span>',
+            " ",
+            heading.group(1) if heading else "",
+            flags=re.S,
+        )
+        title = _text(title_html)
+        reply = re.search(r'<span class="comment_num">\s*\[([\d,]+)\]', chunk)
+        date_match = re.search(r'<span class="date">([^<]+)</span>', chunk)
+        gallery_name = re.search(r'<span class="gall_name">([^<]*)</span>', chunk)
+        posts.append(
+            {
+                "no": no,
+                "board": board,
+                "prefix": "mgallery/" if "/mgallery/" in href else "",
+                "title": title,
+                "comments": _int(reply.group(1)) if reply else 0,
+                "posted": _parse_day(date_match.group(1) if date_match else ""),
+                "date_only": True,
+                "nick": "",
+                "uid": "",
+                "ip": "",
+                "views": 0,
+                "recommend": 0,
+                "type": "",
+                "gallery": _text(gallery_name.group(1)) if gallery_name else "",
+                "post_url": href,
+            }
+        )
+    return posts
+
+
+def _gallog_service_code(session, url: str, timeout: int = DEFAULT_TIMEOUT) -> str:
+    """갤로그 검색 토큰(`service_code`)을 목록 페이지에서 읽는다."""
+    try:
+        page = session.get(url, timeout=timeout)
+    except requests.RequestException:
+        return ""
+    match = _GALLOG_TOKEN_RE.search(getattr(page, "text", "") or "")
+    return match.group(1) if match else ""
+
+
+def _is_notice(post: dict) -> bool:
+    """목록의 공지·고정글.
+
+    `data-type="icon_notice"` 로 오고 `no`(게시물 번호)도 정상으로 달려 있다. 날짜만
+    보면 몇 년 전 글이므로 증분 수집의 컷오프 판정을 1페이지에서 뒤집고, 전체 수집이면
+    공지를 게시물처럼 내려받는다. 두 판정 모두에서 뺀다.
+    """
+    return "notice" in str(post.get("type") or "").lower()
+
+
+def source_config(source) -> dict:
+    """소스 dict 에서 병합된 config 를 꺼낸다(JSON 문자열도 받는다)."""
+    merged: dict = {}
+    for key in ("config", "effective_config"):
+        raw = (source or {}).get(key)
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw or "{}")
+            except ValueError:
+                raw = None
+        if isinstance(raw, dict):
+            merged.update(raw)
+    return merged
+
+
+def _text_list(value) -> list[str]:
+    """config 의 필터 값(문자열·목록)을 비교용 소문자 목록으로 만든다."""
+    items = value if isinstance(value, (list, tuple)) else str(value or "").split(",")
+    return [
+        str(item).strip().casefold()
+        for item in items
+        if str(item or "").strip()
+    ]
+
+
+def collection_filters(source) -> dict:
+    """소스 config 의 로컬 필터(말머리·작성자).
+
+    디시 검색은 인덱스에 잡힌 글만 돌려주고(수백 건에서 끊긴다), 말머리로 좁힌 검색은
+    페이지 파라미터를 아예 무시한다. 검색으로 닿지 않는 과거 글은 갤러리 목록을 끝까지
+    훑으면서 목록 행을 걸러 찾는 수밖에 없다. 그때 쓸 조건이 이 값들이다.
+
+    ``filter_subject``(말머리)와 ``filter_author``(닉네임·고정 아이디·IP 중 아무거나)
+    둘 다 있으면 모두 만족해야 한다.
+    """
+    config = source_config(source)
+    return {
+        "subject": _text_list(config.get("filter_subject")),
+        "author": _text_list(config.get("filter_author")),
+    }
+
+
+def post_selected(post: dict, filters: dict | None) -> bool:
+    """목록 행이 로컬 필터를 통과하는가.
+
+    작성자는 닉네임이 바뀌고 익명 글은 IP 로만 구분된다. 목록 행이 주는 값
+    (`data-nick`·`data-uid`·`data-ip`) 중 하나라도 맞으면 같은 작성자로 본다.
+    """
+    if not filters:
+        return True
+    subjects = filters.get("subject") or []
+    if subjects and str(post.get("subject") or "").strip().casefold() not in subjects:
+        return False
+    authors = filters.get("author") or []
+    if authors:
+        candidates = {
+            str(post.get(field) or "").strip().casefold()
+            for field in ("nick", "uid", "ip")
+        }
+        if not (candidates & set(authors)):
+            return False
+    return True
+
+
+def _older_than(posted, cutoff, date_only=False) -> bool:
+    """컷오프보다 오래된 게시물인가.
+
+    갤로그 목록은 날짜만 주므로 그대로 비교하면 같은 날 새 글이 잘린다. 시각을 모르면
+    날짜만 비교한다.
+    """
+    if posted is None or cutoff is None:
+        return False
+    if date_only:
+        return posted.date() < cutoff.date()
+    return posted < cutoff
+
+
+# -------------------------------------------------------------------- 파일명
+def safe_filename_part(value, limit: int | None = None) -> str:
+    """파일명 조각 정리. 괄호·구분자는 앱 파서가 쓰므로 제거한다."""
+    text = _ILLEGAL_RE.sub("", _WS_RE.sub(" ", str(value or "")))
+    text = text.replace("(", "").replace(")", "").strip(" .-")
+    if limit and len(text) > limit:
+        text = text[:limit].rstrip(" .-")
+    return text
+
+
+def build_filename(posted, author, no, num, title, ext, original=None) -> str:
+    stamp = (posted or datetime.now()).strftime("%Y-%m-%d %H%M%S")
+    name = safe_filename_part(author, 40) or "ㅇㅇ"
+    subject = safe_filename_part(title, 60) or "dcinside"
+    # 원본 첨부파일 이름(`IMG_0500.jpg` → `IMG_0500`)은 괄호 **안**에 붙인다. 괄호 밖에
+    # 붙이면 `{번호}-{순번}(...)` 규약이 깨져 색인·중복 판정이 파일명을 읽지 못한다.
+    # DC 는 이미지 첨부를 UUID(`01a26c61-b5f7-73d4-b186-c4a3a050ffe1.jpg`)로 저장하고 그
+    # 이름을 "원본 첨부파일"로 보여 준다. 중간에서 자르면 원문과 대조할 수 없으므로 첨부
+    # 이름은 통째로 두고, 남는 길이만큼만 제목을 줄인다.
+    attachment = safe_filename_part(os.path.splitext(str(original or ""))[0], 40)
+    if attachment and attachment != subject:
+        budget = max(0, 90 - len(attachment) - 3)
+        title_part = subject[:budget].rstrip(" .-")
+        subject = "%s - %s" % (title_part, attachment) if title_part else attachment
+    extension = (ext or "jpg").lower().lstrip(".") or "jpg"
+    return "%s - %s - dcinside - %s-%d(%s).%s" % (stamp, name, no, num, subject, extension)
+
+
+def metadata_for(
+    post: dict, media_hit: dict, board: str, prefix: str, num: int, total: int, original: str = ""
+) -> dict:
+    posted = media_hit["posted"] or post.get("posted")
+    nick = media_hit["nick"] or post.get("nick") or ""
+    uid = media_hit["uid"] or post.get("uid") or ""
+    recommend = post.get("recommend") or 0
+    info = {
+        "category": "dcinside",
+        "subcategory": "gallery",
+        "id": int(post["no"]),
+        "board": board,
+        "title": media_hit["title"] or post.get("title") or "",
+        "content": media_hit.get("body") or "",
+        "user": {"name": nick, "id": uid or nick, "ip": media_hit["ip"] or post.get("ip") or ""},
+        "username": uid or nick,
+        "display_name": nick,
+        "date": posted.isoformat() if posted else None,
+        "post_url": view_url(board, prefix, post["no"]),
+        "views": max(media_hit.get("views") or 0, post.get("views") or 0),
+        "comments": post.get("comments") or 0,
+        "score": recommend,
+        "num": num,
+        "count": total,
+        "type": post.get("type") or "",
+    }
+    if original:
+        # 게시자가 올린 원본 이름(`IMG_0500.jpg`). 저장 파일명과 달리 확장자까지 그대로다.
+        info["original_filename"] = original
+    return info
+
+
+# --------------------------------------------------------------------- 수집
+def build_session(cookie_path: str | None = None, proxy: str | None = None) -> requests.Session:
+    session = requests.Session()
+    session.headers.update(
+        {
+            "User-Agent": USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.8",
+        }
+    )
+    if proxy:
+        session.proxies.update({"http": proxy, "https": proxy})
+    if cookie_path and os.path.isfile(cookie_path):
+        jar = http.cookiejar.MozillaCookieJar(cookie_path)
+        try:
+            jar.load(ignore_discard=True, ignore_expires=True)
+            session.cookies.update(jar)
+        except (OSError, http.cookiejar.LoadError):
+            pass
+    return session
+
+
+def blocked_marker(page: str) -> str:
+    """차단·인증 안내가 섞인 응답이면 그 문구. 목록이 빈 것과 구분하는 데 쓴다."""
+    text = page or ""
+    for marker in BLOCK_MARKERS:
+        if marker in text:
+            return marker
+    return ""
+
+
+def _fetch(session, url: str, *, timeout: int, retries: int, headers=None):
+    """페이지 1건 요청 → (응답, 실패 사유).
+
+    과거 페이지를 훑는 동안 디시는 429·5xx 를 섞어 준다. 한 번 받고 포기하면 그 소스는
+    "목록이 비었다"로 끝나므로 간격을 늘려 다시 시도한다. 재시도로도 안 되면 응답 대신
+    사유를 돌려주고 호출부가 오류로 남긴다.
+    """
+    attempts = max(1, int(retries or 0) + 1)
+    reason = ""
+    for attempt in range(1, attempts + 1):
+        try:
+            response = session.get(url, timeout=timeout, headers=headers)
+        except requests.RequestException as exc:
+            reason = "요청 실패: %s" % exc.__class__.__name__
+        else:
+            if response.status_code in RETRY_STATUS:
+                reason = "HTTP %d" % response.status_code
+            elif response.status_code == 200 and not (response.text or "").strip():
+                # 디시는 요청이 몰리면 200 + **0바이트**로 답한다. 목록 끝(0건 페이지)도
+                # 골격 HTML 은 오므로 빈 본문은 차단이다. 끝으로 오인하지 않게 재시도한다.
+                reason = "빈 응답(HTTP 200)"
+            else:
+                return response, ""
+            if attempt >= attempts:
+                return None, reason
+        if attempt < attempts:
+            time.sleep(min(30.0, 2 ** attempt) + random.random())
+    return None, reason or "알 수 없는 오류"
+
+
+def resolve_cutoff(date_after=None, date_filter=None) -> datetime | None:
+    """수집 시작 시점. `date-after`(YYYY-MM-DD)와 gallery-dl 필터식 둘 다 받는다."""
+    for raw in (date_after, date_filter):
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        if re.fullmatch(r"\d{4},\d{1,2},\d{1,2}(,\d{1,2},\d{1,2},\d{1,2})?", text):
+            parts = [int(part) for part in text.split(",")]
+            while len(parts) < 6:
+                parts.append(0)
+            try:
+                return datetime(*parts[:6])
+            except ValueError:
+                continue
+        parsed = utils.parse_datetime(text)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def existing_post_ids(directory: str) -> set[str]:
+    """이미 저장된 게시물 번호. 파일명 규약에서 읽으므로 DB 없이도 판정된다."""
+    from .post_index import parse_filename
+
+    found: set[str] = set()
+    if not directory or not os.path.isdir(directory):
+        return found
+    for root, dirs, files in os.walk(directory):
+        dirs[:] = [name for name in dirs if name not in utils.EXCLUDED_DIRNAMES]
+        for name in files:
+            lowered = name.lower()
+            if lowered.endswith(".part") or lowered.endswith(".json"):
+                continue
+            post_id = parse_filename(name).get("post_id")
+            if post_id:
+                found.add(str(post_id))
+    return found
+
+
+def _sleep_between(sleep_request, cancelled) -> bool:
+    low, high = DEFAULT_SLEEP
+    if isinstance(sleep_request, (list, tuple)) and sleep_request:
+        try:
+            low = float(sleep_request[0])
+            high = float(sleep_request[-1])
+        except (TypeError, ValueError):
+            low, high = DEFAULT_SLEEP
+    delay = random.uniform(min(low, high), max(low, high))
+    waited = 0.0
+    while waited < delay:
+        if cancelled is not None and cancelled():
+            return False
+        time.sleep(min(0.2, delay - waited))
+        waited += 0.2
+    return True
+
+
+def _sniff_extension(payload: bytes) -> str:
+    """내려받은 바이트로 확장자를 판정한다.
+
+    DC 의 인라인 이미지 URL 은 `viewimage.php`·`dccon.php` 처럼 확장자가 없어서
+    URL 만 보고 붙이면 `.php` 가 된다(짤방·움직이는 GIF 에서 실제로 그랬다).
+    """
+    head = payload[:16]
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if head.startswith(b"\x89PNG"):
+        return "png"
+    if head.startswith(b"GIF8"):
+        return "gif"
+    if head.startswith(b"RIFF") and payload[8:12] == b"WEBP":
+        return "webp"
+    if head.startswith(b"BM"):
+        return "bmp"
+    if payload[4:8] == b"ftyp":
+        return "mp4"
+    if head.startswith(b"\x1aE\xdf\xa3"):
+        return "webm"
+    return ""
+
+
+def _download(session, url: str, temp: str, referer: str, *, retries: int = 2, timeout: int = DEFAULT_TIMEOUT):
+    """이미지 1건을 `temp` 로 내려받는다 → (성공, 사유, 스니핑한 확장자, 원본 이름)."""
+    reason = ""
+    attempts = max(1, int(retries or 1) + 1)
+    for attempt in range(attempts):
+        try:
+            response = session.get(url, headers={"Referer": referer}, timeout=timeout)
+        except requests.RequestException as exc:
+            reason = "요청 실패: %s" % exc.__class__.__name__
+            time.sleep(min(4.0, 0.8 * (attempt + 1)))
+            continue
+        if response.status_code != 200:
+            reason = "HTTP %d" % response.status_code
+            if response.status_code in (403, 404):
+                break
+            time.sleep(min(4.0, 0.8 * (attempt + 1)))
+            continue
+        payload = response.content or b""
+        if len(payload) < MIN_IMAGE_BYTES:
+            # Referer 누락·차단 시 DC 가 200 + 0바이트로 응답한다.
+            reason = "빈 응답(%d바이트) — Referer 거부 가능" % len(payload)
+            break
+        try:
+            utils.ensure_dir(os.path.dirname(temp) or ".")
+            with open(temp, "wb") as handle:
+                handle.write(payload)
+        except OSError as exc:
+            reason = "저장 실패: %s" % exc
+            break
+        return True, "", _sniff_extension(payload), _content_disposition_name(response.headers)
+    try:
+        if os.path.exists(temp):
+            os.remove(temp)
+    except OSError:
+        pass
+    return False, reason or "알 수 없는 오류", "", ""
+
+
+def _write_metadata(directory: str, filename: str, info: dict) -> None:
+    meta_path = os.path.join(directory, utils.METADATA_DIRNAME, filename + ".json")
+    try:
+        utils.ensure_dir(os.path.dirname(meta_path))
+        with open(meta_path, "w", encoding="utf-8") as handle:
+            json.dump(info, handle, ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+
+
+def _save_post(
+    session,
+    directory: str,
+    board: str,
+    prefix: str,
+    post: dict,
+    detail: dict,
+    result: dict,
+    *,
+    sleep_request=None,
+    cancelled=None,
+    on_line=None,
+    retries: int = 2,
+    timeout: int = DEFAULT_TIMEOUT,
+) -> bool:
+    """게시물 하나의 이미지를 저장한다. 취소로 중단했으면 True."""
+    media = list(detail.get("attachments") or [])
+    if not media:
+        media = [{"url": url, "name": ""} for url in detail.get("inline") or []]
+    if not media:
+        return False
+
+    result["new_posts"] += 1
+    page_url = view_url(board, prefix, post["no"])
+    total = len(media)
+    try:
+        present = os.listdir(directory)
+    except OSError:
+        present = []
+    posted = detail.get("posted") or post.get("posted")
+    author = detail.get("nick") or post.get("nick")
+    title = detail.get("title") or post.get("title")
+
+    for index, item in enumerate(media, 1):
+        if cancelled is not None and cancelled():
+            return True
+        # 파일명은 `{날짜} - {작성자} - dcinside - {번호}-{순번}({제목}).{ext}` 이므로
+        # 작성자를 모르는 상태에서도 게시물·순번으로 이미 저장된 파일을 찾을 수 있다.
+        marker = "- dcinside - %s-%d(" % (post["no"], index)
+        saved = next((name for name in present if marker in name), None)
+        if saved:
+            if on_line is not None:
+                on_line("# " + os.path.join(directory, saved))
+            continue
+        temp = os.path.join(directory, ".dcinside-%s-%d.part" % (post["no"], index))
+        ok, reason, sniffed, remote_name = _download(
+            session, item["url"], temp, page_url, retries=retries, timeout=timeout
+        )
+        if not ok:
+            result["failed"] += 1
+            result["errors"].append(
+                {
+                    "code": "download",
+                    "message": "게시물 %s 파일 %d 실패: %s" % (post["no"], index, reason),
+                }
+            )
+        else:
+            # 페이지에서 이름을 못 읽은 이미지(첨부 목록 없는 본문 이미지)는 응답 헤더의
+            # 저장 이름을 쓴다. 둘 다 없으면 예전처럼 제목만 남는다.
+            original = item.get("name") or remote_name
+            extension = sniffed or _extension(original, item["url"])
+            filename = build_filename(
+                posted, author, post["no"], index, title, extension, original
+            )
+            dest = os.path.join(directory, filename)
+            try:
+                os.replace(temp, dest)
+            except OSError as exc:
+                result["failed"] += 1
+                result["errors"].append(
+                    {
+                        "code": "download",
+                        "message": "게시물 %s 파일 %d 저장 실패: %s" % (post["no"], index, exc),
+                    }
+                )
+            else:
+                present.append(filename)
+                result["downloaded"] += 1
+                _write_metadata(
+                    directory,
+                    filename,
+                    metadata_for(post, detail, board, prefix, index, total, original),
+                )
+                if on_line is not None:
+                    on_line(dest)
+        if not _sleep_between(sleep_request, cancelled):
+            return True
+    return False
+
+
+def _empty_result(board) -> dict:
+    return {
+        "ok": False,
+        "downloaded": 0,
+        "failed": 0,
+        "scanned": 0,
+        "filtered": 0,
+        "pages": 0,
+        "new_posts": 0,
+        "errors": [],
+        "cancelled": False,
+        "board": board,
+    }
+
+
+def describe_command(source, directory: str) -> list[str]:
+    """수집 시작 로그에 남길 사람이 읽는 형태의 명령."""
+    target = parse_target(source) or {}
+    kind = target.get("kind")
+    if kind == KIND_GALLOG:
+        where = "%s%s" % (target.get("uid") or "?", target.get("path") or "/posting")
+        return ["dcinside", "--gallog", where, "-D", directory or "."]
+    board = target.get("board") or "?"
+    if kind == KIND_SEARCH:
+        params = target.get("params") or {}
+        condition = "%s=%s" % (
+            params.get("s_type") or "search_subject",
+            params.get("s_keyword") or "",
+        )
+        # 말머리로 좁힌 검색은 같은 검색어의 전체 검색과 결과가 다르다. 로그에서 구분되게 적는다.
+        head = str(params.get("search_head") or "").strip()
+        if head and head != "0":
+            condition += " (말머리 %s)" % head
+        return ["dcinside", "--board", board, "--search", condition, "-D", directory or "."]
+    if kind == KIND_POST:
+        return ["dcinside", "--board", board, "--post", str(target.get("no") or "?"), "-D", directory or "."]
+    command = ["dcinside", "--board", board]
+    filters = collection_filters(source)
+    if filters.get("subject") or filters.get("author"):
+        condition = " ".join(
+            part
+            for part in (
+                "말머리=%s" % ",".join(filters["subject"]) if filters.get("subject") else "",
+                "작성자=%s" % ",".join(filters["author"]) if filters.get("author") else "",
+            )
+            if part
+        )
+        command.extend(["--filter", condition])
+    return command + ["-D", directory or "."]
+
+
+def collect(
+    source,
+    directory: str,
+    *,
+    date_after=None,
+    date_filter=None,
+    sleep_request=None,
+    cookie_path: str | None = None,
+    proxy: str | None = None,
+    cancelled=None,
+    on_line=None,
+    retries: int = 2,
+    max_pages: int | None = None,
+    timeout: int = DEFAULT_TIMEOUT,
+    resume_page: int | None = None,
+    page_budget: int = 0,
+) -> dict:
+    """목록(갤러리·갤러리 내 검색·갤로그)을 훑어 새 게시물의 이미지를 받는다(동기).
+
+    `max_pages` 는 안전 상한이다. `None` 이면 날짜 기준이 있을 때 그 기준을 지나는
+    페이지까지, 없을 때는 목록 끝까지 훑는다. `0` 이하는 상한 없음으로 보고 목록
+    끝까지 간다. 어느 쪽이든 `RUNAWAY_MAX_PAGES` 가 최종 폭주 방지선이다.
+
+    `source` 의 config 에 `filter_subject`·`filter_author` 가 있으면 목록 행을 그
+    조건으로 걸러 해당 글만 받는다(갤러리 목록 역스캔 시 과거 글을 찾는 경로).
+
+    `resume_page` 는 지난 실행이 멈춘 페이지다. 갤러리 끝까지 가는 역스캔은 몇십 시간이
+    걸려 한 번에 끝나지 않으므로, 실행마다 1페이지(새 글)와 이어받은 깊은 페이지를
+    함께 훑고 `next_page` 를 돌려준다. `page_budget` 은 한 실행이 훑을 목록 페이지 수
+    상한이다(0 = 제한 없음).
+    """
+    target = parse_target(source)
+    if not target:
+        result = _empty_result(None)
+        result["errors"].append(
+            {
+                "code": None,
+                "message": "디시인사이드 주소를 읽지 못했습니다(갤러리 ID·검색 조건·갤로그 주소 확인).",
+            }
+        )
+        return result
+    if target.get("kind") == KIND_POST:
+        # 게시물 단건이 목록 경로로 들어오면 갤러리 전체가 대상이 된다. 단건만 받는다.
+        return collect_post(
+            source,
+            str((source or {}).get("url") or ""),
+            directory,
+            cookie_path=cookie_path,
+            proxy=proxy,
+            retries=retries,
+            timeout=timeout,
+            on_line=on_line,
+        )
+
+    kind = target["kind"]
+    board = target.get("board")
+    result = _empty_result(board)
+    result["kind"] = kind
+    params = target.get("params") or {}
+    if kind == KIND_GALLOG:
+        result["gallog"] = target.get("uid")
+        result["gallog_path"] = target.get("path")
+    elif kind == KIND_SEARCH:
+        result["search"] = {
+            "type": params.get("s_type") or "",
+            "keyword": params.get("s_keyword") or "",
+        }
+
+    directory = directory or "."
+    utils.ensure_dir(directory)
+    session = build_session(cookie_path, proxy)
+    cutoff = resolve_cutoff(date_after, date_filter)
+    existing = existing_post_ids(directory)
+    # 로컬 필터(말머리·작성자). 갤러리 목록을 끝까지 훑어 과거 글을 찾을 때만 쓴다.
+    filters = collection_filters(source)
+    # 실행 예산(`page_budget`)이 있는 수집은 갤러리 끝까지 가는 역스캔이다. 검색 소스라도
+    # 이때는 검색 목록이 아니라 갤러리 목록을 훑는다(검색은 1페이지에서 끝나고 인덱스도
+    # 89건에서 끊긴다 — `walk_target` 참고). 필터가 없으면 갤러리 전체를 받게 되므로
+    # 검색 소스는 그대로 검색한다.
+    walking = False
+    if max(0, int(page_budget or 0)) > 0 and (filters.get("subject") or filters.get("author")):
+        walking = True
+        result["walk"] = True
+        if kind == KIND_SEARCH:
+            walk = walk_target(target)
+            if walk is not None:
+                target = walk
+                kind = KIND_GALLERY
+                result["kind"] = kind
+    if max_pages is None or int(max_pages) <= 0:
+        # 상한 없음. 날짜 기준이 있으면 그 기준을 지나는 페이지에서, 없으면 목록이
+        # 끝나는 페이지에서 멈춘다. 폭주 방지선만 남긴다.
+        limit_pages = RUNAWAY_MAX_PAGES
+    else:
+        limit_pages = max(1, int(max_pages))
+    # 갤로그 검색(`?keyword=`)은 검색 폼의 숨은 토큰을 함께 보내야 결과가 나온다. 없이
+    # 보내면 200 + 빈 목록이라 "공개 글 0건"과 구분되지 않으므로, 목록 페이지에서 토큰을
+    # 먼저 읽어 검색 요청에 붙인다.
+    if kind == KIND_GALLOG and params.get("keyword"):
+        plain = dict(target)
+        plain["params"] = {name: value for name, value in params.items() if name != "keyword"}
+        token = _gallog_service_code(session, target_url(plain, 1), timeout)
+        if token:
+            target = dict(target)
+            params = dict(params, service_code=token)
+            target["params"] = params
+        else:
+            result["errors"].append(
+                {
+                    "code": "search_token",
+                    "message": "갤로그 검색 토큰(service_code)을 얻지 못했습니다(일시 차단·주소 확인).",
+                }
+            )
+            limit_pages = 0
+    # 한 페이지 게시물 수는 유형마다 다르다(갤러리 50, 검색·갤로그 20). 이 값을 알아야
+    # 마지막 페이지를 판정할 수 있다. 40건 미만이면 끝으로 보던 옛 규칙은 검색·갤로그
+    # 1페이지에서 바로 멈춘다.
+    expected = int(target.get("page_size") or 0) or GALLERY_PAGE_SIZE
+    older_page = False
+    last_page = False
+    # 검색이 무시됐을 때 마이너 경로로 한 번만 다시 시도한다.
+    minor_retried = False
+    # 이미 지나온 페이지의 게시물 번호 묶음. 디시가 페이지 파라미터를 무시하고 같은 목록을
+    # 다시 주는 경우(검색 결과 끝)를 판정한다. 직전 페이지만 비교하면 A·B·A·B 로 번갈아
+    # 오는 경우를 놓쳐 상한까지 헛돌므로 지나온 것을 모두 기억한다.
+    seen_pages: set[tuple] = set()
+    # 게시물 페이지가 연달아 실패한 횟수. 차단이 시작되면 남은 글을 모두 실패로
+    # 채우며 계속 요청하므로, 그 지점에서 멈춘다.
+    consecutive_fail = 0
+    aborted = False
+    # 지난 실행이 어디까지 내려갔는지(역스캔 재개). 이어받을 때도 1페이지는 먼저 본다 —
+    # 그사이 올라온 새 글을 놓치지 않으려면 최신 페이지를 매번 확인해야 한다.
+    start_page = max(1, int(resume_page or 1))
+    head_pages = 0 if start_page <= HEAD_RESCAN_PAGES else HEAD_RESCAN_PAGES
+    budget = max(0, int(page_budget or 0))
+    reached_end = False
+
+    page = 1
+    while page <= limit_pages:
+        if cancelled is not None and cancelled():
+            result["cancelled"] = True
+            break
+        url = target_url(target, page)
+        response, failure = _fetch(session, url, timeout=timeout, retries=retries)
+        if response is None:
+            result["errors"].append(
+                {"code": "network", "message": "목록 조회 실패(%s): %s" % (page, failure)}
+            )
+            break
+        if response.status_code == 404:
+            result["errors"].append(
+                {"code": "not_found", "message": "목록이 없습니다(HTTP 404, %d페이지). 주소를 확인하세요." % page}
+            )
+            break
+        if response.status_code != 200:
+            result["errors"].append(
+                {
+                    "code": "http_%d" % response.status_code,
+                    "message": "목록 조회 HTTP %d (%d페이지)" % (response.status_code, page),
+                }
+            )
+            break
+        # 로그인이 필요한 갤러리(성인·회원 전용)는 200 + 로그인 페이지로 온다. 목록이
+        # 비었다고 조용히 성공 처리하면 그 소스는 영원히 신규 0건인 "정상" 상태가 된다.
+        if page == 1 and "login" in (response.url or "").lower():
+            result["errors"].append(
+                {
+                    "code": "login_required",
+                    "message": "갤러리에 로그인이 필요합니다(프로파일 쿠키·성인 인증 확인).",
+                }
+            )
+            break
+
+        # 범위를 넘는 페이지를 요청하면 디시는 마지막 페이지로 되돌려 준다. 되돌려 받은
+        # 번호가 요청보다 작으면 그 쪽이 목록의 끝이다. 이 신호를 보지 않으면 마지막
+        # 쪽을 한 번 더 훑고 나서야(반복 페이지 가드) 끝났다고 판단하게 된다.
+        if kind != KIND_GALLOG:
+            served = served_page(response.url)
+            if served and served < page:
+                result["note"] = "목록 마지막 페이지(%d쪽)까지 훑었습니다." % served
+                reached_end = True
+                break
+
+        page_prefix = board_prefix(response.url) or (target.get("prefix") or "")
+        if kind == KIND_GALLOG:
+            rows = parse_gallog_page(response.text)
+            if rows is None:
+                # 목록 표식이 아예 없다. 갤로그는 트래픽이 몰리면 목록 대신 안내
+                # 페이지를 200 으로 주기도 하고, 방명록처럼 목록 구조가 다른 탭도 있다.
+                result["errors"].append(
+                    {
+                        "code": "unsupported_page",
+                        "message": (
+                            "갤로그 목록을 찾지 못했습니다(지원하지 않는 탭·일시 차단·주소 오류). "
+                            "작성글은 `/posting`, 댓글 단 글은 `/comment` 주소를 쓰세요."
+                        ),
+                    }
+                )
+                break
+        else:
+            rows = parse_list_page(response.text)
+            for post in rows:
+                post.setdefault("board", board)
+                post.setdefault("prefix", page_prefix)
+        if not rows:
+            # 200 + 차단·인증 안내는 "목록이 비었다"와 다르다. 그대로 넘기면 그 소스는
+            # 영원히 신규 0건인 정상 상태가 된다.
+            marker = blocked_marker(response.text)
+            if marker:
+                result["errors"].append(
+                    {
+                        "code": "blocked",
+                        "message": "디시가 요청을 차단했습니다(%s, %d페이지). 잠시 후 다시 시도하세요."
+                        % (marker, page),
+                    }
+                )
+                break
+            if page == 1:
+                if kind == KIND_SEARCH:
+                    result["note"] = "검색 결과가 없습니다(검색 조건 확인)."
+                elif kind == KIND_GALLOG:
+                    if params.get("keyword"):
+                        result["note"] = "갤로그 검색 결과가 없습니다(검색어 확인)."
+                    else:
+                        result["note"] = (
+                            "갤로그에 공개된 게시물이 없습니다"
+                            "(비공개·미니갤 글은 작성자만 볼 수 있습니다)."
+                        )
+                else:
+                    result["errors"].append(
+                        {
+                            "code": "empty_list",
+                            "message": "목록에서 게시물을 찾지 못했습니다(갤러리 ID·로그인 상태 확인).",
+                        }
+                    )
+            # 역스캔 중 깊은 페이지가 목록 표식 없이 비어 오면 목록의 끝이 아니라 일시
+            # 차단·오류다. 여기서 끝으로 처리하면 수만 쪽짜리 아카이브가 중간에서
+            # "완료"로 굳고, 실행기가 `__scan_done` 을 세워 다시는 내려가지 않는다.
+            # 진짜 끝은 위의 페이지 되돌림이 알려준다.
+            if page > 1 and kind == KIND_GALLERY:
+                result["errors"].append(
+                    {
+                        "code": "empty_page",
+                        "message": (
+                            "목록 %d쪽이 빈 응답입니다(차단·일시 오류). 다음 실행에서 "
+                            "이어받습니다." % page
+                        ),
+                    }
+                )
+                break
+            # 역스캔이 마지막 페이지를 지나면 빈 목록(오류 없음)이 온다. 그게 목록의 끝이다.
+            reached_end = True
+            break
+        if kind == KIND_SEARCH and len(rows) > expected:
+            # 검색 조건이 무시되면 디시는 갤러리 전체 목록(50건)을 그대로 내려준다. 받아
+            # 버리면 "검색 소스"가 갤러리 전체를 긁는다(옛 s_type=search_title 이 그랬다).
+            #
+            # 마이너 갤러리를 메이저 경로(`/board/...`)로 요청해도 같은 일이 일어난다 —
+            # 디시가 `/mgallery/` 목록으로 보내면서 검색 조건을 버린다. 모바일 주소는
+            # 마이너 여부를 경로에 담지 않으므로(`/board/<갤>`) 한 번은 마이너 경로로
+            # 다시 요청한다.
+            if not (target.get("prefix") or "") and not minor_retried:
+                target = dict(target, prefix="mgallery/")
+                minor_retried = True
+                continue
+            result["errors"].append(
+                {
+                    "code": "search_ignored",
+                    "message": (
+                        "디시가 검색 조건을 적용하지 않았습니다. s_type 은 "
+                        "search_subject·search_subject_memo·search_memo·search_name·search_comment 중 하나여야 합니다."
+                    ),
+                }
+            )
+            break
+        # 갤러리 끝까지 가는 역스캔은 행 수로 마지막 페이지를 판정하지 않는다. 공지·광고가
+        # 섞인 페이지는 정상인데도 50행보다 적게 파싱되므로(실측 44~50행), 그대로 끝으로
+        # 보면 1페이지에서 멈춘다. 실제 끝은 빈 목록과 반복 페이지 가드가 알려준다.
+        last_page = len(rows) < expected and not walking
+        result["pages"] += 1
+        # 공지·고정글은 몇 년 전 날짜를 달고 목록 맨 위에 붙는다. 그대로 두면 증분
+        # 수집이 1페이지에서 "컷오프보다 오래된 글을 봤다"고 판단해 멈추고, 전체
+        # 수집이면 공지를 게시물로 내려받는다. 판정·수집 양쪽에서 뺀다.
+        posts = [post for post in rows if not _is_notice(post)]
+        # 같은 페이지가 다시 오면 더 내려갈 곳이 없다는 뜻이다(검색 결과의 끝).
+        page_key = tuple(post["no"] for post in posts)
+        if page_key and page_key in seen_pages:
+            result["note"] = "목록이 같은 페이지를 반복해 멈췄습니다(마지막 페이지로 보입니다)."
+            reached_end = True
+            break
+        seen_pages.add(page_key)
+
+        older_page = False
+        for post in posts:
+            result["scanned"] += 1
+            posted = post.get("posted")
+            if _older_than(posted, cutoff, post.get("date_only")):
+                older_page = True
+                continue
+            if filters and not post_selected(post, filters):
+                # 목록 역스캔에서 다른 작성자·다른 말머리 글. 목록은 끝까지 봐야 하므로
+                # 페이지 진행에 영향을 주지 않고 이 글만 건너뛴다.
+                result["filtered"] += 1
+                continue
+            if post["no"] in existing:
+                continue
+            if cancelled is not None and cancelled():
+                result["cancelled"] = True
+                break
+
+            # 갤로그는 한 목록에 여러 갤러리가 섞이므로 게시물마다 갤러리·경로가 다르다.
+            post_board = post.get("board") or board
+            post_prefix = post.get("prefix") or page_prefix
+            page_url = post.get("post_url") or view_url(post_board, post_prefix, post["no"])
+            view, failure = _fetch(
+                session, page_url, timeout=timeout, retries=retries, headers={"Referer": url}
+            )
+            if view is None or view.status_code != 200:
+                result["failed"] += 1
+                if view is None:
+                    result["errors"].append(
+                        {"code": "network", "message": "게시물 %s 조회 실패: %s" % (post["no"], failure)}
+                    )
+                else:
+                    result["errors"].append(
+                        {
+                            "code": "http_%d" % view.status_code,
+                            "message": "게시물 %s HTTP %d" % (post["no"], view.status_code),
+                        }
+                    )
+                consecutive_fail += 1
+                if consecutive_fail >= MAX_CONSECUTIVE_FAILURES:
+                    result["errors"].append(
+                        {
+                            "code": "repeated_failure",
+                            "message": "게시물 조회가 %d회 연달아 실패해 멈췄습니다"
+                            "(차단·로그인 상태 확인)." % consecutive_fail,
+                        }
+                    )
+                    aborted = True
+                    break
+                continue
+            marker = blocked_marker(view.text)
+            if marker:
+                result["failed"] += 1
+                result["errors"].append(
+                    {
+                        "code": "blocked",
+                        "message": "게시물 %s 응답이 차단·인증 안내입니다(%s)."
+                        % (post["no"], marker),
+                    }
+                )
+                aborted = True
+                break
+            consecutive_fail = 0
+            detail = parse_view_page(view.text)
+            if _save_post(
+                session,
+                directory,
+                post_board,
+                post_prefix,
+                post,
+                detail,
+                result,
+                sleep_request=sleep_request,
+                cancelled=cancelled,
+                on_line=on_line,
+                retries=retries,
+                timeout=timeout,
+            ):
+                result["cancelled"] = True
+                break
+            existing.add(post["no"])
+            # 게시물 페이지 조회도 사이트 요청이라 이미지 다운로드와 같은 간격을 둔다.
+            # 글 50개를 쉬지 않고 훑으면 차단(403·빈 응답)으로 이어진다.
+            if not _sleep_between(sleep_request, cancelled):
+                result["cancelled"] = True
+                break
+
+        if result["cancelled"] or aborted:
+            break
+        if older_page or last_page:
+            reached_end = True
+            break
+        if budget and result["pages"] >= budget:
+            result["budget_exhausted"] = True
+            result["next_page"] = page + 1
+            break
+        # 목록 페이지 요청도 사이트 요청이다. 과거 글을 찾는 역스캔은 목록만 수천 장을
+        # 넘기므로, 게시물 요청과 같은 간격(학습된 한도)을 여기에도 둔다.
+        if not _sleep_between(sleep_request, cancelled):
+            result["cancelled"] = True
+            break
+        next_page = page + 1
+        # 최신 페이지를 다 봤으면 이어받은 깊은 페이지로 건너뛴다.
+        if head_pages and page == head_pages and start_page > head_pages:
+            next_page = max(next_page, start_page)
+        page = next_page
+
+    stopped_early = (
+        page > limit_pages
+        and not result["cancelled"]
+        and not older_page
+        and not last_page
+        and not result["errors"]
+    )
+    result["ok"] = not result["cancelled"] and (result["downloaded"] > 0 or not result["errors"])
+    result["max_pages"] = limit_pages
+    result["cutoff"] = cutoff.isoformat() if cutoff else None
+    result["reached_end"] = bool(reached_end)
+    # 다음 실행이 이어받을 페이지. 목록 끝까지 갔으면 0(다시 깊이 볼 필요 없음).
+    result["next_page"] = 0 if reached_end else int(result.get("next_page") or page)
+    if stopped_early:
+        result["note"] = (
+            "폭주 방지선(%d페이지)까지 훑었습니다. 과거 글은 다음 실행에서 이어서 받습니다."
+            % limit_pages
+        )
+    elif result.get("budget_exhausted") and not result["cancelled"]:
+        result["note"] = (
+            "이번 실행에서 목록 %d페이지를 훑었습니다(다음 실행은 %d페이지부터 이어집니다)."
+            % (result["pages"], result["next_page"])
+        )
+    return result
+
+
+
+def collect_post(
+    source,
+    url: str,
+    directory: str,
+    *,
+    cookie_path: str | None = None,
+    proxy: str | None = None,
+    retries: int = 2,
+    timeout: int = DEFAULT_TIMEOUT,
+    on_line=None,
+) -> dict:
+    """게시물 URL 하나만 저장한다(단발 수집·미리보기)."""
+    target = parse_target(url)
+    if not target or target.get("kind") != KIND_POST:
+        target = parse_target(source) or {}
+    board = target.get("board") or None
+    no = str(target.get("no") or "")
+    result = _empty_result(board)
+    result["kind"] = KIND_POST
+    if not board or not no:
+        result["errors"].append(
+            {"code": None, "message": "디시인사이드 게시물 URL이 아닙니다(id=·no= 필요)."}
+        )
+        return result
+
+    directory = directory or "."
+    utils.ensure_dir(directory)
+    prefix = target.get("prefix") or ""
+    page_url = view_url(board, prefix, no)
+    session = build_session(cookie_path, proxy)
+    view, failure = _fetch(session, page_url, timeout=timeout, retries=retries)
+    if view is None:
+        result["errors"].append({"code": "network", "message": "게시물 조회 실패: %s" % failure})
+        return result
+    if view.status_code != 200:
+        result["errors"].append({"code": "http_%d" % view.status_code, "message": "게시물 HTTP %d" % view.status_code})
+        return result
+
+    detail = parse_view_page(view.text)
+    result["scanned"] = 1
+    post = {
+        "no": no,
+        "title": detail["title"],
+        "posted": detail["posted"],
+        "nick": detail["nick"],
+        "uid": detail["uid"],
+        "ip": detail["ip"],
+        "views": detail["views"],
+        "comments": 0,
+        "recommend": detail["recommend"],
+        "type": "",
+    }
+    cancelled_flag = _save_post(
+        session,
+        directory,
+        board,
+        prefix,
+        post,
+        detail,
+        result,
+        cancelled=None,
+        on_line=on_line,
+        retries=retries,
+        timeout=timeout,
+    )
+    result["ok"] = bool(result["downloaded"]) and not result["errors"]
+    if not result["downloaded"] and not result["errors"]:
+        result["errors"].append({"code": None, "message": "게시물에 내려받을 이미지가 없습니다."})
+    result["cancelled"] = bool(cancelled_flag)
+    return result

@@ -8,6 +8,7 @@
 import asyncio
 import os
 import subprocess
+import time
 
 from . import models, site_url, utils
 from .database import get_session
@@ -19,7 +20,13 @@ except ImportError:  # pragma: no cover
 
 
 COOKIE_FILENAME = "cookies.txt"
+# cf_clearance 를 발급한 브라우저의 UA. 쿠키가 UA 에 묶이므로 옆에 같이 남긴다.
+CLEARANCE_UA_FILENAME = "browser_ua.txt"
 _SNAPSHOT_INTERVAL = 3.0
+
+# context_dir 별 브라우저 실행 직렬화. 같은 세션(=같은 user_data_dir)을 공유하는
+# 프로파일끼리 창을 동시에 열면 Chrome 프로필 잠금(SingletonLock) 충돌로 하나가 죽는다.
+_SESSION_LOCKS: dict[str, asyncio.Lock] = {}
 
 BROWSER_CHANNELS = ("chrome", "msedge", "chromium")
 _LOCK_FILES = ("lockfile", "SingletonLock", "SingletonCookie", "SingletonSocket")
@@ -134,6 +141,11 @@ def build_launch_options(
         "timezone_id": "Asia/Seoul",
         "viewport": None,
     }
+    if not headless:
+        # Python API 에서 viewport=None 은 "기본 1280x720 뷰포트" 를 뜻한다(에뮬레이션 비활성화 아님).
+        # 실제 창이 1280x720 보다 작으면 페이지가 창보다 커져 오른쪽/아래가 잘린다.
+        # 로그인 브라우저는 실제 창 크기를 그대로 쓰도록 뷰포트 에뮬레이션을 끈다.
+        options["no_viewport"] = True
     if headless:
         # 헤드리스에서 UA에 HeadlessChrome이 노출되는 것을 막는다(감시 브라우저용)
         major = _installed_chrome_major() or "154"
@@ -293,8 +305,26 @@ async def launch_context(
 
 
 def cookie_file_path(context_dir: str | None, profile_id=None) -> str:
-    base = context_dir or utils.default_profile_dir(profile_id)
+    base = utils.resolve_context_dir(context_dir) or utils.default_profile_dir(profile_id)
     return os.path.join(base, COOKIE_FILENAME)
+
+
+def session_lock_key(context_dir: str | None, profile_id=None) -> str:
+    """context_dir 비교용 키(절대경로 + 대소문자 무시)."""
+    base = utils.resolve_context_dir(context_dir) or utils.default_profile_dir(profile_id)
+    if not base:
+        return ""
+    return os.path.normcase(os.path.normpath(base))
+
+
+def context_lock(context_dir: str | None, profile_id=None) -> asyncio.Lock:
+    """같은 세션(context_dir)에 대한 브라우저 실행 잠금을 돌려준다."""
+    key = session_lock_key(context_dir, profile_id)
+    lock = _SESSION_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _SESSION_LOCKS[key] = lock
+    return lock
 
 
 # 사이트별 필수 쿠키(없으면 인증 실패).
@@ -388,9 +418,51 @@ def _db_profile(profile_id) -> dict | None:
             "site": profile.site,
             "account_key": profile.account_key,
             "account_url": profile.account_url,
-            "context_dir": profile.context_dir or utils.default_profile_dir(profile.id),
+            "context_dir": utils.resolve_context_dir(profile.context_dir) or utils.default_profile_dir(profile.id),
             "proxy_url": profile.proxy_url,
         }
+    finally:
+        session.close()
+
+
+def release_lock_after_login(profile_id, cookie_path) -> dict | None:
+    """로그인 창에서 쿠키를 실제로 얻었으면 잠금을 풀고 연속 오류를 초기화한다.
+
+    auth 실패로 잠긴 프로필은 지금까지 프로필 편집 API 로만 복구할 수 있었다.
+    재로그인(=cookies.txt 갱신)만 하면 잠금도 함께 풀리도록 여기서 연결한다.
+    쿠키 파일이 없거나 비어 있으면(로그인 취소/즉시 닫힘) 상태를 건드리지 않는다.
+
+    같은 세션(context_dir)을 공유하는 형제 프로파일도 같은 쿠키 파일을 읽으므로
+    함께 잠금을 해제한다(한 번 로그인으로 세션 전체 복구).
+    """
+    if not cookie_path:
+        return None
+    try:
+        if not os.path.isfile(cookie_path) or os.path.getsize(cookie_path) <= 0:
+            return None
+    except OSError:
+        return None
+    session = get_session()
+    try:
+        current = session.get(models.Profile, profile_id)
+        if current is None:
+            return None
+        was_locked = (
+            current.status or models.DEFAULT_PROFILE_STATUS
+        ) == models.PROFILE_STATUS_LOCKED
+        released = models.release_profile_lock(session, profile_id, reason="relogin")
+        shared = []
+        for sibling in models.list_session_siblings(session, profile_id):
+            row = session.get(models.Profile, sibling["id"])
+            if row is None:
+                continue
+            sibling_locked = (
+                row.status or models.DEFAULT_PROFILE_STATUS
+            ) == models.PROFILE_STATUS_LOCKED
+            models.release_profile_lock(session, sibling["id"], reason="relogin")
+            if sibling_locked:
+                shared.append(sibling)
+        return {"released": was_locked, "profile": released, "session_shared": shared}
     finally:
         session.close()
 
@@ -443,8 +515,9 @@ async def launch_profile_browser(profile_id, url: str | None = None, headless: b
     context_dir = profile["context_dir"]
     await asyncio.to_thread(utils.ensure_dir, context_dir)
     cookie_path = cookie_file_path(context_dir, profile["id"])
+    relogin = None
 
-    async with async_playwright() as playwright:
+    async with context_lock(context_dir), async_playwright() as playwright:
         context = await launch_context(
             playwright,
             context_dir,
@@ -474,6 +547,9 @@ async def launch_profile_browser(profile_id, url: str | None = None, headless: b
             except asyncio.CancelledError:
                 pass
             await export_context_cookies(context, cookie_path)
+            relogin = await asyncio.to_thread(
+                release_lock_after_login, profile["id"], cookie_path
+            )
             try:
                 await context.close()
             except Exception:
@@ -485,4 +561,223 @@ async def launch_profile_browser(profile_id, url: str | None = None, headless: b
         "name": profile["name"],
         "context_dir": context_dir,
         "cookies": cookie_path,
+        "auth_unlocked": bool((relogin or {}).get("released")),
+        "session_shared_unlocked": list((relogin or {}).get("session_shared") or []),
+        "profile": (relogin or {}).get("profile"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Cloudflare 챌린지 통과 (cf_clearance 재발급)
+# ---------------------------------------------------------------------------
+
+CLEARANCE_COOKIE = "cf_clearance"
+# cf_clearance 는 IP·UA·지문에 묶이고 수명이 짧다(수십 분). 만료된 쿠키로
+# gallery-dl 을 돌리면 매번 403 Challenge 로 실패하므로 그 전에 갱신한다.
+CLEARANCE_MAX_AGE_SECONDS = 20 * 60
+# 같은 세션(context_dir)에서 사용자가 로그인 창을 열어둔 동안에는 갱신을 포기한다.
+# 락을 무한정 기다리면 그 소스가 수집 슬롯을 쥔 채 멈춘다.
+CLEARANCE_LOCK_TIMEOUT = 60.0
+_CLEARANCE_POLL_SECONDS = 1.0
+_CHALLENGE_TITLES = (
+    "just a moment",
+    "attention required",
+    "checking your browser",
+    "잠시만 기다리십시오",
+)
+
+
+def clearance_age(cookie_path: str) -> float | None:
+    """cookies.txt 를 마지막으로 브라우저에서 덮어쓴 뒤 흐른 시간(초).
+
+    cf_clearance 는 쿠키 파일에 발급 시각을 남기지 않으므로, 브라우저에서 마지막으로
+    추출한 시각(파일 mtime)을 신선도 근거로 쓴다. 파일이 없으면 None.
+    """
+    if not cookie_path or not os.path.isfile(cookie_path):
+        return None
+    try:
+        return max(0.0, time.time() - os.path.getmtime(cookie_path))
+    except OSError:
+        return None
+
+
+def clearance_needed(
+    cookie_path: str, max_age_seconds: float = CLEARANCE_MAX_AGE_SECONDS
+) -> bool:
+    """cf_clearance 가 없거나 오래됐으면 True(재발급 필요)."""
+    if not has_cookie(cookie_path, CLEARANCE_COOKIE):
+        return True
+    age = clearance_age(cookie_path)
+    if age is None:
+        return True
+    return age > float(max_age_seconds)
+
+
+def is_challenge_title(title) -> bool:
+    text = str(title or "").strip().lower()
+    if not text:
+        return False
+    return any(hint in text for hint in _CHALLENGE_TITLES)
+
+
+def user_agent_file_path(context_dir: str | None, profile_id=None) -> str:
+    base = utils.resolve_context_dir(context_dir) or utils.default_profile_dir(profile_id)
+    return os.path.join(base, CLEARANCE_UA_FILENAME)
+
+
+def stored_user_agent(context_dir: str | None, profile_id=None) -> str | None:
+    """cf_clearance 를 발급한 브라우저의 UA(마지막 통과 시점 값)."""
+    path = user_agent_file_path(context_dir, profile_id)
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            text = handle.read().strip()
+    except OSError:
+        return None
+    return text or None
+
+
+def _write_user_agent(context_dir: str | None, profile_id, value) -> str | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    path = user_agent_file_path(context_dir, profile_id)
+    try:
+        utils.ensure_dir(os.path.dirname(path) or ".")
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text + "\n")
+    except OSError:
+        return None
+    return text
+
+
+async def _read_user_agent(context) -> str | None:
+    """새 탭에서 UA 를 읽는다.
+
+    챌린지를 통과한 탭은 곧바로 실제 페이지로 리다이렉트되며 실행 컨텍스트가
+    파괴될 수 있어, 같은 컨텍스트의 빈 탭에서 읽는 편이 안정적이다.
+    """
+    page = None
+    try:
+        page = await context.new_page()
+        value = await page.evaluate("navigator.userAgent")
+    except Exception:
+        return None
+    finally:
+        if page is not None:
+            try:
+                await page.close()
+            except Exception:
+                pass
+    text = str(value or "").strip()
+    return text or None
+
+
+async def refresh_clearance(
+    profile_id,
+    url: str,
+    timeout: float = 45.0,
+    force: bool = False,
+    max_age_seconds: float = CLEARANCE_MAX_AGE_SECONDS,
+) -> dict:
+    """Headful Chrome 으로 Cloudflare 챌린지를 통과해 cf_clearance 를 다시 받는다.
+
+    gallery-dl(requests)은 TLS/UA 지문 때문에 챌린지를 통과하지 못하고, 헤드리스
+    Chromium 도 막힌다. 실제 Chrome 창을 띄워 챌린지를 풀고 쿠키를 다시 내보내는
+    것만 유효하다(창은 챌린지가 풀리면 바로 닫힌다).
+    """
+    if async_playwright is None:
+        return {"ok": False, "reason": "playwright_missing"}
+    profile = await asyncio.to_thread(_db_profile, profile_id)
+    if profile is None:
+        return {"ok": False, "reason": "profile_missing"}
+    context_dir = profile["context_dir"]
+    await asyncio.to_thread(utils.ensure_dir, context_dir)
+    cookie_path = cookie_file_path(context_dir, profile["id"])
+
+    lock = context_lock(context_dir)
+    try:
+        await asyncio.wait_for(lock.acquire(), timeout=CLEARANCE_LOCK_TIMEOUT)
+    except asyncio.TimeoutError:
+        return {"ok": False, "reason": "busy", "cookies": cookie_path}
+    try:
+        return await _refresh_clearance_locked(
+            profile, context_dir, cookie_path, url, timeout, force, max_age_seconds
+        )
+    finally:
+        lock.release()
+
+
+async def _refresh_clearance_locked(
+    profile: dict,
+    context_dir: str,
+    cookie_path: str,
+    url: str,
+    timeout: float,
+    force: bool,
+    max_age_seconds: float,
+) -> dict:
+    if not force and not clearance_needed(cookie_path, max_age_seconds):
+        return {
+            "ok": True,
+            "skipped": True,
+            "reason": "fresh",
+            "cookies": cookie_path,
+            "user_agent": stored_user_agent(context_dir, profile["id"]),
+        }
+
+    async with async_playwright() as playwright:
+        context = await launch_context(
+            playwright,
+            context_dir,
+            headless=False,
+            proxy_url=profile.get("proxy_url"),
+        )
+        navigated = False
+        cleared = False
+        waited = 0.0
+        user_agent = None
+        try:
+            page = context.pages[0] if context.pages else await context.new_page()
+            try:
+                await page.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000)
+                navigated = True
+            except Exception:
+                navigated = False
+            while navigated and waited < timeout:
+                try:
+                    title = await page.title()
+                except Exception:
+                    title = ""
+                if title and not is_challenge_title(title):
+                    cleared = True
+                    break
+                await asyncio.sleep(_CLEARANCE_POLL_SECONDS)
+                waited += _CLEARANCE_POLL_SECONDS
+            user_agent = await _read_user_agent(context)
+        finally:
+            written = await export_context_cookies(context, cookie_path)
+            try:
+                await context.close()
+            except Exception:
+                pass
+
+    saved_ua = _write_user_agent(context_dir, profile["id"], user_agent)
+
+    if not navigated:
+        return {"ok": False, "reason": "navigate", "cookies": cookie_path}
+    if not cleared:
+        return {
+            "ok": False,
+            "reason": "challenge",
+            "seconds": round(waited, 1),
+            "cookies": cookie_path,
+        }
+    return {
+        "ok": bool(written) and has_cookie(cookie_path, CLEARANCE_COOKIE),
+        "cleared": True,
+        "seconds": round(waited, 1),
+        "cookies": cookie_path,
+        "user_agent": saved_ua,
     }

@@ -21,9 +21,30 @@ log/
 relay/data/
 # 다운로드 폴더(<site> - <key> - <name>, 이름이 바뀌어도 무시)
 twitter - gamou131 - */
+# 감사(post_audit)가 원격 소실 게시물을 하드링크로 격리하는 폴더
+[DELETED]/
 
 # OS / editor
 .DS_Store
 Thumbs.db
 .idea/
 .vscode/
+
+# Pre-migration DB backups / stray OpenAPI dump
+lafhvst.db.before-*
+o.json
+
+# 루트 스크래치(임시 스크립트/프로브/스냅샷) — 소스가 아니므로 추적 금지.
+# 루트에만 적용(/)해서 하위 패키지의 실제 소스는 영향받지 않는다.
+/_tmp_*
+/_probe_*
+/_q.py
+/_q2.py
+/server.err
+/server.out
+/backups/
+/tests/_tmp_*
+
+# 라이브러리 다운로드 폴더(<site> - <key> - <name> ...). 키가 id 로 바뀌거나
+# 접미사가 붙어도(root/<site> - */) 추적되지 않게 한다.
+/twitter - */

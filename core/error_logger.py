@@ -8,7 +8,6 @@
 - 아이템 log_level 에 따라 저장 여부를 필터한다 (ERROR/WARN 은 항상 저장)
 """
 
-import hashlib
 import json
 import re
 
@@ -18,7 +17,10 @@ from . import models
 from .database import get_session
 from .models import GdlErrorLog
 
-_WS_RE = re.compile(r"\s+")
+_STATUS_CODE_RE = re.compile(r"\b(\d{3})\b")
+
+# 재시도 예고처럼 그 자체가 고장이 아닌 안내 로그의 해결 사유. 미해결 목록에 쌓지 않는다.
+TRANSIENT_RESOLUTION = "경과 안내 · 조치 불필요"
 
 # 오류 코드/성격 기반 추천 해결 가이드
 RESOLUTION_GUIDES = {
@@ -43,7 +45,10 @@ RESOLUTION_GUIDES = {
         "(본인 앱과 같은 앱의 토큰이어야 합니다)."
     ),
     "browser": "브라우저 실행 실패입니다. Settings에서 브라우저 채널/스텔스를 점검하고 잠금을 정리하세요.",
-    "network": "네트워크/타임아웃 오류입니다. 연결과 프록시 설정을 확인하세요.",
+    "network": (
+        "네트워크/타임아웃 오류입니다. 연결과 프록시 설정을 확인하세요. "
+        "Cloudflare 봇 차단(403 Challenge)이나 지역 차단(451)이면 프록시를 다른 지역으로 전환해 보세요."
+    ),
 }
 
 
@@ -56,13 +61,34 @@ def classify_category(errors) -> str:
     codes = " ".join(
         str(entry.get("code")) for entry in (errors or []) if isinstance(entry, dict)
     )
-    if "code 88" in blob or "rate limit" in blob or "88" in codes:
+    blob_codes = set(_STATUS_CODE_RE.findall(blob))
+    entry_codes = set(codes.split())
+    if "code 88" in blob or "rate limit" in blob or "88" in entry_codes:
         return "rate_limit"
-    if "429" in blob or "too many requests" in blob or "429" in codes:
+    if "429" in blob_codes or "429" in entry_codes or "too many requests" in blob:
         return "short_rate"
-    if "auth" in blob or "login" in blob or "unauthorized" in blob or "403" in codes or "401" in codes:
+    # Cloudflare 봇 차단/지역 차단(451)은 403 문구를 포함하므로 auth 보다 먼저 판정
+    if "cloudflare" in blob or "challenge" in blob or "451" in blob_codes or "451" in entry_codes:
+        return "network"
+    if (
+        "auth" in blob
+        or "login" in blob
+        or "unauthorized" in blob
+        or "forbidden" in blob
+        or "age-restricted" in blob
+        or "age restricted" in blob
+        or "403" in blob_codes
+        or "401" in blob_codes
+        or "403" in entry_codes
+        or "401" in entry_codes
+    ):
         return "auth"
-    if "404" in blob or "not found" in blob:
+    if (
+        "404" in blob_codes
+        or "404" in entry_codes
+        or "not found" in blob
+        or "could not be found" in blob
+    ):
         return "not_found"
     if "timeout" in blob or "connection" in blob or "timed out" in blob:
         return "network"
@@ -99,20 +125,28 @@ def guide_for(category=None, error_code=None, message=None) -> str | None:
         return RESOLUTION_GUIDES["not_found"]
     if category == "browser" or "browser" in text or "playwright" in text:
         return RESOLUTION_GUIDES["browser"]
-    if "timeout" in text or "timed out" in text or "connection" in text:
+    if (
+        "timeout" in text
+        or "timed out" in text
+        or "connection" in text
+        or "cloudflare" in text
+        or "challenge" in text
+    ):
         return RESOLUTION_GUIDES["network"]
     return None
 
 
 def _normalize(message: str) -> str:
-    return _WS_RE.sub(" ", str(message or "").strip())
+    return models.normalize_log_message(message)
 
 
 def fingerprint_of(scope, category, error_code, message) -> str:
-    raw = "|".join(
-        [str(scope or ""), str(category or ""), str(error_code or ""), _normalize(message)]
-    )
-    return hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()
+    return models.log_fingerprint(scope, category, error_code, message)
+
+
+def is_permanent_error(message) -> bool:
+    """재시도로 풀리지 않는 오류(DMCA 삭제·보호 계정 등)."""
+    return models.is_permanent_error(message)
 
 
 def _is_error_level(level: str) -> bool:
@@ -137,10 +171,21 @@ def log(
     error_code=None,
     context=None,
     dedupe=True,
+    merge_open=False,
+    transient=False,
     created_at=None,
     apply_filter=True,
 ) -> int | None:
-    """로그 1건 기록 (중복 규칙/레벨 필터 적용)."""
+    """로그 1건 기록 (중복 규칙/레벨 필터 적용).
+
+    `merge_open=True` 이면 같은 fingerprint 로 열려 있는 행(같은 소스)이 있을 때
+    새 행을 만들지 않고 repeat_count 만 올린다. 재시도 안내처럼 성격이 같은
+    반복 이벤트가 해결 목록을 부풀리는 것을 막는 용도다.
+
+    `transient=True` 는 "조치할 대상이 아닌 경과 안내"(재시도 예고 등)다. WARN 이라도
+    미해결 목록에 쌓이지 않도록 해결 상태로 기록하고, 같은 fingerprint 의 이전 행
+    (해결 여부 무관)에 repeat_count 만 누적한다.
+    """
     session = get_session()
     try:
         level = (level or "INFO").upper()
@@ -152,14 +197,43 @@ def log(
         now = created_at or models._now()
         fp = fingerprint_of(scope, category, error_code, message)
         encoded_context = json.dumps(context or {}, ensure_ascii=False)
-        if dedupe and not _is_error_level(level):
-            existing = (
+        permanent = models.is_permanent_error(message)
+        if dedupe and merge_open and source_id is not None:
+            # 경과 안내(transient)는 해결된 행에도 누적한다. 미해결 행만 찾으면
+            # 매번 새 행이 생겨 같은 안내가 목록에 쌓인다.
+            merge_stmt = (
+                select(GdlErrorLog)
+                .where(GdlErrorLog.fingerprint == fp)
+                .where(GdlErrorLog.source_id == int(source_id))
+            )
+            if not transient:
+                merge_stmt = merge_stmt.where(GdlErrorLog.status == "open")
+            merged_row = (
                 session.execute(
-                    select(GdlErrorLog)
-                    .where(GdlErrorLog.fingerprint == fp)
-                    .order_by(GdlErrorLog.id)
-                    .limit(1)
+                    merge_stmt.order_by(GdlErrorLog.id.desc()).limit(1)
                 )
+                .scalars()
+                .first()
+            )
+            if merged_row is not None:
+                merged_row.repeat_count = int(merged_row.repeat_count or 1) + 1
+                merged_row.last_at = now
+                if context:
+                    merged_row.context = encoded_context
+                session.commit()
+                return merged_row.id
+        # 영구 오류는 이미 남은 행(해결 포함)에 반복 횟수만 누적한다.
+        if dedupe and (permanent or not _is_error_level(level)):
+            # 소스별로 찾는다. fingerprint 에 source_id 가 들어가지 않으므로, 필터가 없으면
+            # 서로 다른 소스의 같은 메시지(예: 모든 소스의 SUCCESS 1줄)가 한 행으로 합쳐져
+            # 한 소스의 이력이 다른 소스 행에 쌓였다(추이 집계가 실제보다 적게 나온다).
+            existing_stmt = select(GdlErrorLog).where(GdlErrorLog.fingerprint == fp)
+            if source_id is not None:
+                existing_stmt = existing_stmt.where(GdlErrorLog.source_id == int(source_id))
+            else:
+                existing_stmt = existing_stmt.where(GdlErrorLog.source_id.is_(None))
+            existing = (
+                session.execute(existing_stmt.order_by(GdlErrorLog.id).limit(1))
                 .scalars()
                 .first()
             )
@@ -178,7 +252,11 @@ def log(
             level=level,
             category=category or "",
             scope=scope or "system",
-            status="open" if _is_error_level(level) else "resolved",
+            status=(
+                "open"
+                if _is_error_level(level) and not permanent and not transient
+                else "resolved"
+            ),
             fingerprint=fp,
             repeat_count=1,
             context=encoded_context,
@@ -190,6 +268,12 @@ def log(
         if not _is_error_level(level):
             entry.resolved_at = now
             entry.resolution = "정상 로그"
+        elif permanent:
+            entry.resolved_at = now
+            entry.resolution = models.PERMANENT_ERROR_RESOLUTION
+        elif transient:
+            entry.resolved_at = now
+            entry.resolution = TRANSIENT_RESOLUTION
         session.add(entry)
         session.commit()
         session.refresh(entry)
@@ -216,9 +300,30 @@ def log_errors(source_id, errors, created_at=None) -> int:
     count = 0
     for entry in errors or []:
         if isinstance(entry, dict):
-            log_error(source_id, entry.get("message", ""), entry.get("code"), created_at)
+            message = entry.get("message", "")
+            code = entry.get("code")
         else:
-            log_error(source_id, str(entry), None, created_at)
+            message = str(entry)
+            code = None
+        # 카테고리는 건별로 분류한다. 429/88 같은 한도 초과가 "error" 로 뭉개지지 않게.
+        category = classify_category([{"code": code, "message": message}])
+        # gallery-dl 이 스스로 지연 재시도로 회복한 경고(`Using 1s delay.`)는 실패가 아니다.
+        # ERROR 로 쌓으면 미해결 목록이 같은 경고로 가득 찬다(30줄이 30행이 됐다).
+        # WARN + 경과 안내로 접고, 지연 값이 달라도 한 행에 반복 횟수로 누적한다.
+        recovered = models.is_recovered_rate_message(message)
+        # 같은 오류가 이미 미해결로 열려 있으면 행을 늘리지 않고 반복 횟수를 올린다
+        # (재시도·재수집마다 동일 오류가 새 행으로 쌓이는 것을 막는다).
+        log(
+            "WARN" if recovered else "ERROR",
+            category,
+            message,
+            source_id=source_id,
+            scope="source" if source_id is not None else "system",
+            error_code=code,
+            created_at=created_at,
+            merge_open=True,
+            transient=recovered,
+        )
         count += 1
     return count
 

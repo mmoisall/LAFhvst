@@ -51,6 +51,23 @@
       if (maxConcurrency && settings.maxConcurrency != null) {
         maxConcurrency.value = settings.maxConcurrency;
       }
+      renderSiteConcurrency(settings.siteConcurrency);
+      var egressGate = document.getElementById("egressBudgetGateToggle");
+      if (egressGate) {
+        egressGate.checked = settings.egressBudgetGate !== false;
+      }
+      var egressRatio = document.getElementById("egressHeadroomRatioInput");
+      if (egressRatio && settings.egressHeadroomRatio != null) {
+        egressRatio.value = settings.egressHeadroomRatio;
+      }
+      var twitterKeys = document.getElementById("twitterCanonicalKeysToggle");
+      if (twitterKeys) {
+        twitterKeys.checked = settings.twitterCanonicalKeys !== false;
+      }
+      var authLock = document.getElementById("twitterAuthLockMinutesInput");
+      if (authLock && settings.twitterAuthLockMinutes != null) {
+        authLock.value = settings.twitterAuthLockMinutes;
+      }
       var dbThumbnails = document.getElementById("dbThumbnailsToggle");
       if (dbThumbnails) {
         dbThumbnails.checked = settings.dbThumbnails !== false;
@@ -94,6 +111,14 @@
       var notifyError = document.getElementById("notifyOnErrorToggle");
       if (notifyError) {
         notifyError.checked = settings.notifyOnError !== false;
+      }
+      var notifyStop = document.getElementById("notifyOnSourceStopToggle");
+      if (notifyStop) {
+        notifyStop.checked = settings.notifyOnSourceStop !== false;
+      }
+      var notifyLocal = document.getElementById("notifyLocalToggle");
+      if (notifyLocal) {
+        notifyLocal.checked = settings.notifyLocal !== false;
       }
       var notifyInterval = document.getElementById("notifyMinIntervalInput");
       if (notifyInterval && settings.notifyMinIntervalSec != null) {
@@ -192,6 +217,153 @@
 
   var savedSettings = null;
 
+  var SITE_CONCURRENCY_MAX = 64;
+
+  function normalizeSiteName(value) {
+    return String(value == null ? "" : value).trim().toLowerCase();
+  }
+
+  function siteConcurrencyRows() {
+    var list = document.getElementById("siteConcurrencyList");
+    return list ? list.querySelectorAll(".site-concurrency-row") : [];
+  }
+
+  function appendSiteConcurrencyRow(site, limit) {
+    var list = document.getElementById("siteConcurrencyList");
+    var name = normalizeSiteName(site);
+    if (!list || !name) {
+      return null;
+    }
+    var row = document.createElement("div");
+    row.className = "site-concurrency-row";
+    row.dataset.site = name;
+
+    var label = document.createElement("span");
+    label.className = "site-concurrency-name";
+    label.textContent = name;
+
+    var input = document.createElement("input");
+    input.type = "number";
+    input.min = "1";
+    input.max = String(SITE_CONCURRENCY_MAX);
+    input.value = String(Math.max(1, parseInt(limit, 10) || 1));
+    input.setAttribute("aria-label", name + " 최대 동시 실행 개수");
+
+    var remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "btn";
+    remove.textContent = "제거";
+    remove.addEventListener("click", function () {
+      row.remove();
+      updateDirtyCount();
+    });
+
+    row.appendChild(label);
+    row.appendChild(input);
+    row.appendChild(remove);
+    list.appendChild(row);
+    return row;
+  }
+
+  function renderSiteConcurrency(map) {
+    var list = document.getElementById("siteConcurrencyList");
+    if (!list) {
+      return;
+    }
+    list.innerHTML = "";
+    var limits = map && typeof map === "object" ? map : {};
+    Object.keys(limits).sort().forEach(function (site) {
+      appendSiteConcurrencyRow(site, limits[site]);
+    });
+  }
+
+  function collectSiteConcurrency() {
+    var result = {};
+    Array.prototype.forEach.call(siteConcurrencyRows(), function (row) {
+      var site = normalizeSiteName(row.dataset.site);
+      var input = row.querySelector('input[type="number"]');
+      var limit = parseInt(input ? input.value : "", 10);
+      if (site && limit > 0) {
+        result[site] = Math.min(limit, SITE_CONCURRENCY_MAX);
+      }
+    });
+    return result;
+  }
+
+  function fillSiteConcurrencyOptions(sites) {
+    var select = document.getElementById("siteConcurrencySiteSelect");
+    if (!select) {
+      return;
+    }
+    var used = (sites && sites.used) || [];
+    var supported = (sites && sites.supported) || [];
+    var seen = {};
+    var groups = [
+      { label: "사용 중", values: used },
+      { label: "그 외 사이트", values: supported }
+    ];
+    select.innerHTML = "";
+    groups.forEach(function (group) {
+      var options = [];
+      group.values.forEach(function (value) {
+        var name = normalizeSiteName(value);
+        if (!name || seen[name]) {
+          return;
+        }
+        seen[name] = true;
+        options.push(name);
+      });
+      if (!options.length) {
+        return;
+      }
+      var optgroup = document.createElement("optgroup");
+      optgroup.label = group.label;
+      options.forEach(function (name) {
+        var option = document.createElement("option");
+        option.value = name;
+        option.textContent = name;
+        optgroup.appendChild(option);
+      });
+      select.appendChild(optgroup);
+    });
+  }
+
+  function bindSiteConcurrencyEditor() {
+    var addBtn = document.getElementById("siteConcurrencyAddBtn");
+    var select = document.getElementById("siteConcurrencySiteSelect");
+    var limitInput = document.getElementById("siteConcurrencyLimitInput");
+    if (!addBtn || !select || !limitInput) {
+      return;
+    }
+    addBtn.addEventListener("click", function () {
+      var site = normalizeSiteName(select.value);
+      var limit = parseInt(limitInput.value, 10);
+      if (!site) {
+        Toast.show("사이트를 선택하세요.", "error");
+        return;
+      }
+      if (!(limit > 0)) {
+        Toast.show("동시 실행 개수는 1 이상의 숫자여야 합니다.", "error");
+        return;
+      }
+      var row = null;
+      Array.prototype.forEach.call(siteConcurrencyRows(), function (item) {
+        if (item.dataset.site === site) {
+          row = item;
+        }
+      });
+      if (!row) {
+        row = appendSiteConcurrencyRow(site, limit);
+      }
+      var input = row ? row.querySelector('input[type="number"]') : null;
+      if (input) {
+        input.value = String(Math.min(limit, SITE_CONCURRENCY_MAX));
+      }
+      updateDirtyCount();
+    });
+    window.API.getSites().then(fillSiteConcurrencyOptions).catch(function () {});
+  }
+
   function collectSettings() {
     var offsetBuffer = document.getElementById("offsetBufferInput");
     var maxConcurrency = document.getElementById("maxConcurrencyInput");
@@ -237,6 +409,18 @@
       offset_buffer: offsetBuffer ? parseFloat(offsetBuffer.value) || 0 : 0,
       schedulerEnabled: schedulerEnabled ? schedulerEnabled.checked : true,
       maxConcurrency: maxConcurrency ? (parseInt(maxConcurrency.value, 10) || 3) : 3,
+      siteConcurrency: collectSiteConcurrency(),
+      egressBudgetGate: document.getElementById("egressBudgetGateToggle")
+        ? document.getElementById("egressBudgetGateToggle").checked
+        : true,
+      egressHeadroomRatio: document.getElementById("egressHeadroomRatioInput")
+        ? (parseFloat(document.getElementById("egressHeadroomRatioInput").value) || 0.9)
+        : 0.9,
+      twitterCanonicalKeys: document.getElementById("twitterCanonicalKeysToggle")
+        ? document.getElementById("twitterCanonicalKeysToggle").checked
+        : true,
+      twitterAuthLockMinutes:
+        parseInt((document.getElementById("twitterAuthLockMinutesInput") || {}).value, 10) || 45,
       dbThumbnails: document.getElementById("dbThumbnailsToggle")
         ? document.getElementById("dbThumbnailsToggle").checked
         : true,
@@ -278,6 +462,12 @@
         : false,
       notifyOnError: document.getElementById("notifyOnErrorToggle")
         ? document.getElementById("notifyOnErrorToggle").checked
+        : true,
+      notifyOnSourceStop: document.getElementById("notifyOnSourceStopToggle")
+        ? document.getElementById("notifyOnSourceStopToggle").checked
+        : true,
+      notifyLocal: document.getElementById("notifyLocalToggle")
+        ? document.getElementById("notifyLocalToggle").checked
         : true,
       notifyMinIntervalSec: document.getElementById("notifyMinIntervalInput")
         ? (parseInt(document.getElementById("notifyMinIntervalInput").value, 10) || 0)
@@ -355,6 +545,60 @@
     form.addEventListener("submit", saveSettings);
   }
 
+  function initSettingsToc() {
+    var toc = document.getElementById("settingsToc");
+    var form = document.getElementById("settingsForm");
+    if (!toc || !form) {
+      return;
+    }
+    var cards = Array.prototype.slice.call(form.querySelectorAll(".settings-card"));
+    if (!cards.length) {
+      toc.remove();
+      return;
+    }
+    toc.innerHTML = "";
+    cards.forEach(function (card, index) {
+      if (!card.id) {
+        card.id = "settings-section-" + (index + 1);
+      }
+      var heading = card.querySelector("h2");
+      var label = heading ? heading.textContent.trim() : "설정 " + (index + 1);
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "settings-toc-item";
+      button.textContent = label;
+      button.dataset.target = card.id;
+      button.addEventListener("click", function () {
+        var target = document.getElementById(card.id);
+        if (target) {
+          target.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+      toc.appendChild(button);
+    });
+    if (!("IntersectionObserver" in window)) {
+      return;
+    }
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (!entry.isIntersecting) {
+          return;
+        }
+        var buttons = toc.querySelectorAll(".settings-toc-item");
+        Array.prototype.forEach.call(buttons, function (button) {
+          var active = button.dataset.target === entry.target.id;
+          button.classList.toggle("active", active);
+          if (active) {
+            button.setAttribute("aria-current", "true");
+          } else {
+            button.removeAttribute("aria-current");
+          }
+        });
+      });
+    }, { rootMargin: "-110px 0px -68% 0px", threshold: 0 });
+    cards.forEach(function (card) { observer.observe(card); });
+  }
+
   function metaPayload(dryRun) {
     var yamlEl = document.getElementById("metaYamlToggle");
     var altEl = document.getElementById("metaIncludeAltToggle");
@@ -410,6 +654,26 @@
     }
   }
 
+  function bindConfigTools() {
+    var button = document.getElementById("openGdlConfigBtn");
+    if (!button) {
+      return;
+    }
+    var pathText = document.getElementById("gdlConfigPathText");
+    button.addEventListener("click", function () {
+      button.disabled = true;
+      window.API.openGalleryConfig().then(function (result) {
+        if (pathText) {
+          pathText.textContent = (result && result.path) || "";
+        }
+      }).catch(function (error) {
+        Toast.show(error.message || "config 파일을 열지 못했습니다", "error");
+      }).then(function () {
+        button.disabled = false;
+      });
+    });
+  }
+
   function refreshNotifyStatus() {
     var el = document.getElementById("notifyStateText");
     if (!el || !window.API.notifyStatus) {
@@ -427,6 +691,281 @@
     });
   }
 
+  function escapeHtml(value) {
+    return String(value === null || value === undefined ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function fmtDateTime(value) {
+    if (!value) {
+      return "-";
+    }
+    var date = new Date(value);
+    if (isNaN(date.getTime())) {
+      return String(value);
+    }
+    return date.toLocaleString();
+  }
+
+  function notifyEventLabel(event) {
+    if (event === "success") {
+      return "수집 완료";
+    }
+    if (event === "error") {
+      return "수집 실패";
+    }
+    if (event === "test") {
+      return "테스트";
+    }
+    return event || "알림";
+  }
+
+  function notifyDeliveryText(item) {
+    var hook = item.webhook || {};
+    var parts = [];
+    if (hook.ok) {
+      parts.push("웹훅 전송");
+    } else if (hook.error) {
+      parts.push("웹훅 실패 " + hook.error);
+    } else if (hook.skipped === "disabled") {
+      parts.push("웹훅 꺼짐");
+    } else if (hook.skipped === "event-disabled") {
+      parts.push("이벤트 꺼짐");
+    } else if (hook.skipped === "throttled") {
+      parts.push("중복 억제");
+    }
+    if (item.local) {
+      parts.push("로컬 알림");
+    }
+    return parts.length ? parts.join(" · ") : "-";
+  }
+
+  function renderNotifyRecent(items) {
+    var list = document.getElementById("notifyRecentList");
+    var empty = document.getElementById("notifyRecentEmpty");
+    if (!list) {
+      return;
+    }
+    list.innerHTML = (items || []).map(function (item) {
+      return '<div class="trash-row">' +
+        '<div class="trash-main">' +
+        "<b>" + escapeHtml(notifyEventLabel(item.event)) + " · " +
+        escapeHtml(item.title || "-") + "</b>" +
+        '<span class="trash-meta">' + escapeHtml(fmtDateTime(item.at)) + " · " +
+        escapeHtml(notifyDeliveryText(item)) +
+        (item.message ? " · " + escapeHtml(item.message) : "") + "</span>" +
+        "</div></div>";
+    }).join("");
+    if (empty) {
+      empty.classList.toggle("hidden", Boolean(items && items.length));
+    }
+  }
+
+  function refreshNotifyRecent() {
+    if (!window.API || !window.API.notifyRecent) {
+      return;
+    }
+    window.API.notifyRecent(20).then(function (payload) {
+      renderNotifyRecent((payload && payload.events) || []);
+    }).catch(function () {
+      renderNotifyRecent([]);
+    });
+  }
+
+  var SOURCE_STATUS_LABEL = {
+    ACTIVE: "정상",
+    ENDED: "종료·휴면",
+    DELETED: "계정 소실"
+  };
+  var SOURCE_STATUS_ORDER = ["ACTIVE", "ENDED", "DELETED"];
+
+  // 자동 판정 근거는 "auto: " 접두어로 저장된다. 사람이 지정한 상태와 구분해 보여 준다.
+  function autoStatusReason(reason) {
+    var text = String(reason || "");
+    return text.indexOf("auto: ") === 0 ? text.slice(6) : "";
+  }
+
+  function sourceStatusSelect(sourceId, value) {
+    var options = SOURCE_STATUS_ORDER.map(function (key) {
+      return '<option value="' + key + '"' + (key === value ? " selected" : "") + ">" +
+        escapeHtml(SOURCE_STATUS_LABEL[key]) + "</option>";
+    }).join("");
+    return '<select data-source-status-id="' + escapeHtml(sourceId) + '" ' +
+      'aria-label="종료 소스 상태">' + options + "</select>";
+  }
+
+  function sourceStatusHeadline(item) {
+    var name = item.name || ("소스 #" + item.id);
+    return item.site ? item.site + " - " + name : name;
+  }
+
+  // 트위터 키(`핸들 (id)`·숫자 ID)는 url 컬럼이 비어 있다. DB 목록과 같은 규칙을 쓰도록
+  // db.js 의 sourceUrl 을 빌려 쓰고, 없을 때만 url 컬럼으로 물러난다.
+  function sourceStatusUrl(item) {
+    if (window.DBExplorer && window.DBExplorer.sourceUrl) {
+      return window.DBExplorer.sourceUrl(item);
+    }
+    return (item && item.url) || "";
+  }
+
+  function sourceStatusOpenButtons(item) {
+    var id = escapeHtml(item.id);
+    var url = sourceStatusUrl(item);
+    // 링크는 앵커로 둔다(가운데 클릭·새 창 열기가 앱 자체 처리 경로를 그대로 탄다).
+    var link = url
+      ? '<a class="btn btn-sm" href="' + escapeHtml(url) + '" target="_blank" rel="noopener" ' +
+        'title="' + escapeHtml(url) + '" aria-label="소스 링크 열기">링크 열기</a>'
+      : '<button class="btn btn-sm" type="button" disabled ' +
+        'title="이 소스에는 열 주소가 없습니다" aria-label="소스 링크 열기">링크 열기</button>';
+    return '<button class="btn btn-sm" type="button" data-source-reveal="' + id + '" ' +
+      'title="저장 폴더를 탐색기로 엽니다" aria-label="소스 폴더 열기">폴더 열기</button>' +
+      link +
+      // 로그 탭의 '소스 위치로 이동'과 같은 경로(DB 탭 전환 + 해당 소스로 이동)를 쓴다.
+      '<button class="btn btn-sm" type="button" data-source-locate="' + id + '" ' +
+      'title="DB 탭에서 이 소스를 찾아갑니다" aria-label="소스 DB 위치">DB 위치</button>';
+  }
+
+  function renderSourceStatuses(items) {
+    var list = document.getElementById("sourceStatusList");
+    var empty = document.getElementById("sourceStatusEmpty");
+    var status = document.getElementById("sourceStatusText");
+    if (!list) {
+      return;
+    }
+    list.innerHTML = (items || []).map(function (item) {
+      var autoReason = autoStatusReason(item.status_reason);
+      var meta = [
+        autoReason ? "자동 판정" : "직접 지정",
+        autoReason || item.status_reason || SOURCE_STATUS_LABEL[item.status] || item.status
+      ];
+      if (item.status_changed_at) {
+        meta.push(fmtDateTime(item.status_changed_at) + " 변경");
+      }
+      return '<div class="trash-row">' +
+        '<div class="trash-main">' +
+        "<b>" + escapeHtml(sourceStatusHeadline(item)) + "</b>" +
+        '<span class="trash-meta">' + escapeHtml(meta.join(" · ")) + "</span>" +
+        "</div>" +
+        '<div class="trash-actions">' +
+        sourceStatusOpenButtons(item) +
+        sourceStatusSelect(item.id, item.status) +
+        "</div></div>";
+    }).join("");
+    if (status) {
+      status.textContent = items && items.length ? items.length + "개" : "";
+    }
+    if (empty) {
+      empty.classList.toggle("hidden", Boolean(items && items.length));
+    }
+  }
+
+  function refreshSourceStatuses() {
+    var list = document.getElementById("sourceStatusList");
+    if (!list || !window.API || !window.API.getSources) {
+      return;
+    }
+    var status = document.getElementById("sourceStatusText");
+    if (status) {
+      status.textContent = "불러오는 중…";
+    }
+    window.API.getSources().then(function (sources) {
+      var stopped = (sources || []).filter(function (item) {
+        return item && (item.status === "ENDED" || item.status === "DELETED");
+      });
+      renderSourceStatuses(stopped);
+    }).catch(function (error) {
+      if (status) {
+        status.textContent = "";
+      }
+      Toast.show(error.message || "종료 소스를 불러오지 못했습니다.", "error");
+    });
+  }
+
+  function applySourceStatus(select) {
+    var sourceId = select.getAttribute("data-source-status-id");
+    var value = select.value;
+    if (!sourceId || !value) {
+      return;
+    }
+    select.disabled = true;
+    window.API.updateSource(sourceId, { status: value }).then(function (updated) {
+      var name = updated && updated.name ? updated.name + " — " : "";
+      Toast.show(name + (SOURCE_STATUS_LABEL[value] || value) + "(으)로 바꿨습니다.", "success");
+      refreshSourceStatuses();
+      if (window.DBExplorer && window.DBExplorer.refresh) {
+        window.DBExplorer.refresh();
+      }
+    }).catch(function (error) {
+      select.disabled = false;
+      Toast.show(error.message || "상태를 바꾸지 못했습니다.", "error");
+    });
+  }
+
+  function openSourceLocation(button) {
+    var sourceId = button.getAttribute("data-source-reveal");
+    if (!sourceId) {
+      return;
+    }
+    var restore = function () {
+      button.disabled = false;
+    };
+    button.disabled = true;
+    window.API.revealSource(sourceId).then(function () {
+      restore();
+      Toast.show("탐색기를 열었습니다.", "success");
+    }).catch(function (error) {
+      restore();
+      Toast.show(error.message || "탐색기를 열 수 없습니다.", "error");
+    });
+  }
+
+  // DB 탭으로 옮겨 그 소스를 하이라이트한다(logs.js 의 locate-source 와 같은 경로).
+  function locateSourceInDb(button) {
+    var sourceId = button.getAttribute("data-source-locate");
+    if (!sourceId) {
+      return;
+    }
+    if (window.Nav && window.Nav.switchPage) {
+      window.Nav.switchPage("db");
+    }
+    if (window.DBExplorer && window.DBExplorer.goToSource) {
+      window.DBExplorer.goToSource(sourceId, false);
+      return;
+    }
+    Toast.show("DB 탭에서 이 소스를 찾을 수 없습니다.", "error");
+  }
+
+  function bindSourceStatusTools() {
+    var refresh = document.getElementById("sourceStatusRefreshBtn");
+    if (refresh) {
+      refresh.addEventListener("click", refreshSourceStatuses);
+    }
+    var list = document.getElementById("sourceStatusList");
+    if (list) {
+      list.addEventListener("change", function (event) {
+        var select = event.target.closest("select[data-source-status-id]");
+        if (select) {
+          applySourceStatus(select);
+        }
+      });
+      list.addEventListener("click", function (event) {
+        var reveal = event.target.closest("button[data-source-reveal]");
+        if (reveal) {
+          openSourceLocation(reveal);
+          return;
+        }
+        var locate = event.target.closest("button[data-source-locate]");
+        if (locate) {
+          locateSourceInDb(locate);
+        }
+      });
+    }
+  }
+
   function bindNotifyTools() {
     var button = document.getElementById("notifyTestBtn");
     var result = document.getElementById("notifyTestResult");
@@ -436,11 +975,14 @@
           result.textContent = "전송 중…";
         }
         window.API.notifyTest().then(function (payload) {
+          refreshNotifyRecent();
           if (!result) {
             return;
           }
           if (payload && payload.ok) {
             result.textContent = "전송했습니다 (HTTP " + payload.status + ").";
+          } else if (payload && payload.error === "no-url") {
+            result.textContent = "웹훅 URL이 없습니다. 로컬 알림이 켜져 있으면 트레이에 표시됩니다.";
           } else {
             result.textContent = "실패: " +
               ((payload && (payload.error || payload.skipped)) || "unknown");
@@ -452,6 +994,19 @@
         });
       });
     }
+    var clear = document.getElementById("notifyRecentClearBtn");
+    if (clear) {
+      clear.addEventListener("click", function () {
+        clear.disabled = true;
+        window.API.notifyRecentClear().then(function () {
+          refreshNotifyRecent();
+        }).catch(function (error) {
+          Toast.show(error.message || "알림 기록을 지우지 못했습니다.", "error");
+        }).then(function () {
+          clear.disabled = false;
+        });
+      });
+    }
     var form = document.getElementById("settingsForm");
     if (form) {
       form.addEventListener("submit", function () {
@@ -460,8 +1015,13 @@
     }
   }
 
-  function initModule(name, method) {
-    var mod = window[name];
+  // 설정 탭에 들어올 때마다 Nav 가 호출한다(최근 알림·자동 중지 목록 갱신).
+  window.SettingsTools = {
+    refreshNotify: refreshNotifyRecent,
+    refreshSourceStatuses: refreshSourceStatuses
+  };
+
+  function initModule(name, method) {    var mod = window[name];
     if (!mod || typeof mod[method] !== "function") {
       return;
     }
@@ -474,24 +1034,57 @@
     }
   }
 
+  // 탭 모듈은 부팅 때 전부 초기화하지 않는다. 각 모듈의 init 은 곧바로 자기 데이터를
+  // 받아오므로(홈: 소스 전체 + 대시보드, 로그: 200건, 프로필: 학습 이력), 모든 탭을 한꺼번에
+  // 깨우면 **보이는 탭의 첫 요청이 그 뒤로 밀린다**. 서버는 단일 프로세스라 이 요청들이
+  // 겹치면 DB 탭 목록이 6초 넘게 뜨지 않는다(요청을 막고 재면 300ms).
+  // 보이는 탭만 지금 초기화하고, 나머지는 그 탭을 처음 열 때 초기화한다.
+  var LAZY_MODULES = {
+    home: "Home",
+    profiles: "Profiles",
+    rules: "Rules",
+    log: "Logs",
+    peer: "Peer"
+  };
+  var startedModules = {};
+
+  function initialTab() {
+    var raw = (window.location.hash || "").replace(/^#\/?/, "");
+    return raw.split("/")[0] || "home";
+  }
+
+  function ensureModule(tab) {
+    var name = LAZY_MODULES[tab];
+    if (!name || startedModules[name]) {
+      return false;
+    }
+    startedModules[name] = true;
+    initModule(name, "init");
+    return true;
+  }
+
+  // Nav 가 탭을 바꿀 때 부른다. init 이 이미 데이터를 읽으므로 그 직후 refresh 를 또 부르지 않는다.
+  window.ModuleBoot = { ensure: ensureModule };
+
   function init() {
     initModule("Help", "init");
     initModule("Nav", "init");
     initModule("Modals", "init");
     initModule("DBExplorer", "init");
-    initModule("Home", "init");
+    ensureModule(initialTab());
     initModule("Update", "init");
     initModule("RemotePanel", "init");
-    initModule("Profiles", "init");
-    initModule("Rules", "init");
     initModule("Watcher", "init");
-    initModule("Logs", "init");
-    initModule("Peer", "init");
     initModule("SiteSuggestions", "ensure");
+    initModule("Router", "init");
     bindSettingsForm();
+    bindSiteConcurrencyEditor();
+    initSettingsToc();
     bindDirtyTracking();
     bindMetadataTools();
+    bindConfigTools();
     bindNotifyTools();
+    bindSourceStatusTools();
     loadSettings();
   }
 

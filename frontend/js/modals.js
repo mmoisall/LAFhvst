@@ -47,6 +47,37 @@
     return (list || []).join(", ");
   }
 
+  // 생애주기 상태(서버 enum). 실행 상태(run_status)와 별개 — 수집 여부를 결정한다.
+  var SOURCE_STATUSES = ["ACTIVE", "ENDED", "DELETED"];
+
+  function sourceStatusValue(item) {
+    var value = String((item && item.status) || "ACTIVE").toUpperCase();
+    return SOURCE_STATUSES.indexOf(value) >= 0 ? value : "ACTIVE";
+  }
+
+  function renderSourceStatus(source) {
+    var select = byId("entityStatus");
+    if (select) {
+      select.value = sourceStatusValue(source);
+    }
+    var info = byId("entityStatusInfo");
+    if (!info) {
+      return;
+    }
+    if (!source || !source.id) {
+      info.textContent = "저장하면 정상(수집)으로 시작합니다.";
+      return;
+    }
+    var parts = [];
+    if (source.status_reason) {
+      parts.push(source.status_reason);
+    }
+    if (source.status_changed_at) {
+      parts.push(fmtTime(source.status_changed_at) + " 변경");
+    }
+    info.textContent = parts.length ? parts.join(" · ") : "변경 이력 없음";
+  }
+
   function showModal(id) {
     var modal = byId(id);
     if (modal) {
@@ -109,7 +140,8 @@
       (groups || []).forEach(function (group) {
         var option = document.createElement("option");
         option.value = String(group.id);
-        option.textContent = group.name + (group.site ? " (" + group.site + ")" : "");
+        option.textContent = (group.is_site_default ? "⭐ " : "") + group.name +
+          (group.site ? " (" + group.site + ")" : "");
         select.appendChild(option);
       });
       select.value = selectedId === null || selectedId === undefined ? "" : String(selectedId);
@@ -406,7 +438,7 @@
     if (found.site) {
       label += " (" + found.site + ")";
     }
-    if (kind === "profile" && found.is_site_default) {
+    if (found.is_site_default) {
       label = "⭐ " + label;
     }
     return label;
@@ -1074,6 +1106,7 @@
     byId("entityLogWrap").classList.add("hidden");
     byId("entityAltWrap").classList.remove("hidden");
     byId("entityBatchScopeWrap").classList.add("hidden");
+    byId("entityStatusWrap").classList.add("hidden");
     setAvailableTabs(["basic", "collect", "profile", "alt"]);
     setModalTab("basic");
     setCommonFields(folder);
@@ -1127,6 +1160,12 @@
     byId("entityUrl").value = source && source.url ? source.url : "";
     byId("entitySite").value = source && source.site ? source.site : "";
     byId("entityKey").value = source && source.key ? source.key : "";
+    var twitterRefresh = byId("entityTwitterHandleRefresh");
+    if (twitterRefresh) {
+      twitterRefresh.value = (source && source.config && source.config.twitter_handle_refresh) || "24h";
+    }
+    byId("entityStatusWrap").classList.remove("hidden");
+    renderSourceStatus(source);
     byId("entitySavePath").textContent = source && source.save_path
       ? "저장 경로: " + source.save_path
       : "";
@@ -1160,6 +1199,7 @@
     byId("entityAltWrap").classList.add("hidden");
     byId("entityLogWrap").classList.add("hidden");
     byId("entityBatchScopeWrap").classList.remove("hidden");
+    byId("entityStatusWrap").classList.add("hidden");
     byId("entityCollectAllBtn").hidden = true;
     byId("entityName").parentElement.classList.add("hidden");
     byId("entityTabs").classList.add("hidden");
@@ -1365,6 +1405,10 @@
 
   function saveSource() {
     var config = Object.assign({}, current.target ? current.target.config : {});
+    var twitterRefresh = byId("entityTwitterHandleRefresh");
+    if (twitterRefresh) {
+      config.twitter_handle_refresh = twitterRefresh.value;
+    }
     applyDateScopeConfig(config);
     applyAltConfig(config);
     var defaults = itemDefaults();
@@ -1389,6 +1433,14 @@
     };
     if (!payload.name) {
       payload.name = payload.url;
+    }
+    // 상태는 바뀐 경우에만 보낸다 — 값이 같아도 보내면 자동 판정 사유("auto: ...")가 지워진다.
+    var statusSelect = byId("entityStatus");
+    if (current.target && current.target.id && statusSelect) {
+      var chosenStatus = sourceStatusValue({ status: statusSelect.value });
+      if (chosenStatus !== sourceStatusValue(current.target)) {
+        payload.status = chosenStatus;
+      }
     }
     var parentValue = byId("entityParent").value;
     payload.folder_id = parentValue === "" ? null : parseInt(parentValue, 10);
@@ -1577,7 +1629,9 @@
 
   var SITE_CREDENTIAL_LINKS = {
     tumblr: { url: "https://www.tumblr.com/oauth/apps", label: "tumblr OAuth 앱 등록" },
-    deviantart: { url: "https://www.deviantart.com/developers/apps", label: "deviantart 앱 등록" }
+    deviantart: { url: "https://www.deviantart.com/developers/apps", label: "deviantart 앱 등록" },
+    e621: { url: "https://e621.net/users/home", label: "e621 My profile → Manage API Access" },
+    gelbooru: { url: "https://gelbooru.com/index.php?page=account&s=options", label: "gelbooru My Account → Options → API Access Credentials" }
   };
 
   var siteKeysState = { site: null, keys: [], dirty: {} };

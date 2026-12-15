@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>홈 재구성안 03 · 갤러리 우선</title>
+<link rel="stylesheet" href="mock.css?v=1">
+<style>
+  .hero-bar {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 11px 14px; border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: linear-gradient(100deg, rgba(249,115,22,.12), rgba(148,163,184,.03) 55%);
+  }
+  .hero-bar .chips { display: flex; gap: 7px; flex-wrap: wrap; }
+  .hero-bar .spacer { flex: 1 1 auto; }
+  .quickbox { display: flex; gap: 6px; align-items: center; }
+  .quickbox input {
+    width: 268px; padding: 7px 11px; border-radius: 9px;
+    border: 1px solid var(--border); background: #0b1320; color: var(--text); font-size: 12px;
+  }
+  .quickbox input::placeholder { color: var(--muted-dim); }
+
+  .stat-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .stat {
+    padding: 12px 14px; border-radius: var(--radius);
+    border: 1px solid var(--border); background: var(--panel-3);
+  }
+  .stat .k { font-size: 10.5px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted-dim); }
+  .stat .v { font-family: var(--mono); font-size: 24px; font-weight: 600; margin-top: 3px; }
+  .stat .m { font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+
+  .gallery-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .site-filters { display: flex; gap: 5px; flex-wrap: wrap; }
+  .site-filter {
+    padding: 3px 9px; border-radius: var(--radius-pill); border: 1px solid var(--border);
+    background: transparent; color: var(--muted); font-size: 10.5px; cursor: pointer;
+  }
+  .site-filter.is-on { background: var(--accent-soft); border-color: rgba(249,115,22,.5); color: #fff; }
+
+  .gallery {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-auto-rows: 168px; grid-auto-flow: dense; gap: 10px;
+  }
+  .tile {
+    position: relative; overflow: hidden; border-radius: 12px;
+    border: 1px solid var(--border-soft); background: var(--panel-2);
+    display: block;
+  }
+  .tile.is-hero { grid-column: span 2; grid-row: span 2; }
+  .tile img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .25s ease; }
+  .tile img.is-missing { visibility: hidden; }
+  .tile:hover img { transform: scale(1.03); }
+  .tile .overlay {
+    position: absolute; left: 0; right: 0; bottom: 0; padding: 9px 11px;
+    background: linear-gradient(0deg, rgba(0,0,0,.86), rgba(0,0,0,.35) 60%, transparent);
+    display: flex; align-items: flex-end; justify-content: space-between; gap: 8px;
+  }
+  .tile .overlay .who { min-width: 0; display: block; }
+  .tile .overlay .nm { display: block; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile .overlay .meta { display: block; font-size: 10px; color: var(--muted); margin-top: 1px; }
+  .tile .count-badge {
+    font-family: var(--mono); font-size: 10px; padding: 2px 6px; border-radius: 6px;
+    background: rgba(0,0,0,.6); color: #e2e8f0; white-space: nowrap;
+  }
+  .tile .corner {
+    position: absolute; top: 8px; left: 8px; padding: 2px 7px; border-radius: 6px;
+    background: rgba(0,0,0,.55); font-size: 10px; color: var(--muted); text-transform: capitalize;
+  }
+
+  .ops-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; margin-top: 12px; }
+
+  @media (max-width: 1080px) {
+    .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .gallery { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: 150px; }
+    .tile.is-hero { grid-column: span 2; grid-row: span 2; }
+  }
+  @media (max-width: 720px) {
+    .gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .quickbox input { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<div id="mockTopbar"></div>
+
+<main class="mock-canvas">
+  <div class="page-title">
+    <div>
+      <h1>갤러리 우선 <span class="dim" style="font-size:12px;font-weight:400">Collections First</span></h1>
+      <p>이 앱을 여는 이유가 “무엇을 모았는지 보는 것”이라면 홈도 그래야 한다. 최근 수집을 주인공으로 두고,
+         운영 정보는 상단 한 줄과 하단 접이식 시트로 내린다.</p>
+    </div>
+    <div class="stamp" id="stamp"></div>
+  </div>
+
+  <section class="hero-bar">
+    <div class="chips" id="heroChips"></div>
+    <span class="spacer"></span>
+    <div class="quickbox">
+      <input type="url" id="quickInput" placeholder="URL 즉시 수집 (DB 미등록)">
+      <button class="btn is-primary" type="button" id="quickBtn">수집</button>
+    </div>
+  </section>
+
+  <section class="stat-row" id="statRow"></section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <div class="gallery-head">
+        <h2>최근 수집 <span class="panel-sub" id="gallerySub">—</span></h2>
+        <div class="site-filters" id="siteFilters"></div>
+      </div>
+      <span class="chip is-mute" id="sortChip">최근 파일 순</span>
+    </div>
+    <div class="gallery" id="gallery"></div>
+  </section>
+
+  <details class="mock-notes">
+    <summary>운영 상세 (펼치면 큐 · 쿼터 · 프로파일 · 알림)</summary>
+    <div class="ops-grid">
+      <div class="panel is-flat">
+        <div class="panel-head"><h2>실행 중</h2><span class="chip is-mute" id="runChip"></span></div>
+        <div id="runMini"></div>
+      </div>
+      <div class="panel is-flat">
+        <div class="panel-head"><h2>사이트 슬롯 · 쿼터</h2><span class="chip is-mute">전체 8</span></div>
+        <div id="quotaMini"></div>
+      </div>
+      <div class="panel is-flat">
+        <div class="panel-head"><h2>프로파일</h2><span class="chip is-mute" id="profileChip"></span></div>
+        <div id="profileMini"></div>
+      </div>
+      <div class="panel is-flat">
+        <div class="panel-head"><h2>알림</h2><span class="chip is-warn" id="alertChip"></span></div>
+        <div id="alertMini"></div>
+      </div>
+    </div>
+  </details>
+
+  <details class="mock-notes">
+    <summary>설계 메모 · 03 갤러리 우선</summary>
+    <div class="notes-grid">
+      <div>
+        <h3>왜 이렇게</h3>
+        <ul>
+          <li>현재 홈의 “핫 갤러리”는 화면 맨 아래 한 줄 스트립이라 사실상 보이지 않는다.</li>
+          <li>게시물 추천 탭이 이미 색인 6.6만 건을 갖고 있다. 홈은 “방금 들어온 것”만 크게 보여주면 된다.</li>
+          <li>운영 정보는 지우지 않고 아래 시트로 내려 필요할 때만 펼친다.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>필요 데이터</h3>
+        <ul>
+          <li><code>/api/dashboard/live</code> — hot_picks(12), queue, profiles, recent_alerts</li>
+          <li><code>/api/sources/{id}/thumbnail</code> — 타일 이미지(실패 시 빈 타일)</li>
+          <li><code>/api/recommendations/status</code> — 색인 수</li>
+          <li>사이트 필터를 위해 <code>hot_picks</code>에 site 필드가 이미 포함됨</li>
+        </ul>
+      </div>
+      <div>
+        <h3>트레이드오프</h3>
+        <ul>
+          <li>+ 앱의 정체성이 화면에 드러난다. 첫인상이 가장 좋다.</li>
+          <li>− 동영상 게시물은 썸네일이 비어 빈 타일이 된다(포스터 프레임 생성 필요).</li>
+          <li>− 장애 대응은 한 단계 더 들어가야 한다. 소스 운영은 DB/로그 탭으로 보낸다.</li>
+        </ul>
+      </div>
+    </div>
+  </details>
+</main>
+
+<script src="mock.js?v=1"></script>
+<script>
+MOCK.ready("03", function (data) {
+  var dash = data.dashboard || {};
+  var sched = data.scheduler || {};
+  var byId = MOCK.byId(data);
+  var picks = dash.hot_picks || [];
+  var queue = dash.queue || [];
+  var sites = sched.siteConcurrency || {};
+  var siteRunning = sched.siteRunning || {};
+  var next = dash.next || [];
+
+  document.getElementById("stamp").innerHTML = MOCK.stamp(data);
+
+  // ---------------------------------------------------------------- chips
+  var watcher = dash.watcher || {};
+  document.getElementById("heroChips").innerHTML =
+    '<span class="chip ' + ((dash.scheduler || {}).enabled ? "is-accent" : "is-mute") + '">' +
+      '<i class="dot live"></i>스케줄러 <b>' + ((dash.scheduler || {}).enabled ? "ON" : "OFF") + '</b></span>' +
+    '<span class="chip">동시 <b>' + ((dash.scheduler || {}).running || 0) + '/' +
+      ((dash.scheduler || {}).maxConcurrency || 0) + '</b></span>' +
+    '<span class="chip">감시자 <b>' + (watcher.running ? "ON" : "OFF") + '</b></span>' +
+    '<span class="chip ' + (dash.unresolved_errors ? "is-danger" : "is-ok") + '">미해결 <b>' +
+      (dash.unresolved_errors || 0) + '</b></span>';
+
+  // ------------------------------------------------------------- stat row
+  var trend = dash.trend || {};
+  var daily = (trend.daily || []).filter(function (row) { return row.count > 0; });
+  var todayCount = daily.length ? daily[daily.length - 1].count : 0;
+  var recommend = data.recommend || {};
+  var first = next[0];
+
+  document.getElementById("statRow").innerHTML =
+    '<article class="stat"><div class="k">오늘 수집</div><div class="v">' + MOCK.num(todayCount) +
+      '</div><div class="m">최근 30일 값 있는 날 ' + daily.length + '일</div></article>' +
+    '<article class="stat"><div class="k">색인 게시물</div><div class="v">' + MOCK.num(recommend.indexed_posts || 0) +
+      '</div><div class="m">소스 ' + (recommend.indexed_sources || 0) + '개 · 최근 창 ' +
+      MOCK.num(recommend.window_posts || 0) + '건</div></article>' +
+    '<article class="stat"><div class="k">수집 소스</div><div class="v">' + MOCK.num(data.sources.length) +
+      '</div><div class="m">자동 ' + (dash.active_sources || 0) + ' · 수동 ' + (dash.manual_sources || 0) + '</div></article>' +
+    '<article class="stat"><div class="k">다음 수집</div><div class="v">' +
+      (first ? MOCK.dur(first.due_in) : "—") + '</div><div class="m">' +
+      (first ? MOCK.esc(first.name) + " · " + MOCK.esc(first.label || "고정 주기") : "예약 없음") + '</div></article>';
+
+  // ----------------------------------------------------------- gallery
+  var sitesInPicks = [];
+  picks.forEach(function (pick) {
+    if (pick.site && sitesInPicks.indexOf(pick.site) === -1) {
+      sitesInPicks.push(pick.site);
+    }
+  });
+
+  var activeSite = "all";
+  document.getElementById("siteFilters").innerHTML =
+    '<button class="site-filter is-on" type="button" data-site="all">전체 ' + picks.length + '</button>' +
+    sitesInPicks.map(function (site) {
+      var count = picks.filter(function (pick) { return pick.site === site; }).length;
+      return '<button class="site-filter" type="button" data-site="' + MOCK.esc(site) + '">' +
+        MOCK.esc(site) + ' ' + count + '</button>';
+    }).join("");
+
+  function renderGallery() {
+    var rows = picks.filter(function (pick) {
+      return activeSite === "all" || pick.site === activeSite;
+    });
+    document.getElementById("gallery").innerHTML = rows.map(function (pick, index) {
+      return '<a class="tile' + (index === 0 && activeSite === "all" ? " is-hero" : "") +
+        '" href="#" title="' + MOCK.esc(pick.name || "") + '">' +
+        MOCK.thumb(pick.source_id, pick.name) +
+        '<span class="corner">' + MOCK.esc(pick.site || "") + '</span>' +
+        '<span class="overlay"><span class="who">' +
+          '<span class="nm">' + MOCK.esc(pick.name || "이름 없음") + '</span>' +
+          '<span class="meta">' + MOCK.esc(MOCK.clock(pick.recent_file_mtime)) + ' · ' +
+            MOCK.num(pick.history_count || 0) + '회 수집</span>' +
+        '</span><span class="count-badge">' + MOCK.num(pick.image_count || 0) + '개</span></span>' +
+        '</a>';
+    }).join("") || '<div class="empty">표시할 최근 수집이 없습니다.</div>';
+    document.getElementById("gallerySub").textContent = rows.length + "개 소스 · 최근 파일 순";
+  }
+
+  document.getElementById("siteFilters").addEventListener("click", function (event) {
+    var button = event.target.closest("[data-site]");
+    if (!button) {
+      return;
+    }
+    activeSite = button.getAttribute("data-site");
+    Array.prototype.forEach.call(this.children, function (child) {
+      child.classList.toggle("is-on", child === button);
+    });
+    renderGallery();
+  });
+
+  renderGallery();
+
+  // -------------------------------------------------------------- ops
+  document.getElementById("runChip").textContent = queue.length + "건 실행";
+  document.getElementById("runMini").innerHTML = queue.map(function (item) {
+    var source = byId[item.id] || {};
+    return '<div class="row">' + MOCK.siteChip(source.site || "") +
+      '<span class="grow name">' + MOCK.esc(item.name) + '</span>' +
+      '<span class="num tiny">' + (item.downloaded || 0) + '개</span></div>';
+  }).join("") || '<div class="empty">실행 중 없음</div>';
+
+  var quotas = (data.egress || []).slice().sort(function (a, b) {
+    return (b.usage_ratio || 0) - (a.usage_ratio || 0);
+  }).slice(0, 4);
+  var slotRows = Object.keys(sites).map(function (site) {
+    return '<div class="row"><span class="grow">' + MOCK.siteChip(site) + '</span>' +
+      '<span class="num tiny">' + (siteRunning[site] || 0) + '/' + sites[site] + '</span></div>';
+  }).join("");
+  document.getElementById("quotaMini").innerHTML = slotRows + quotas.map(function (quota) {
+    return '<div class="row"><span class="grow">' + MOCK.siteChip(quota.site) + '</span>' +
+      '<span class="num tiny">' + (quota.usage || 0) + '/' + (quota.capacity || 0) + '</span></div>';
+  }).join("");
+
+  var cooling = (dash.profiles || []).filter(function (p) { return p.in_cooldown; });
+  document.getElementById("profileChip").textContent = (data.profile_count || 0) + "개";
+  document.getElementById("profileMini").innerHTML = cooling.map(function (profile) {
+    return '<div class="row"><span class="grow"><span class="name">' + MOCK.esc(profile.name) + '</span> ' +
+      '<span class="dim tiny">' + MOCK.esc(profile.site) + '</span></span>' +
+      '<span class="chip is-warn">' + MOCK.dur(profile.cooldown_seconds) + ' 남음</span></div>';
+  }).join("") || '<div class="empty">쿨다운 중인 프로파일 없음</div>';
+
+  var alerts = dash.recent_alerts || [];
+  document.getElementById("alertChip").textContent = alerts.length + "건";
+  document.getElementById("alertMini").innerHTML = alerts.slice(0, 4).map(function (alert) {
+    var context = alert.context || {};
+    return '<div class="row"><i class="dot warn"></i><span class="grow"><span class="name">' +
+      MOCK.esc(context.name || "소스") + '</span> <span class="dim tiny">' +
+      MOCK.esc(String(alert.message || "").replace(/^소스 중지 · /, "").slice(0, 46)) + '</span></span></div>';
+  }).join("") || '<div class="empty">알림 없음</div>';
+});
+</script>
+</body>
+</html>
