@@ -56,6 +56,7 @@ def _write_record(
     comments=(),
     comment_total=None,
     date="2025-01-02T03:04:05",
+    dislike=None,
 ):
     folder = post_view.records_directory(directory)
     os.makedirs(folder, exist_ok=True)
@@ -74,6 +75,8 @@ def _write_record(
         "comments": list(comments),
         "collected_at": "2025-01-02T03:05:00",
     }
+    if dislike is not None:
+        record["dislike"] = dislike
     path = os.path.join(folder, "%s-%s.json" % (board, post_id))
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(record, handle, ensure_ascii=False)
@@ -177,6 +180,17 @@ def test_record_detail_returns_body_and_comments(tmp_path):
     assert detail["comment_total"] == 9
     assert [item["no"] for item in detail["comments"]] == ["1", "2"]
     assert detail["comments"][1]["deleted"] is True
+
+
+def test_record_detail_passes_dislike_through(tmp_path):
+    """비추천 수는 갤러리가 보여 줄 때만 기록에 있다. 없으면 화면에서 빼야 하므로 None 이다."""
+    _write_record(tmp_path, 78, title="비추 있는 글", dislike=197)
+    _write_record(tmp_path, 79, title="비추 없는 글")
+
+    detail = post_view.record_detail(_target(tmp_path), 78)
+
+    assert detail["dislike"] == 197
+    assert post_view.record_detail(_target(tmp_path), 79)["dislike"] is None
 
 
 def test_record_detail_missing_post_is_none(tmp_path):

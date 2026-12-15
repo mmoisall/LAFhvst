@@ -533,6 +533,58 @@ def _cell(row: str, class_name: str) -> str:
     return _text(match.group(1)) if match else ""
 
 
+def _tag_text(page: str, class_name: str) -> str:
+    """`class` 에 `class_name` 이 든 **아무 태그**의 글자.
+
+    목록 행은 `<td class="gall_count">` 이지만 게시물 페이지는 `<span class="gall_count">`
+    로 준다. `_cell` 은 `<td>` 만 보므로 게시물 페이지의 조회·추천을 놓쳤고, 그래서 글 단위
+    기록의 조회·추천이 전부 0 이었다.
+    """
+    match = re.search(
+        r'<(?P<tag>[a-zA-Z]+)[^>]*class="[^"]*\b%s\b[^"]*"[^>]*>(?P<inner>.*?)</(?P=tag)>'
+        % re.escape(class_name),
+        page or "",
+        re.S,
+    )
+    return _text(match.group("inner")) if match else ""
+
+
+def _view_views(page: str) -> int:
+    """게시물 페이지의 조회수.
+
+    상단 요약은 `조회 803` 처럼 라벨이 붙는다. 같은 클래스가 아래 관련 글 목록에도 숫자만
+    달고 나오므로, 라벨이 있는 칸을 먼저 찾아 다른 글의 조회수를 집지 않게 한다.
+    """
+    labeled = re.search(r'class="[^"]*\bgall_count\b[^"]*"[^>]*>\s*조회\s*([\d,]+)', page or "")
+    if labeled:
+        return _int(labeled.group(1))
+    return _int(_tag_text(page, "gall_count"))
+
+
+def vote_counts(page: str) -> dict:
+    """게시물 페이지의 추천·비추천 수 → `{"up", "down"}`.
+
+    투표 상자의 실제 값은 `id="recommend_view_up_<번호>"`·`id="recommend_view_down_<번호>"`
+    이고, 상단 요약은 `<span class="gall_reply_num">추천 31</span>` 이다.
+
+    비추천 칸은 일반 갤러리에만 있고 마이너 갤러리 응답에는 아예 없다. 그때 0 을 넣으면
+    "비추 0" 이라는 거짓 정보가 되므로 `down` 은 **None** 으로 남긴다.
+    """
+    text = page or ""
+    up = None
+    down = None
+    for match in re.finditer(r'id="recommend_view_(up|down)_\d+"[^>]*>([^<]*)<', text):
+        value = _int(match.group(2))
+        if match.group(1) == "up" and up is None:
+            up = value
+        elif match.group(1) == "down" and down is None:
+            down = value
+    if up is None:
+        summary = _tag_text(text, "gall_reply_num")
+        up = _int(summary) if summary else 0
+    return {"up": up or 0, "down": down}
+
+
 def _attachment_name(url: str, label: str) -> str:
     """첨부의 **원본 파일명**.
 
@@ -646,6 +698,7 @@ def parse_view_page(page: str) -> dict:
         if url not in inline:
             inline.append(url)
 
+    votes = vote_counts(page)
     return {
         "title": title,
         "posted": _parse_day(date_value),
@@ -653,8 +706,10 @@ def parse_view_page(page: str) -> dict:
         "uid": _attr(attributes, "data-uid"),
         "ip": _attr(attributes, "data-ip"),
         "body": body,
-        "views": _int(_cell(page, "gall_count")),
-        "recommend": _int(_cell(page, "gall_recommend")),
+        "views": _view_views(page),
+        "recommend": votes["up"],
+        # 마이너 갤러리 응답에는 비추천 칸이 없다. 0 이 아니라 None 이다.
+        "dislike": votes["down"],
         "attachments": attachments,
         "inline": inline,
     }
@@ -1295,6 +1350,8 @@ def write_post_file(
         "date": posted.isoformat() if posted else None,
         "views": max(detail.get("views") or 0, post.get("views") or 0),
         "recommend": max(detail.get("recommend") or 0, post.get("recommend") or 0),
+        # 비추천 수를 보여 주지 않는 갤러리(마이너 갤러리)는 0 이 아니라 null 로 남긴다.
+        "dislike": detail.get("dislike"),
         "body": body,
         "comment_total": max((comments or {}).get("total") or 0, len(items)),
         "comments": items,
@@ -2001,6 +2058,7 @@ def collect_post(
         "views": detail["views"],
         "comments": 0,
         "recommend": detail["recommend"],
+        "dislike": detail.get("dislike"),
         "type": "",
     }
     # 게시물 단건은 목록 행이 없어 댓글 수를 모른다. 한 건뿐이므로 언제나 확인한다.

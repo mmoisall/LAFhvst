@@ -1122,41 +1122,49 @@
     if (refresh) {
       refresh.addEventListener("click", refreshSourceStatuses);
     }
-    var list = document.getElementById("sourceStatusList");
-    if (list) {
-      list.addEventListener("change", function (event) {
-        var select = event.target.closest("select[data-source-status-id]");
-        if (select) {
-          applySourceStatus(select);
-        }
-      });
-      list.addEventListener("click", function (event) {
-        var reveal = event.target.closest("button[data-source-reveal]");
-        if (reveal) {
-          openSourceLocation(reveal);
-          return;
-        }
-        var locate = event.target.closest("button[data-source-locate]");
-        if (locate) {
-          locateSourceInDb(locate);
-          return;
-        }
-        var confirmBtn = event.target.closest("button[data-source-confirm]");
-        if (confirmBtn) {
-          confirmSource(confirmBtn);
-          return;
-        }
-        var undoBtn = event.target.closest("button[data-source-unconfirm]");
-        if (undoBtn) {
-          undoConfirmSource(undoBtn);
-          return;
-        }
-        var archiveBtn = event.target.closest("button[data-source-archive]");
-        if (archiveBtn) {
-          archiveSource(archiveBtn);
-        }
-      });
-    }
+    // 확인필요·확인완료는 서로 다른 목록 엘리먼트라 위임을 양쪽에 붙인다. 한쪽에만
+    // 붙이면 확인완료 묶음의 '되돌리기'·'휴지통으로'·상태 select 가 눌러도 무반응이다.
+    ["sourceStatusList", "sourceConfirmedList"].forEach(function (id) {
+      var list = document.getElementById(id);
+      if (list) {
+        bindStatusRowEvents(list);
+      }
+    });
+  }
+
+  function bindStatusRowEvents(list) {
+    list.addEventListener("change", function (event) {
+      var select = event.target.closest("select[data-source-status-id]");
+      if (select) {
+        applySourceStatus(select);
+      }
+    });
+    list.addEventListener("click", function (event) {
+      var reveal = event.target.closest("button[data-source-reveal]");
+      if (reveal) {
+        openSourceLocation(reveal);
+        return;
+      }
+      var locate = event.target.closest("button[data-source-locate]");
+      if (locate) {
+        locateSourceInDb(locate);
+        return;
+      }
+      var confirmBtn = event.target.closest("button[data-source-confirm]");
+      if (confirmBtn) {
+        confirmSource(confirmBtn);
+        return;
+      }
+      var undoBtn = event.target.closest("button[data-source-unconfirm]");
+      if (undoBtn) {
+        undoConfirmSource(undoBtn);
+        return;
+      }
+      var archiveBtn = event.target.closest("button[data-source-archive]");
+      if (archiveBtn) {
+        archiveSource(archiveBtn);
+      }
+    });
   }
 
   function bindNotifyTools() {

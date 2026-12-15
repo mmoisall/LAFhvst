@@ -58,6 +58,39 @@ VIEW_PAGE = """
 """
 
 
+VIEW_PAGE_MINOR = """
+<article>
+  <div class="gallview_head">
+    <div class="gall_writer ub-writer" data-nick="어스름빛" data-uid="fer1597" data-ip="">
+    <span class="gall_date" title="2026-12-13 07:31:11">2026.12.13 07:31:11</span>
+    <div class="fr">
+      <span class="gall_scrap"><button class="sp_scrap viewscrap">스크랩</button></span>
+      <span class="gall_count">조회 803</span>
+      <span class="gall_reply_num">추천 31</span>
+      <span class="gall_comment"><a href="#focus_cmt">댓글 13</a></span>
+    </div>
+  </div>
+  <div class="write_div" style="overflow:hidden;"><p>본문</p></div>
+</article>
+"""
+
+# 일반 갤러리 응답에는 투표 상자에 비추천 칸이 있다. 마이너 갤러리 응답에는 그 칸 자체가 없다.
+VIEW_PAGE_REGULAR = """
+<article>
+  <div class="gall_writer ub-writer" data-nick="운영자" data-uid="" data-ip="">
+  <span class="gall_date" title="2020-09-28 17:55:48">2020.09.28 17:55:48</span>
+  <span class="gall_count">조회 62048</span>
+  <span class="gall_reply_num">추천 77</span>
+  <div class="write_div"><p>본문</p></div>
+  <div class="btn_recommend_box">
+    <p class="up_num font_red" id="recommend_view_up_1476608">77</p>
+    <p class="sup_num"><span class="font_blue smallnum" id="recommend_view_up_fix_1476608">25</span></p>
+    <p class="down_num" id="recommend_view_down_1476608">197</p>
+  </div>
+</article>
+"""
+
+
 class FakeResponse:
     def __init__(self, url, status=200, text="", content=b"", headers=None):
         self.url = url
@@ -147,6 +180,35 @@ def test_parse_view_page_skips_scripts_and_nested_divs():
     assert page["body"] == "본문 첫 줄"
     assert "OutLink" not in page["body"]
     assert page["inline"] == ["https://dcimg6.dcinside.co.kr/viewimage.php?id=abc&no=1"]
+
+
+def test_parse_view_page_reads_views_and_recommend():
+    """게시물 페이지는 조회·추천을 `<span>` 으로 준다. `<td>` 만 보던 파서가 놓쳐서
+    글 단위 기록의 조회·추천이 전부 0 으로 남았다."""
+    page = dcinside.parse_view_page(VIEW_PAGE_MINOR)
+    assert page["views"] == 803
+    assert page["recommend"] == 31
+
+
+def test_parse_view_page_dislike_none_when_gallery_hides_it():
+    """마이너 갤러리 응답에는 비추천 칸이 없다. 0 은 '비추 0' 이라는 거짓 정보라 None 이다."""
+    page = dcinside.parse_view_page(VIEW_PAGE_MINOR)
+    assert page["dislike"] is None
+
+
+def test_parse_view_page_reads_dislike_from_vote_box():
+    page = dcinside.parse_view_page(VIEW_PAGE_REGULAR)
+    # 고정닉 추천 수(`recommend_view_up_fix_`)가 아니라 투표 상자의 전체 값이다.
+    assert page["recommend"] == 77
+    assert page["dislike"] == 197
+
+
+def test_parse_view_page_ignores_count_cells_of_other_lists():
+    """게시물 페이지 아래 관련 글 목록에도 `gall_count` 칸이 있다. 상단 요약(`조회 803`)을
+    먼저 찾지 않으면 다른 글의 조회수를 집는다."""
+    html = '<table><tr><td class="gall_count">99999</td><td class="gall_recommend">-</td></tr></table>'
+    page = dcinside.parse_view_page(html + VIEW_PAGE_MINOR)
+    assert page["views"] == 803
 
 
 def test_build_filename_parses_back_with_app_convention():

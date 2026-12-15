@@ -227,6 +227,9 @@
         "<div><dt>게시일</dt><dd>" + esc(fmtDate(detail.date)) + "</dd></div>" +
         "<div><dt>조회</dt><dd>" + esc(detail.views || 0) + "</dd></div>" +
         "<div><dt>추천</dt><dd>" + esc(detail.recommend || 0) + "</dd></div>" +
+        (detail.dislike === null || detail.dislike === undefined
+          ? ""
+          : "<div><dt>비추</dt><dd>" + esc(detail.dislike) + "</dd></div>") +
         "<div><dt>댓글</dt><dd>" + esc(detail.comment_total || 0) + "</dd></div>" +
         "<div><dt>수집</dt><dd>" + esc(fmtDate(detail.collected_at)) + "</dd></div>" +
       "</dl>" +

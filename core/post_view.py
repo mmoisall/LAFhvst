@@ -128,6 +128,12 @@ def _comments(record: dict) -> list[dict]:
     return [item for item in (record.get("comments") or []) if isinstance(item, dict)]
 
 
+def _dislike(record: dict) -> int | None:
+    """비추천 수. 갤러리가 그 칸을 보여 주지 않으면 기록에 null 로 남는다(0 이 아니다)."""
+    value = record.get("dislike")
+    return None if value is None else int(value or 0)
+
+
 def _preview(body: str, limit: int = 120) -> str:
     text = " ".join(str(body or "").split())
     return text[:limit] + ("…" if len(text) > limit else "")
@@ -149,6 +155,7 @@ def _summary(target: dict, path: str, record: dict) -> dict:
         "date": str(record.get("date") or ""),
         "views": int(record.get("views") or 0),
         "recommend": int(record.get("recommend") or 0),
+        "dislike": _dislike(record),
         "comment_total": int(record.get("comment_total") or 0),
         "comments_collected": len(comments),
         "collected_at": str(record.get("collected_at") or ""),
@@ -245,6 +252,7 @@ def record_detail(target: dict, post_id) -> dict | None:
         "date": str(record.get("date") or ""),
         "views": int(record.get("views") or 0),
         "recommend": int(record.get("recommend") or 0),
+        "dislike": _dislike(record),
         "comment_total": int(record.get("comment_total") or 0),
         "collected_at": str(record.get("collected_at") or ""),
         "post_url": str(record.get("post_url") or ""),

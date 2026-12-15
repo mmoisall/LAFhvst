@@ -453,6 +453,15 @@
     return item && item.type === "source" && item.confirmed_at ? " confirmed-row" : "";
   }
 
+  // 배지는 이름 칸 끝에 붙어 긴 URL 뒤로 밀리면 잘린다. 회색만 보고 이유를 알 수
+  // 없으니 행 자체에도 같은 설명을 달아 둔다(마우스를 올리면 읽힌다).
+  function confirmedTitle(item) {
+    if (!item || item.type !== "source" || !item.confirmed_at) {
+      return "";
+    }
+    return ' title="확인완료 — 설정의 종료 소스 목록에서 확인완료로 옮긴 소스입니다(수집은 그대로 중단)"';
+  }
+
   // 감사(core/post_audit)가 감지한 "원격 소실" 건수. 삭제가 아니라 원격 목록에서
   // 사라졌다는 뜻이므로 문구도 "원격 소실"로 쓴다(비공개·밴과 구분할 수 없다).
   function missingBadge(item) {
@@ -924,7 +933,8 @@
     }).map(function (columnKey) {
       return cellHtml(item, columnKey);
     }).join("");
-    return '<tr class="db-item ' + item.type + '-row' + selected + confirmedCls(item) + '" data-key="' + key +
+    return '<tr class="db-item ' + item.type + '-row' + selected + confirmedCls(item) + '"' +
+      confirmedTitle(item) + ' data-key="' + key +
       '" data-type="' + item.type + '" data-id="' + item.id + '">' +
       '<td class="col-seq">' + (index + 1) + "</td>" + cells +
       '<td class="col-filler"></td>' + actionHtml(item) + "</tr>";
@@ -956,7 +966,8 @@
     var selected = state.selection[key] ? " selected-row" : "";
     var typeIcon = item.type === "folder" ? "📁" : siteChipHtml(item.site, item.url);
     var handle = state.manualOrder ? '<span class="drag-handle" title="드래그로 순서 변경">⠿</span>' : "";
-    return '<article class="db-grid-card db-item' + selected + confirmedCls(item) + '" data-key="' + key +
+    return '<article class="db-grid-card db-item' + selected + confirmedCls(item) + '"' +
+      confirmedTitle(item) + ' data-key="' + key +
       '" data-type="' + item.type + '" data-id="' + item.id + '">' +
       '<div class="db-card-head">' + handle +
         '<span class="seq-badge">#' + (index + 1) + "</span>" +
@@ -977,7 +988,8 @@
     var selected = state.selection[key] ? " selected-row" : "";
     var typeIcon = item.type === "folder" ? "📁" : siteChipHtml(item.site, item.url);
     var handle = state.manualOrder ? '<span class="drag-handle" title="드래그로 순서 변경">⠿</span>' : "";
-    return '<div class="db-compact-row db-item' + selected + confirmedCls(item) + '" data-key="' + key +
+    return '<div class="db-compact-row db-item' + selected + confirmedCls(item) + '"' +
+      confirmedTitle(item) + ' data-key="' + key +
       '" data-type="' + item.type + '" data-id="' + item.id + '">' + handle +
       '<span class="seq-badge">#' + (index + 1) + "</span>" +
       '<span class="id-badge">' + escapeHtml(item.id) + "</span>" +

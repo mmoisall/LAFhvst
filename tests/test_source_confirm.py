@@ -154,6 +154,26 @@ def test_db_explorer_greys_out_confirmed_sources():
     assert 'status-badge status-confirmed' in script
     # 표·카드·압축 행 세 가지 렌더 경로 모두에 붙어야 한다.
     assert script.count("confirmedCls(item)") >= 3
+    # 배지는 이름 칸 끝이라 긴 URL 뒤에서 잘린다 — 회색만 보고 이유를 알 수 없으므로
+    # 행 자체에도 같은 설명을 단다(세 경로 모두).
+    assert script.count("confirmedTitle(item)") >= 3
     style = _read("css", "style.css")
     assert ".db-item.confirmed-row {" in style
     assert ".status-confirmed {" in style
+
+
+def test_both_lists_get_the_row_event_delegation():
+    """확인필요·확인완료는 서로 다른 목록 엘리먼트다.
+
+    위임을 `sourceStatusList` 에만 붙이면 확인완료 묶음의 '되돌리기'·'휴지통으로'·
+    상태 select 가 눌러도 무반응이 된다(실제로 그렇게 새고 있었다).
+    """
+    script = _read("js", "app.js")
+    binding = _between(script, "function bindSourceStatusTools(", "function bindStatusRowEvents(")
+    assert '"sourceStatusList"' in binding
+    assert '"sourceConfirmedList"' in binding
+    delegated = _between(script, "function bindStatusRowEvents(", "function bindNotifyTools(")
+    assert 'addEventListener("click"' in delegated
+    assert 'addEventListener("change"' in delegated
+    assert 'button[data-source-unconfirm]' in delegated
+    assert 'button[data-source-archive]' in delegated
