@@ -1,10 +1,11 @@
 """사이트·키 <-> URL 상호 변환.
 
 기존 hvst 프로젝트(hvstURL.py)의 url_templates/site_pattern 로직을 이식·확장.
-사이트 이름은 gallery-dl 카테고리와 정렬한다. (표준 라이브러리 re만 사용)
+사이트 이름은 gallery-dl 카테고리와 정렬한다. (표준 라이브러리만 사용)
 """
 
 import re
+from urllib.parse import urlparse
 
 URL_TEMPLATES: dict[str, list[str]] = {
     "twitter": [
@@ -46,6 +47,10 @@ URL_TEMPLATES: dict[str, list[str]] = {
         "https://pawchive.pw/{key}",
         "https://kemono.cr/{key}",
     ],
+    # 디시인사이드는 갤러리 ID가 키다. 마이너 갤러리는 `/mgallery/board/lists/`지만
+    # `/board/lists/`로 요청해도 디시가 리다이렉트하므로 짧은 쪽을 정식 URL로 둔다.
+    # 검색·갤로그 주소는 키로 표현되지 않으므로 소스에 붙여넣은 URL을 그대로 쓴다.
+    "dcinside": ["https://gall.dcinside.com/board/lists/?id={key}"],
 }
 
 SITE_PATTERNS: dict[str, list[str]] = {
@@ -70,6 +75,7 @@ SITE_PATTERNS: dict[str, list[str]] = {
     "fanbox": ["fanbox.cc"],
     "nijie": ["nijie.info"],
     "kemono": ["pawchive.pw", "pawchive.st", "kemono.cr", "kemono.su", "kemono.party"],
+    "dcinside": ["gall.dcinside.com", "gallog.dcinside.com", "m.dcinside.com"],
 }
 
 SITE_HOME_URLS: dict[str, str] = {
@@ -94,6 +100,7 @@ SITE_HOME_URLS: dict[str, str] = {
     "fanbox": "https://www.fanbox.cc",
     "nijie": "https://nijie.info",
     "kemono": "https://pawchive.pw",
+    "dcinside": "https://gall.dcinside.com",
 }
 
 SITE_ALIASES: dict[str, str] = {
@@ -110,6 +117,9 @@ SITE_ALIASES: dict[str, str] = {
     "pawchive.st": "kemono",
     "r34": "rule34",
     "rule34.xxx": "rule34",
+    "dcinside.com": "dcinside",
+    "gall.dcinside.com": "dcinside",
+    "gallog.dcinside.com": "dcinside",
 }
 
 # 앱의 site 값과 gallery-dl 추출기 카테고리가 다른 경우의 대응.
@@ -120,7 +130,35 @@ GDL_CATEGORIES: dict[str, list[str]] = {
     "kemono": ["pawchive", "kemono"],
 }
 
+# 디시인사이드 갤로그 키 접두. 갤로그는 갤러리 ID 대신 사용자 ID가 식별자다.
+DCI_GALLOG_PREFIX = "gallog/"
+
 supported_sites = list(URL_TEMPLATES.keys())
+
+
+def _dcinside_key(url) -> str | None:
+    """디시 주소 → 키.
+
+    갤러리·검색·게시물 주소는 갤러리 ID(`id=` 또는 모바일 경로)가 키다. 갤로그는
+    갤러리 하나가 대상이 아니므로 사용자 ID를 `gallog/<uid>` 로 적는다.
+    """
+    text = (url or "").strip()
+    if not text:
+        return None
+    parsed = urlparse(text if "//" in text else "https://" + text)
+    host = (parsed.netloc or "").lower()
+    segments = [part for part in (parsed.path or "").split("/") if part]
+    if host.startswith("gallog."):
+        return DCI_GALLOG_PREFIX + segments[0] if segments else None
+    if host.startswith("m.") and len(segments) >= 2 and segments[0] in (
+        "board",
+        "mini",
+        "mgallery",
+        "person",
+    ):
+        return segments[1]
+    match = re.search(r"[?&]id=([A-Za-z0-9_]+)", text)
+    return match.group(1) if match else None
 
 
 def normalize_site(site) -> str:
@@ -184,6 +222,10 @@ def make_url(site, key) -> str | None:
         return None
     if not key:
         return site_home_url(site)
+    if site == "dcinside" and key.startswith(DCI_GALLOG_PREFIX):
+        uid = key[len(DCI_GALLOG_PREFIX) :].strip()
+        if uid:
+            return "https://gallog.dcinside.com/{uid}/posting".format(uid=uid)
     templates = URL_TEMPLATES.get(site)
     if not templates:
         return site_home_url(site)
@@ -205,6 +247,8 @@ def make_url(site, key) -> str | None:
 
 
 def _extract_key(site: str, url: str) -> str | None:
+    if site == "dcinside":
+        return _dcinside_key(url)
     for template in URL_TEMPLATES.get(site, []):
         pattern = re.escape(template)
         pattern = pattern.replace(r"\{any\}", r"[^/]+")
