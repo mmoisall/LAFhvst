@@ -1,3 +1,39 @@
+## 하이라이트 (v0.2.1)
+
+### 대체경로(alt/cmb) 루트 설정
+
+- 설정 → **대체경로 루트 (alt/cmb)** 카드에서 `alt 루트`·`cmb 루트`를 직접 지정할 수 있습니다.
+  루트를 지정하면 아이템의 alt/cmb 값이 다음처럼 해석됩니다.
+  - `default` → `<루트>\<아이템 이름>\하위...`
+  - `dup` → `<루트>\dup\하위...`
+  - `D:\special` 같은 절대 경로 → 그 경로
+  - 비움 → 예전 규칙 그대로(`<원본 폴더>_alt` / `_cmb`, 루트 무시)
+- 아이템 이름을 바꾸면 `default` 대상 폴더만 새 이름으로 따라 옮겨집니다(상대·절대 경로는 고정 위치).
+
+### 갤러리 게시물 지표
+
+- 게시물 페이지의 조회·추천이 전부 `0` 으로 남던 파싱 버그를 고쳤습니다. 상단 요약이 `<td>` 가 아니라
+  `<span>` 으로 오는 응답을 `<td>` 만 찾던 파서가 놓치고 있었습니다.
+- 비추천 수를 함께 수집·표시합니다. 그 칸을 주지 않는 갤러리(마이너 갤러리)는 `비추 0` 이라는 거짓
+  정보를 만들지 않고 칸을 생략합니다.
+
+### UI 수정
+
+- 확인완료 묶음의 `되돌리기`·`휴지통으로`·상태 변경이 눌러도 무반응이던 문제를 고쳤습니다
+  (행 이벤트 위임이 확인필요 목록에만 붙어 있었습니다).
+- DB 뷰의 확인완료 행에 이유 툴팁을 달았습니다. 배지가 긴 URL 뒤로 밀려 잘려도 회색 이유를 읽을 수 있습니다.
+
+### English summary
+
+- **Alt/combo roots are configurable**: `alt 루트` / `cmb 루트` in Settings. An item value of `default`
+  resolves to `<root>\<item name>`, a relative name to `<root>\<name>`, an absolute path to itself, and an
+  empty value keeps the legacy `<source>_alt` / `_cmb` folder.
+- **DCInside post metrics**: views/recommend were always 0 because the parser only matched `<td>` cells
+  while post pages use `<span>`. Fixed, and the dislike count is collected and shown only for galleries
+  that provide it.
+- Confirmed-source rows now respond to undo/trash/status changes again, and carry a tooltip explaining
+  the grey state.
+
 ## 하이라이트 (v0.2.0)
 
 ### 원격 제어 (신규)
