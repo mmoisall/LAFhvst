@@ -57,7 +57,7 @@
 // v64: db.js ?v=111(검색 디바운스) · home.js ?v=90(작은따옴표 이스케이프).
 // v65: 모달 6개에 role="dialog" aria-modal aria-labelledby 를 붙임(index.html 변경).
 // v66: 테마 12종(nord·dracula·gruvbox·ocean·sakura·solarized 추가) · CSS 토큰화 v17~v21
-//      (style.css ?v=104, themes.css ?v=85, theme.js ?v=85, recommend.css ?v=52).
+//      (style.css ?v=115, themes.css ?v=85, theme.js ?v=85, recommend.css ?v=52).
 var SHELL_CACHE = "lafhvst-shell-v66";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";

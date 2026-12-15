@@ -68,6 +68,41 @@ def test_source_status_url_reuses_db_helper():
     assert "DBExplorer.sourceUrl" in _read("js", "app.js")
 
 
+def _between(text: str, start: str, end: str) -> str:
+    """`start` 부터 `end` 직전까지 — 함수 본문만 떼어 낼 때 쓴다(줄바꿈 혼용 대응)."""
+    begin = text.index(start)
+    return text[begin:text.index(end, begin)]
+
+
+def test_row_buttons_follow_link_db_folder_order():
+    """행의 동작 버튼 순서는 링크 → DB 위치 → 폴더 열기로 고정한다(자리 찾기 비용 제거)."""
+    body = _between(_read("js", "app.js"), "function sourceStatusOpenButtons(", "function sourceStatusConfirmButton(")
+    assert body.index("링크 열기") < body.index("DB 위치") < body.index("폴더 열기")
+
+
+def test_row_confirm_archives_the_source_into_trash():
+    """'확인' 은 DELETE(휴지통 스냅샷 + DB 행 삭제)를 부르고, 열려 있는 휴지통 카드를 갱신한다."""
+    script = _read("js", "app.js")
+    assert 'data-source-confirm="' in script
+    assert 'aria-label="소스를 휴지통에 보관"' in script
+    assert "API.deleteSource" in script
+    # 실수로 누르면 목록에서 사라지므로 묻는다.
+    assert "window.confirm(question)" in script
+    assert "TrashPanel.refreshIfOpen" in script
+    assert "refreshIfOpen" in _read("js", "trash.js")
+
+
+def test_list_is_a_collapsed_dropdown_until_asked():
+    """설정 목록은 기본 접힘이고, 접힌 채로는 조회 요청을 만들지 않는다(휴지통 카드와 같은 규칙)."""
+    html = _read("index.html")
+    assert 'id="sourceStatusToggleBtn"' in html
+    assert 'aria-controls="sourceStatusBody"' in html
+    assert 'id="sourceStatusBody" class="hidden"' in html
+    script = _read("js", "app.js")
+    assert "if (!sourceStatusExpanded || !list || !window.API" in script
+    assert "toggleSourceStatuses" in script
+
+
 def _source_status_style_block(style: str) -> str:
     """`#sourceStatusList` 규칙 묶음만 잘라 낸다(다른 목록 규칙과 섞이지 않게)."""
     lines = style.splitlines()

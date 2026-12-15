@@ -81,7 +81,7 @@ def test_shell_asset_versions_are_bumped():
     """PWA 셸 캐시가 예전 스크립트를 계속 서빙하면 수정이 기기에 도달하지 않는다."""
     html = _read("index.html")
     for token in ("js/api.js?v=94", "js/db.js?v=111", "js/home.js?v=90",
-                  "js/modals.js?v=87", "js/app.js?v=92", "js/nav.js?v=87"):
+                  "js/modals.js?v=87", "js/app.js?v=94", "js/nav.js?v=87"):
         assert token in html, token
     recommend = _read("recommend.html")
     for token in ("js/api.js?v=94", "js/recommend.js?v=53"):
