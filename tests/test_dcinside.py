@@ -81,6 +81,13 @@ class FakeSession:
                 return response(url) if callable(response) else response
         return FakeResponse(url, status=404)
 
+    def post(self, url, data=None, headers=None, timeout=None, **kwargs):
+        self.calls.append({"url": url, "headers": headers or {}, "data": dict(data or {})})
+        for pattern, response in self.routes:
+            if pattern in url:
+                return response(url) if callable(response) else response
+        return FakeResponse(url, status=404)
+
     @property
     def cookies(self):
         return {}
@@ -263,7 +270,8 @@ def test_collect_downloads_with_referer_and_writes_metadata(tmp_path, monkeypatc
     downloads = [call for call in session.calls if "download.php" in call["url"]]
     assert downloads and all("no=100" in call["headers"].get("Referer", "") for call in downloads)
     meta_dir = tmp_path / ".metadata"
-    metas = sorted(meta_dir.iterdir())
+    # `.metadata` 에는 미디어별 JSON 외에 글 단위 기록 폴더(`posts/`)도 생긴다.
+    metas = sorted(path for path in meta_dir.iterdir() if path.is_file())
     assert len(metas) == 2
     info = json.loads(metas[0].read_text(encoding="utf-8"))
     assert info["id"] == 100
@@ -1140,6 +1148,8 @@ def test_collect_gallog_downloads_across_galleries(tmp_path, monkeypatch):
     assert mandb and "/mgallery/board/view/" in mandb[0]["headers"]["Referer"]
     metas = {}
     for meta in (tmp_path / ".metadata").iterdir():
+        if not meta.is_file():
+            continue
         info = json.loads(meta.read_text(encoding="utf-8"))
         metas[info["board"]] = info
     assert metas["programming"]["post_url"].endswith("?id=programming&no=2945178")
@@ -2054,3 +2064,348 @@ def test_deep_scan_keeps_search_when_no_filters(tmp_path, monkeypatch):
     assert any("s_keyword" in url for url in urls)
     assert result["kind"] == "search"
     assert result.get("walk") is None
+
+
+# ------------------------------------------------------------------ 본문·댓글
+COMMENT_PAYLOAD = json.dumps(
+    {
+        "total_cnt": 2,
+        "comment_cnt": 0,
+        "comments": [
+            {
+                "no": "9001",
+                "c_no": 0,
+                "depth": 0,
+                "name": "ㅇㅇ",
+                "user_id": "abc",
+                "ip": "",
+                "reg_date": "12.15 13:45:20",
+                "memo": "첫 댓글<br>둘째 줄",
+                "del_yn": "N",
+                "is_delete": "0",
+            },
+            {
+                "no": "9002",
+                "c_no": "9001",
+                "depth": 1,
+                "name": "3Gs",
+                "user_id": "djydb1",
+                "ip": "1.2.3.4",
+                "reg_date": "12.15 13:45:29",
+                "memo": '<video class="written_dccon" src="https://dcimg5.dcinside.com/dccon.php?no=1"></video>',
+                "del_yn": "N",
+                "is_delete": "0",
+            },
+            {
+                "no": "9003",
+                "c_no": 0,
+                "depth": 0,
+                "name": "삭제",
+                "user_id": "",
+                "ip": "",
+                "reg_date": "12.15 13:46:00",
+                "memo": "삭제된 댓글입니다",
+                "del_yn": "Y",
+                "is_delete": "1",
+            },
+        ],
+    },
+    ensure_ascii=False,
+)
+
+# 댓글 AJAX 는 게시물 페이지가 발급한 토큰을 요구한다. 없으면 200 + 거부 문구만 온다.
+COMMENT_TOKENS = """
+<input type="hidden" id="e_s_n_o" name="e_s_n_o" value="tok-123">
+<input type="hidden" id="cvt" value="1797328560.0da387358bc0d8ca.4de6bc2d51ee1aa1">
+"""
+
+
+def _view_with_tokens(page=VIEW_PAGE):
+    return page.replace('<div class="gall_reply">', COMMENT_TOKENS + '<div class="gall_reply">')
+
+
+def test_parse_comments_payload_reads_thread_dccon_and_deleted():
+    parsed = dcinside.parse_comments_payload(COMMENT_PAYLOAD)
+    assert parsed["error"] == ""
+    items = parsed["items"]
+    assert len(items) == 3
+    # total_cnt 는 답글을 빼고 세므로 실제 항목 수와 다르다. 큰 쪽을 따라간다.
+    assert parsed["total"] == 3
+    assert items[0]["text"] == "첫 댓글\n둘째 줄"
+    assert items[0]["nick"] == "ㅇㅇ" and items[0]["uid"] == "abc"
+    assert items[1]["parent"] == "9001" and items[1]["depth"] == 1
+    # 디시콘은 태그로만 오고 글자가 없다. 텍스트는 비고 표시만 남는다.
+    assert items[1]["text"] == "" and items[1]["dccon"] is True
+    assert items[1]["ip"] == "1.2.3.4"
+    assert items[2]["deleted"] is True
+
+
+def test_parse_comments_payload_reports_refusal_message():
+    parsed = dcinside.parse_comments_payload("정상적인 접근이 아닙니다.")
+    assert parsed["items"] == []
+    assert parsed["error"]
+
+
+def test_fetch_comments_sends_view_tokens_and_pages_until_total():
+    pages = []
+
+    def respond(url):
+        page = len(pages) + 1
+        pages.append(page)
+        count = 50 if page == 1 else 10
+        items = [
+            {
+                "no": "%d%03d" % (page, index),
+                "c_no": 0,
+                "depth": 0,
+                "name": "ㅇㅇ",
+                "memo": "댓글 %d-%d" % (page, index),
+                "del_yn": "N",
+            }
+            for index in range(count)
+        ]
+        return FakeResponse(url, text=json.dumps({"total_cnt": 60, "comments": items}, ensure_ascii=False))
+
+    session = FakeSession([("/board/comment/", respond)])
+    result = dcinside.fetch_comments(
+        session,
+        "https://gall.dcinside.com/mgallery/board/view/?id=furry&no=100",
+        _view_with_tokens(),
+        "furry",
+        "100",
+        prefix="mgallery/",
+        sleep_request=(0, 0),
+        retries=0,
+    )
+    assert len(result["items"]) == 60
+    assert result["total"] == 60
+    calls = [call for call in session.calls if call["url"].endswith("/board/comment/")]
+    assert [call["data"]["comment_page"] for call in calls] == ["1", "2"]
+    # 토큰·갤러리 ID·게시물 번호를 모두 실어야 디시가 JSON 을 준다.
+    assert calls[0]["data"]["e_s_n_o"] == "tok-123"
+    assert calls[0]["data"]["cvt"].startswith("1797328560.")
+    assert calls[0]["data"]["cmt_id"] == "furry"
+    assert calls[0]["data"]["cmt_no"] == "100"
+    assert calls[0]["data"]["_GALLTYPE_"] == "M"
+    assert calls[0]["headers"]["Referer"].endswith("id=furry&no=100")
+
+
+def test_fetch_comments_reads_past_short_pages():
+    """쪽당 건수가 적어도 전체에 닿을 때까지 넘긴다.
+
+    쪽당 건수는 글마다 다르다(실측 70건 안팎). 예전에는 "쪽 × 50" 으로 남은 양을 어림해
+    20건씩 오는 글에서 2쪽(40건) 만에 멈췄다.
+    """
+    pages = []
+
+    def respond(url):
+        page = len(pages) + 1
+        pages.append(page)
+        items = [
+            {
+                "no": "%d%02d" % (page, index),
+                "c_no": 0,
+                "depth": 0,
+                "name": "ㅇㅇ",
+                "memo": "댓글 %d-%d" % (page, index),
+                "del_yn": "N",
+            }
+            for index in range(20)
+        ]
+        return FakeResponse(url, text=json.dumps({"total_cnt": 100, "comments": items}, ensure_ascii=False))
+
+    session = FakeSession([("/board/comment/", respond)])
+    result = dcinside.fetch_comments(
+        session,
+        "https://gall.dcinside.com/mgallery/board/view/?id=furry&no=100",
+        _view_with_tokens(),
+        "furry",
+        "100",
+        prefix="mgallery/",
+        sleep_request=(0, 0),
+        retries=0,
+    )
+    assert len(result["items"]) == 100
+    assert result["total"] == 100
+    assert pages == [1, 2, 3, 4, 5]
+
+
+def test_fetch_comments_stops_when_server_repeats_last_page():
+    """마지막 쪽을 넘겨 요청하면 같은 쪽을 다시 준다. 중복으로 담지 않고 멈춘다."""
+    pages = []
+
+    def respond(url):
+        pages.append(len(pages) + 1)
+        items = [
+            {
+                "no": "7%02d" % index,
+                "c_no": 0,
+                "depth": 0,
+                "name": "ㅇㅇ",
+                "memo": "같은 쪽",
+                "del_yn": "N",
+            }
+            for index in range(3)
+        ]
+        return FakeResponse(url, text=json.dumps({"total_cnt": 99, "comments": items}, ensure_ascii=False))
+
+    session = FakeSession([("/board/comment/", respond)])
+    result = dcinside.fetch_comments(
+        session,
+        "https://gall.dcinside.com/mgallery/board/view/?id=furry&no=100",
+        _view_with_tokens(),
+        "furry",
+        "100",
+        prefix="mgallery/",
+        sleep_request=(0, 0),
+        retries=0,
+        max_pages=5,
+    )
+    assert len(result["items"]) == 3
+    assert pages == [1, 2]
+
+
+def test_fetch_comments_without_token_makes_no_request():
+    session = FakeSession([("/board/comment/", FakeResponse("https://gall.dcinside.com/board/comment/", text=COMMENT_PAYLOAD))])
+    result = dcinside.fetch_comments(
+        session,
+        "https://gall.dcinside.com/board/view/?id=furry&no=100",
+        "<html>차단 페이지</html>",
+        "furry",
+        "100",
+    )
+    assert session.calls == []
+    assert result["items"] == []
+    assert "e_s_n_o" in result["error"]
+
+
+def test_comments_enabled_reads_config():
+    assert dcinside.comments_enabled({}) is True
+    assert dcinside.comments_enabled({"config": {"collect_comments": True}}) is True
+    assert dcinside.comments_enabled({"config": json.dumps({"collect_comments": False})}) is False
+    assert dcinside.comments_enabled({"config": {"collect_comments": "off"}}) is False
+
+
+def test_collect_saves_body_and_comments_per_post(tmp_path, monkeypatch):
+    image = b"\xff\xd8" + b"0" * 500
+    session = FakeSession(
+        [
+            ("/board/lists/", FakeResponse("https://gall.dcinside.com/mgallery/board/lists/?id=furry&page=1", text=LIST_PAGE)),
+            ("/board/view/", FakeResponse("https://gall.dcinside.com/mgallery/board/view/?id=furry&no=100", text=_view_with_tokens())),
+            ("/board/comment/", FakeResponse("https://gall.dcinside.com/board/comment/", text=COMMENT_PAYLOAD)),
+            ("download.php", FakeResponse("https://image.dcinside.com/download.php", content=image)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry", "url": "https://gall.dcinside.com/mgallery/board/lists/?id=furry"},
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert result["comment_errors"] == []
+    assert result["posts_written"] == 1
+    assert result["comments_collected"] == 3
+    # 목록 행의 댓글 수([12])가 있으므로 댓글 요청을 보낸다.
+    comments_calls = [call for call in session.calls if call["url"].endswith("/board/comment/")]
+    assert len(comments_calls) == 1
+
+    record = json.loads((tmp_path / ".metadata" / "posts" / "furry-100.json").read_text(encoding="utf-8"))
+    assert record["id"] == "100"
+    assert record["board"] == "furry"
+    assert "본문" in record["body"]
+    assert record["author"]["name"] == "Shiron"
+    assert record["post_url"].endswith("?id=furry&no=100")
+    assert len(record["comments"]) == 3
+    assert record["comment_total"] == 3
+
+
+def test_collect_skips_comment_request_when_list_row_has_no_comments(tmp_path, monkeypatch):
+    text_only = """
+<article>
+  <div class="gall_writer ub-writer" data-nick="Shiron" data-uid="eevee2679" data-ip="">
+  <h3><span class="title_subject">글만 있는 글</span></h3>
+  <span class="gall_date" title="2026-12-14 14:40:57">2026.12.14 14:40:57</span>
+  <div class="write_div" id="write_div"><p>이미지 없는 본문</p></div>
+</article>
+"""
+    session = FakeSession(
+        [
+            ("/board/lists/", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=_list_rows([100, 99]))),
+            ("/board/view/", FakeResponse("https://gall.dcinside.com/board/view/?id=furry&no=100", text=_view_with_tokens(text_only))),
+            ("/board/comment/", FakeResponse("https://gall.dcinside.com/board/comment/", text=COMMENT_PAYLOAD)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry", "url": "https://gall.dcinside.com/board/lists/?id=furry"},
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    # 목록 행이 댓글 0건이라고 알려주면 요청을 아예 보내지 않는다(역스캔 비용 보호).
+    assert [call for call in session.calls if call["url"].endswith("/board/comment/")] == []
+    assert result["comments_collected"] == 0
+    # 이미지가 없어도 본문은 글 단위 기록으로 남는다.
+    record = json.loads((tmp_path / ".metadata" / "posts" / "furry-100.json").read_text(encoding="utf-8"))
+    assert record["body"] == "이미지 없는 본문"
+    assert record["comments"] == []
+
+
+def test_collect_respects_collect_comments_false(tmp_path, monkeypatch):
+    image = b"\xff\xd8" + b"0" * 500
+    session = FakeSession(
+        [
+            ("/board/lists/", FakeResponse("https://gall.dcinside.com/mgallery/board/lists/?id=furry&page=1", text=LIST_PAGE)),
+            ("/board/view/", FakeResponse("https://gall.dcinside.com/mgallery/board/view/?id=furry&no=100", text=_view_with_tokens())),
+            ("/board/comment/", FakeResponse("https://gall.dcinside.com/board/comment/", text=COMMENT_PAYLOAD)),
+            ("download.php", FakeResponse("https://image.dcinside.com/download.php", content=image)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {
+            "site": "dcinside",
+            "key": "furry",
+            "url": "https://gall.dcinside.com/mgallery/board/lists/?id=furry",
+            "config": {"collect_comments": False},
+        },
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert [call for call in session.calls if call["url"].endswith("/board/comment/")] == []
+    assert result["comments_collected"] == 0
+    assert (tmp_path / ".metadata" / "posts" / "furry-100.json").is_file()
+
+
+def test_collect_post_writes_text_only_post(tmp_path, monkeypatch):
+    no = "2945178"
+    view = """
+<article>
+  <div class="gall_writer ub-writer" data-nick="Shiron" data-uid="eevee2679" data-ip="">
+  <h3><span class="title_subject">글만 있는 단건</span></h3>
+  <span class="gall_date" title="2026-12-14 14:40:57">2026.12.14 14:40:57</span>
+  <div class="write_div" id="write_div"><p>본문만 있는 글</p></div>
+</article>
+""" + COMMENT_TOKENS
+    url = "https://gall.dcinside.com/mgallery/board/view/?id=furry&no=%s" % no
+    session = FakeSession(
+        [
+            ("/board/view/", FakeResponse(url, text=view)),
+            ("/board/comment/", FakeResponse("https://gall.dcinside.com/board/comment/", text=COMMENT_PAYLOAD)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect_post(
+        {"site": "dcinside", "key": "furry", "url": url}, url, str(tmp_path), retries=0
+    )
+    # 게시물 단건은 목록 행이 없어 댓글 수를 모른다. 한 건뿐이므로 항상 확인한다.
+    assert result["comments_collected"] == 3
+    record = json.loads(
+        (tmp_path / ".metadata" / "posts" / ("furry-%s.json" % no)).read_text(encoding="utf-8")
+    )
+    assert record["body"] == "본문만 있는 글"
+    assert len(record["comments"]) == 3
+
+

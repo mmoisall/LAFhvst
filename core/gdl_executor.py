@@ -1385,15 +1385,20 @@ DC_SCAN_DONE_KEY = "__scan_done"
 DC_SCAN_HEAD_PAGES = 3
 
 
+def _dcinside_cursor(config: dict) -> int:
+    """소스 config 에 저장된 역스캔 커서(없거나 깨졌으면 0)."""
+    try:
+        return max(0, int(config.get(DC_SCAN_CURSOR_KEY) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _dcinside_deep_state(config: dict) -> tuple[int, int]:
     """(이어받을 페이지, 이번 실행 페이지 상한)."""
     if config.get(DC_SCAN_DONE_KEY):
         # 아카이브를 끝낸 뒤 다시 전체 모드로 돌린 경우: 최신 페이지만 본다.
         return 1, DC_SCAN_HEAD_PAGES
-    try:
-        cursor = int(config.get(DC_SCAN_CURSOR_KEY) or 0)
-    except (TypeError, ValueError):
-        cursor = 0
+    cursor = _dcinside_cursor(config)
     try:
         budget = int(config.get("scan_pages_per_run") or DC_SCAN_PAGES_PER_RUN)
     except (TypeError, ValueError):
@@ -1515,6 +1520,14 @@ async def _collect_dcinside(
     usage_delta = max(0, after_count - before_count)
     kind = _dcinside_error_kind(outcome.get("errors"))
     rate_limited = kind in ("rate_limit", "short_rate")
+    if on_line is not None and outcome.get("posts_written"):
+        # 본문·댓글은 파일이 아니라 `.metadata/posts/*.json` 으로 남으므로 내려받은 파일
+        # 줄만 보면 안 보인다. 실행 로그에 한 줄로 남겨 무엇이 얼마나 쌓였는지 보이게 한다.
+        # `[site]` 로 시작해야 서버의 다운로드/건너뜀 집계에 섞이지 않는다.
+        on_line(
+            "[dcinside] 본문·댓글 %d건 기록(댓글 %d개)"
+            % (outcome["posts_written"], outcome.get("comments_collected") or 0)
+        )
     detail = {
         key: outcome.get(key)
         for key in (
@@ -1527,6 +1540,9 @@ async def _collect_dcinside(
             "filtered",
             "pages",
             "new_posts",
+            "posts_written",
+            "comments_collected",
+            "comment_errors",
             "downloaded",
             "failed",
             "note",
@@ -1551,12 +1567,20 @@ async def _collect_dcinside(
             detail["note"] = "갤러리 끝까지 훑었습니다. 다음 실행부터는 새 글만 받습니다."
             detail["scan_done"] = True
         elif outcome.get("next_page"):
-            await asyncio.to_thread(
-                _db_set_source_config,
-                source.get("id"),
-                {DC_SCAN_CURSOR_KEY: int(outcome["next_page"])},
-            )
-            detail["scan_cursor"] = int(outcome["next_page"])
+            next_page = int(outcome["next_page"])
+            saved = _dcinside_cursor(config)
+            if next_page > saved:
+                await asyncio.to_thread(
+                    _db_set_source_config,
+                    source.get("id"),
+                    {DC_SCAN_CURSOR_KEY: next_page},
+                )
+                detail["scan_cursor"] = next_page
+            else:
+                # 이번 실행이 이미 저장된 위치를 넘지 못했다(1페이지에서 차단·세션 만료 등).
+                # 그대로 저장하면 수천 쪽 진행이 1쪽으로 되돌아간다. 역스캔은 아래로만
+                # 가므로 커서는 뒤로 옮기지 않는다.
+                detail["scan_cursor_kept"] = saved
 
     if outcome.get("cancelled"):
         return {

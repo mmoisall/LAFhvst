@@ -38,6 +38,7 @@ def _run(
     directory=".",
     source=None,
     max_pages=0,
+    on_line=None,
 ):
     calls = {}
 
@@ -77,7 +78,7 @@ def _run(
             attempts=1,
             cancel_token=None,
             on_started=None,
-            on_line=None,
+            on_line=on_line,
             before_count=0,
             max_pages=max_pages,
             group=group,
@@ -224,3 +225,84 @@ def test_archive_walk_runs_back_to_back_until_the_gallery_ends():
     other = _fake_source(site="twitter", config={"date_mode": "full"})
     assert scheduler.archive_scan_pending(other) is False
     assert scheduler.source_interval_minutes(other) != scheduler.SCAN_RESUME_MINUTES
+
+
+def _deep_source(cursor):
+    return dict(GALLERY, config={"date_mode": "full", "__scan_cursor": cursor})
+
+
+def test_failed_run_does_not_rewind_the_scan_cursor(monkeypatch):
+    """1페이지에서 죽은 실행은 커서를 1로 되돌리지 않는다.
+
+    세션이 만료되면 1페이지 조회가 빈 응답으로 끝나고 `collect` 는 next_page=1 을
+    돌려준다. 그대로 저장하면 수천 쪽을 훑은 진행이 사라진다(실측: 5,366 → 1).
+    """
+    result, calls = _run(
+        monkeypatch,
+        {
+            "ok": False,
+            "errors": [{"code": "network", "message": "목록 조회 실패(1): 빈 응답"}],
+            "downloaded": 0,
+            "pages": 0,
+            "next_page": 1,
+        },
+        source=_deep_source(5366),
+    )
+    learned = dict(calls.get("learning") or [])
+    assert "_db_set_source_config" not in learned
+    assert result["dcinside"]["scan_cursor_kept"] == 5366
+
+
+def test_run_that_scanned_pages_still_saves_the_cursor(monkeypatch):
+    """오류가 섞였어도 예산만큼 내려갔으면 커서는 전진해야 한다."""
+    result, calls = _run(
+        monkeypatch,
+        {
+            "ok": False,
+            "errors": [{"code": "http_502", "message": "게시물 1234 HTTP 502"}],
+            "downloaded": 0,
+            "pages": 900,
+            "budget_exhausted": True,
+            "next_page": 6261,
+        },
+        source=_deep_source(5366),
+    )
+    learned = dict(calls.get("learning") or [])
+    assert learned["_db_set_source_config"] == (275, {"__scan_cursor": 6261})
+    assert result["dcinside"]["scan_cursor"] == 6261
+
+
+def test_run_log_reports_body_and_comments(monkeypatch):
+    """본문·댓글은 파일이 아니라 `.metadata/posts` 에 남으므로 다운로드 줄에 안 보인다.
+
+    실행 로그에 한 줄로 남겨 무엇이 얼마나 쌓였는지 보이게 한다. 서버의 다운로드/건너뜀
+    집계에 섞이지 않도록 `[site]` 로 시작해야 한다.
+    """
+    lines = []
+    result, _calls = _run(
+        monkeypatch,
+        {
+            "ok": True,
+            "errors": [],
+            "downloaded": 2,
+            "pages": 1,
+            "posts_written": 3,
+            "comments_collected": 12,
+        },
+        max_pages=1,
+        on_line=lines.append,
+    )
+    assert result["dcinside"]["posts_written"] == 3
+    assert result["dcinside"]["comments_collected"] == 12
+    assert lines == ["[dcinside] 본문·댓글 3건 기록(댓글 12개)"]
+
+
+def test_run_log_stays_quiet_without_body_or_comments(monkeypatch):
+    lines = []
+    _result, _calls = _run(
+        monkeypatch,
+        {"ok": True, "errors": [], "downloaded": 0, "pages": 1, "posts_written": 0},
+        max_pages=1,
+        on_line=lines.append,
+    )
+    assert lines == []

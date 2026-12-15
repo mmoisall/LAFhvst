@@ -17,6 +17,11 @@ gallery-dl의 dcinside 추출기는 게시물 URL 하나만 처리하고, 이미
 
     {YYYY-MM-DD HHMMSS} - {작성자} - dcinside - {게시물번호}-{순번}({제목} - {원본 첨부파일명}).{ext}
     .metadata/{같은 이름}.json
+    .metadata/posts/{갤러리}-{게시물번호}.json   (본문·댓글)
+
+이미지가 없는 글은 내려받을 파일이 없으므로 이미지 메타데이터도 남지 않는다. 글 자체의
+기록(본문·댓글)은 미디어와 분리해 `.metadata/posts/` 에 게시물 1건당 1파일로 둔다. 같은
+본문·댓글이 이미지 수만큼 중복되지 않고, 텍스트만 있는 글도 흔적이 남는다.
 
 원본 첨부파일명은 DC가 게시물의 "원본 첨부파일"로 보여 주는 이름 그대로 남긴다. 파일명
 에서는 괄호 안에 붙이고(규약 유지), 메타데이터에는 `original_filename` 으로 따로 남긴다.
@@ -158,6 +163,17 @@ _GALLOG_LINK_RE = re.compile(
 # 갤로그 검색 폼의 숨은 토큰. `?keyword=` 만 보내면 200 + 빈 목록이 온다(검색이 적용되지
 # 않은 것이 아니라 결과가 없다고 보이는 상태). 토큰은 세션마다 새로 발급된다.
 _GALLOG_TOKEN_RE = re.compile(r'name="service_code"\s+value="([0-9A-Za-z]+)"')
+
+# 댓글 목록 AJAX. 게시물 페이지가 발급한 `e_s_n_o`·`cvt` 토큰과 `cmt_id`/`cmt_no`(갤러리 ID·
+# 게시물 번호)를 **모두** 실어야 JSON 이 온다. 하나라도 비면 200 +
+# "정상적인 접근이 아닙니다."(14바이트)만 돌아온다. 마이너 갤러리도 경로는 `/board/comment/`
+# 이고 구분은 `_GALLTYPE_`(M/A) 값으로 한다.
+COMMENT_URL = ROOT + "/board/comment/"
+# 한 번에 받을 댓글 페이지 수 상한. 댓글이 수천 개 달린 공지·장문 글에서 요청이 끝없이
+# 늘지 않게 막는다(실측: 쪽당 70건 안팎, 1,366건짜리 글은 20쪽에서 전부 받았다).
+COMMENT_MAX_PAGES = 20
+# 글 단위 기록(본문·댓글)을 모아 두는 `.metadata` 하위 폴더.
+POST_DIRNAME = "posts"
 
 
 # --------------------------------------------------------------------- 정규화
@@ -604,7 +620,7 @@ def parse_view_page(page: str) -> dict:
         # 본문 안에 섞인 스크립트 템플릿(`dc official App` 같은 문구가 들어 있다)은 본문이
         # 아니다. 태그를 지우면 텍스트만 남아 제목·검색어에 섞이므로 먼저 통째로 버린다.
         cleaned = _SCRIPT_RE.sub(" ", fragment)
-        body = _text(re.sub(r"<br\s*/?>", "\n", cleaned))[:2000]
+        body = _text(re.sub(r"<br\s*/?>", "\n", cleaned))
 
     attachments: list[dict] = []
     block = re.search(r'class="appending_file[^"]*"[^>]*>(.*?)</ul>', page, re.S)
@@ -642,6 +658,74 @@ def parse_view_page(page: str) -> dict:
         "attachments": attachments,
         "inline": inline,
     }
+
+
+# --------------------------------------------------------------------- 댓글
+def _hidden_value(page: str, name: str) -> str:
+    """게시물 페이지의 숨은 input 값(`e_s_n_o`·`cvt`)."""
+    match = re.search(r'id="%s"[^>]*?value="([^"]*)"' % re.escape(name), page or "")
+    return html_lib.unescape(match.group(1)).strip() if match else ""
+
+
+def _comment_text(memo: str) -> str:
+    """댓글 본문 HTML → 글자.
+
+    디시콘(움직이는 GIF·동영상)은 `<video>`·`<img>` 태그로만 오고 글자는 없다. 태그를
+    지우면 빈 문자열이 되므로 디시콘 여부는 `parse_comments_payload` 가 따로 표시한다.
+    """
+    cleaned = _SCRIPT_RE.sub(" ", memo or "")
+    cleaned = re.sub(r"<br\s*/?>", "\n", cleaned, flags=re.I)
+    cleaned = _TAG_RE.sub("", cleaned)
+    cleaned = html_lib.unescape(cleaned)
+    cleaned = re.sub(r"[ \t\u00a0]+", " ", cleaned)
+    lines = [line.strip() for line in cleaned.splitlines()]
+    return "\n".join(line for line in lines if line).strip()
+
+
+def parse_comments_payload(text: str) -> dict:
+    """댓글 AJAX 응답(JSON) → `{"total", "items", "error"}`.
+
+    응답은 `{"total_cnt":23,"comments":[{...}]}` 이고 항목 하나가 댓글 또는 답글이다.
+    `c_no` 가 부모 댓글 번호, `depth` 가 0(댓글)·1 이상(답글)이다. `total_cnt` 는 답글을
+    빼고 세는 경우가 있어 실제 항목 수와 다르다(실측 23 vs 26). 페이징을 멈추려면 둘 중
+    큰 쪽을 봐야 하므로 `max` 로 맞춘다.
+    """
+    payload = (text or "").strip()
+    if not payload:
+        return {"total": 0, "items": [], "error": "빈 응답"}
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        marker = blocked_marker(payload)
+        return {
+            "total": 0,
+            "items": [],
+            "error": marker or "댓글이 JSON 이 아닙니다(%d바이트)" % len(payload),
+        }
+    if not isinstance(data, dict):
+        return {"total": 0, "items": [], "error": "댓글 응답 형식이 다릅니다"}
+
+    items: list[dict] = []
+    for raw in data.get("comments") or []:
+        if not isinstance(raw, dict):
+            continue
+        memo = str(raw.get("memo") or "")
+        items.append(
+            {
+                "no": str(raw.get("no") or "").strip(),
+                "parent": str(raw.get("c_no") or "").strip(),
+                "depth": _int(raw.get("depth")),
+                "nick": str(raw.get("name") or "").strip(),
+                "uid": str(raw.get("user_id") or "").strip(),
+                "ip": str(raw.get("ip") or "").strip(),
+                "date": str(raw.get("reg_date") or "").strip(),
+                "text": _comment_text(memo),
+                "dccon": bool(re.search(r"<(?:img|video)\b", memo, re.I)),
+                "deleted": str(raw.get("del_yn") or "").upper() == "Y"
+                or str(raw.get("is_delete") or "") == "1",
+            }
+        )
+    return {"total": max(_int(data.get("total_cnt")), len(items)), "items": items, "error": ""}
 
 
 # -------------------------------------------------------------------- 갤로그
@@ -774,6 +858,18 @@ def collection_filters(source) -> dict:
     }
 
 
+def comments_enabled(source) -> bool:
+    """본문·댓글까지 남길지. config `collect_comments` 가 false 일 때만 끈다.
+
+    기본값이 켜짐인 이유는 목록 행이 이미 댓글 수를 알려주기 때문이다. 댓글이 0건인 글에는
+    요청을 하나도 더 보내지 않으므로, 켜 두어도 실제 비용은 댓글이 달린 글 수만큼이다.
+    """
+    value = source_config(source).get("collect_comments")
+    if value is None:
+        return True
+    return str(value).strip().casefold() not in ("0", "false", "no", "off", "")
+
+
 def post_selected(post: dict, filters: dict | None) -> bool:
     """목록 행이 로컬 필터를 통과하는가.
 
@@ -850,7 +946,8 @@ def metadata_for(
         "id": int(post["no"]),
         "board": board,
         "title": media_hit["title"] or post.get("title") or "",
-        "content": media_hit.get("body") or "",
+        # 색인·검색에 쓰는 값이라 길이를 자른다(글 단위 전문은 `.metadata/posts` 에 있다).
+        "content": (media_hit.get("body") or "")[:2000],
         "user": {"name": nick, "id": uid or nick, "ip": media_hit["ip"] or post.get("ip") or ""},
         "username": uid or nick,
         "display_name": nick,
@@ -900,18 +997,23 @@ def blocked_marker(page: str) -> str:
     return ""
 
 
-def _fetch(session, url: str, *, timeout: int, retries: int, headers=None):
+def _fetch(session, url: str, *, timeout: int, retries: int, headers=None, data=None):
     """페이지 1건 요청 → (응답, 실패 사유).
 
     과거 페이지를 훑는 동안 디시는 429·5xx 를 섞어 준다. 한 번 받고 포기하면 그 소스는
     "목록이 비었다"로 끝나므로 간격을 늘려 다시 시도한다. 재시도로도 안 되면 응답 대신
     사유를 돌려주고 호출부가 오류로 남긴다.
+
+    `data` 를 주면 POST 로 보낸다. 댓글 목록 AJAX 가 POST 만 받는다.
     """
     attempts = max(1, int(retries or 0) + 1)
     reason = ""
     for attempt in range(1, attempts + 1):
         try:
-            response = session.get(url, timeout=timeout, headers=headers)
+            if data is None:
+                response = session.get(url, timeout=timeout, headers=headers)
+            else:
+                response = session.post(url, data=data, timeout=timeout, headers=headers)
         except requests.RequestException as exc:
             reason = "요청 실패: %s" % exc.__class__.__name__
         else:
@@ -928,6 +1030,98 @@ def _fetch(session, url: str, *, timeout: int, retries: int, headers=None):
         if attempt < attempts:
             time.sleep(min(30.0, 2 ** attempt) + random.random())
     return None, reason or "알 수 없는 오류"
+
+
+def fetch_comments(
+    session,
+    page_url: str,
+    page_html: str,
+    board: str,
+    no,
+    *,
+    prefix: str = "",
+    timeout: int = DEFAULT_TIMEOUT,
+    retries: int = 2,
+    sleep_request=None,
+    cancelled=None,
+    max_pages: int = COMMENT_MAX_PAGES,
+) -> dict:
+    """게시물 1건의 댓글 전체 → `{"total", "items", "error"}`.
+
+    게시물 페이지에서 읽은 `e_s_n_o`·`cvt` 토큰이 없으면 요청 자체가 거부되므로(200 +
+    "정상적인 접근이 아닙니다.") 페이지를 이미 받은 호출부가 그 HTML 을 넘긴다.
+    """
+    token = _hidden_value(page_html, "e_s_n_o")
+    if not token:
+        return {
+            "total": 0,
+            "items": [],
+            "error": "댓글 토큰(e_s_n_o)이 없습니다(차단·비로그인 응답)",
+        }
+    headers = {
+        "Referer": page_url,
+        "X-Requested-With": "XMLHttpRequest",
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+    }
+    base = {
+        "id": board,
+        "no": str(no),
+        # 비우면 거부된다. 갤러리 ID·게시물 번호를 그대로 넣는다.
+        "cmt_id": board,
+        "cmt_no": str(no),
+        "focus_cno": "",
+        "focus_pno": "",
+        "e_s_n_o": token,
+        "cvt": _hidden_value(page_html, "cvt"),
+        "sort": "D",
+        "prevCnt": "",
+        "_GALLTYPE_": "M" if "mgallery/" in (prefix or "") else "",
+        "secret_article_key": "",
+        "clean": "",
+        "nptest": "",
+    }
+
+    items: list[dict] = []
+    # 이미 담은 댓글 번호. 마지막 쪽을 넘겨 요청하면 같은 댓글이 다시 오므로 걸러 낸다.
+    seen: set[str] = set()
+    total = 0
+    error = ""
+    for page in range(1, max(1, int(max_pages)) + 1):
+        if cancelled is not None and cancelled():
+            break
+        response, failure = _fetch(
+            session,
+            COMMENT_URL,
+            timeout=timeout,
+            retries=retries,
+            headers=headers,
+            data=dict(base, comment_page=str(page)),
+        )
+        if response is None:
+            error = "댓글 조회 실패: %s" % failure
+            break
+        parsed = parse_comments_payload(response.text)
+        if parsed["error"]:
+            error = parsed["error"]
+            break
+        page_items = parsed["items"]
+        total = max(total, parsed["total"])
+        fresh = [item for item in page_items if not item["no"] or item["no"] not in seen]
+        for item in fresh:
+            if item["no"]:
+                seen.add(item["no"])
+        items.extend(fresh)
+        # 빈 페이지이거나, 새 댓글이 하나도 없거나(마지막 쪽을 넘겨 같은 쪽을 받았다),
+        # 받은 수가 전체에 닿으면 그만 넘긴다. 쪽당 건수는 글마다 다르므로(실측 70건 안팎)
+        # 건수로 끝을 계산하지 않는다.
+        if not fresh or len(items) >= total:
+            break
+        # 댓글 페이지 요청도 사이트 요청이다. 목록·게시물과 같은 간격을 둔다.
+        if not _sleep_between(sleep_request, cancelled):
+            break
+    return {"total": max(total, len(items)), "items": items, "error": error}
+
 
 
 def resolve_cutoff(date_after=None, date_filter=None) -> datetime | None:
@@ -1059,6 +1253,114 @@ def _write_metadata(directory: str, filename: str, info: dict) -> None:
         pass
 
 
+def post_file_path(directory: str, board, no) -> str:
+    """게시물 1건의 본문·댓글 기록 경로."""
+    board_part = safe_filename_part(board, 40) or "board"
+    number_part = safe_filename_part(no, 20) or "0"
+    return os.path.join(
+        directory, utils.METADATA_DIRNAME, POST_DIRNAME, "%s-%s.json" % (board_part, number_part)
+    )
+
+
+def write_post_file(
+    directory: str,
+    board: str,
+    prefix: str,
+    post: dict,
+    detail: dict,
+    comments: dict | None = None,
+) -> str | None:
+    """게시물 1건의 본문·댓글을 `.metadata/posts/<갤러리>-<번호>.json` 으로 남긴다.
+
+    이미지 메타데이터(`_write_metadata`)는 이미지 1건당 1파일이라 여러 장짜리 글이면 본문이
+    그 수만큼 중복되고, 이미지가 없는 글은 아무 기록도 남지 않는다. 글 단위 기록을 따로 둬
+    두 문제를 함께 없앤다. 남길 내용(본문·댓글)이 없으면 파일을 만들지 않는다.
+    """
+    items = list((comments or {}).get("items") or [])
+    body = detail.get("body") or ""
+    if not body and not items:
+        return None
+    posted = detail.get("posted") or post.get("posted")
+    record = {
+        "category": SITE,
+        "board": board,
+        "id": str(post.get("no") or ""),
+        "title": detail.get("title") or post.get("title") or "",
+        "post_url": view_url(board, prefix, post.get("no")),
+        "author": {
+            "name": detail.get("nick") or post.get("nick") or "",
+            "id": detail.get("uid") or post.get("uid") or "",
+            "ip": detail.get("ip") or post.get("ip") or "",
+        },
+        "date": posted.isoformat() if posted else None,
+        "views": max(detail.get("views") or 0, post.get("views") or 0),
+        "recommend": max(detail.get("recommend") or 0, post.get("recommend") or 0),
+        "body": body,
+        "comment_total": max((comments or {}).get("total") or 0, len(items)),
+        "comments": items,
+        "collected_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    path = post_file_path(directory, board, post.get("no"))
+    try:
+        utils.ensure_dir(os.path.dirname(path))
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(record, handle, ensure_ascii=False, indent=1)
+    except OSError:
+        return None
+    return path
+
+
+def _collect_post_text(
+    session,
+    directory: str,
+    post: dict,
+    detail: dict,
+    result: dict,
+    *,
+    page_url: str,
+    page_html: str,
+    board: str,
+    prefix: str,
+    expect_comments=None,
+    want_comments: bool = True,
+    sleep_request=None,
+    cancelled=None,
+    retries: int = 2,
+    timeout: int = DEFAULT_TIMEOUT,
+) -> str | None:
+    """게시물 1건의 본문·댓글을 모아 글 단위 기록으로 남긴다.
+
+    `expect_comments` 는 목록 행이 알려준 댓글 수다. 0 이면 댓글 요청을 보내지 않는다 —
+    갤러리를 수만 장 훑는 역스캔에서 글마다 요청을 하나 더 붙이면 차단 위험이 그만큼 커진다.
+    `None`(모르는 경우: 게시물 단건 수집)이면 언제나 확인한다.
+    """
+    comments = {"total": 0, "items": [], "error": ""}
+    if want_comments and (expect_comments is None or _int(expect_comments) > 0):
+        comments = fetch_comments(
+            session,
+            page_url,
+            page_html,
+            board,
+            post.get("no"),
+            prefix=prefix,
+            timeout=timeout,
+            retries=retries,
+            sleep_request=sleep_request,
+            cancelled=cancelled,
+        )
+        if comments["error"]:
+            # 댓글 실패는 수집 실패가 아니다. errors 에 넣으면 실행이 실패로 기록되고
+            # 다음 실행이 통째로 밀린다(백오프).
+            result.setdefault("comment_errors", []).append(
+                "게시물 %s: %s" % (post.get("no"), comments["error"])
+            )
+    path = write_post_file(directory, board, prefix, post, detail, comments)
+    if path:
+        result["posts_written"] = int(result.get("posts_written") or 0) + 1
+    result["comments_collected"] = int(result.get("comments_collected") or 0) + len(comments["items"])
+    return path
+
+
 def _save_post(
     session,
     directory: str,
@@ -1158,6 +1460,9 @@ def _empty_result(board) -> dict:
         "filtered": 0,
         "pages": 0,
         "new_posts": 0,
+        "posts_written": 0,
+        "comments_collected": 0,
+        "comment_errors": [],
         "errors": [],
         "cancelled": False,
         "board": board,
@@ -1275,6 +1580,9 @@ def collect(
     existing = existing_post_ids(directory)
     # 로컬 필터(말머리·작성자). 갤러리 목록을 끝까지 훑어 과거 글을 찾을 때만 쓴다.
     filters = collection_filters(source)
+    # 댓글 수집 여부. 끄면 댓글 요청을 보내지 않고 본문만 남긴다(본문은 게시물 페이지에서
+    # 이미 읽은 값이라 요청이 늘지 않는다).
+    want_comments = comments_enabled(source)
     # 실행 예산(`page_budget`)이 있는 수집은 갤러리 끝까지 가는 역스캔이다. 검색 소스라도
     # 이때는 검색 목록이 아니라 갤러리 목록을 훑는다(검색은 1페이지에서 끝나고 인덱스도
     # 89건에서 끊긴다 — `walk_target` 참고). 필터가 없으면 갤러리 전체를 받게 되므로
@@ -1556,6 +1864,23 @@ def collect(
                 break
             consecutive_fail = 0
             detail = parse_view_page(view.text)
+            _collect_post_text(
+                session,
+                directory,
+                post,
+                detail,
+                result,
+                page_url=page_url,
+                page_html=view.text,
+                board=post_board,
+                prefix=post_prefix,
+                expect_comments=post.get("comments"),
+                want_comments=want_comments,
+                sleep_request=sleep_request,
+                cancelled=cancelled,
+                retries=retries,
+                timeout=timeout,
+            )
             if _save_post(
                 session,
                 directory,
@@ -1678,6 +2003,22 @@ def collect_post(
         "recommend": detail["recommend"],
         "type": "",
     }
+    # 게시물 단건은 목록 행이 없어 댓글 수를 모른다. 한 건뿐이므로 언제나 확인한다.
+    _collect_post_text(
+        session,
+        directory,
+        post,
+        detail,
+        result,
+        page_url=page_url,
+        page_html=view.text,
+        board=board,
+        prefix=prefix,
+        expect_comments=None,
+        want_comments=comments_enabled(source),
+        retries=retries,
+        timeout=timeout,
+    )
     cancelled_flag = _save_post(
         session,
         directory,

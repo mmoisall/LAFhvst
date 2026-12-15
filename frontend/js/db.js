@@ -242,7 +242,8 @@
     baraag: { label: "BA", color: "#6b4fbb" },
     kemono: { label: "K", color: "#f96854" },
     "the-collection": { label: "TC", color: "#e91e63" },
-    rule34: { label: "R34", color: "#8bc34a" }
+    rule34: { label: "R34", color: "#8bc34a" },
+    dcinside: { label: "DC", color: "#1c6fd6" }
   };
 
   // SITE_STYLES 에 없는(색·글자만 정의되지 않은) 번들 아이콘 사이트.

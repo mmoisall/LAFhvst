@@ -23,6 +23,7 @@ SITE_DOMAINS = {
     "baraag": "baraag.net",
     "bluesky": "bsky.app",
     "danbooru": "danbooru.donmai.us",
+    "dcinside": "gall.dcinside.com",
     "deviantart": "www.deviantart.com",
     "e621": "e621.net",
     "furaffinity": "www.furaffinity.net",
