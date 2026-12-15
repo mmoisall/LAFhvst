@@ -418,6 +418,39 @@ class GdlErrorLog(Base):
     source: Mapped["Source | None"] = relationship(back_populates="errors")
 
 
+class RunHistory(Base):
+    """수집 실행 1회 = 1행. 타임라인과 추이의 원천.
+
+    로그(``GdlErrorLog``)는 같은 fingerprint 를 ``merge_open`` 으로 합치므로 소스당
+    1행만 남고 ``last_at`` 만 갱신된다. 그래서 "언제 무엇이 얼마나 들어왔는지"를
+    로그로는 복원할 수 없다(추이 차트가 값 있는 날 2일만 찍히던 원인). 이 표는 실행마다
+    새 행을 남기므로 시계열이 사라지지 않는다.
+
+    ``name``/``site`` 는 **실행 시점 스냅샷**이다. 소스가 삭제돼도 타임라인에 남아야 한다.
+    """
+
+    __tablename__ = "run_history"
+    __table_args__ = (
+        Index("ix_run_history_source", "source_id", "id"),
+        Index("ix_run_history_finished", "finished_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # FK 를 걸지 않는다. 이 표는 append-only 이력이라 소스가 삭제돼도 행이 남아야 하고,
+    # 실행 중 소스 행이 사라져도 기록이 FK 위반으로 거부되면 안 된다.
+    source_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    profile_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    site: Mapped[str] = mapped_column(String(200), default="")
+    name: Mapped[str] = mapped_column(String(255), default="")
+    status: Mapped[str] = mapped_column(String(20), default="ok")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    new_files: Mapped[int] = mapped_column(Integer, default=0)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    reason: Mapped[str] = mapped_column(Text, default="")
+
+
 class Profile(Base):
     """단일 계정 프로파일.
 
@@ -4963,13 +4996,135 @@ def log_stats(session) -> dict:
     }
 
 
-def dashboard_stats(session, days: int = 30) -> dict:
-    """홈 대시보드용 집계(수집 추이/활성 소스/미해결 오류/프로파일 상태)."""
-    now = _now()
+RUN_STATUS_OK = "ok"
+RUN_STATUS_ERROR = "error"
+RUN_STATUS_CANCELLED = "cancelled"
+RUN_STATUS_SKIPPED = "skipped"
+
+
+def run_to_dict(row: RunHistory) -> dict:
+    return {
+        "id": row.id,
+        "source_id": row.source_id,
+        "profile_id": row.profile_id,
+        "site": row.site or "",
+        "name": row.name or "",
+        "status": row.status or RUN_STATUS_OK,
+        "started_at": _iso(row.started_at),
+        "finished_at": _iso(row.finished_at),
+        "duration_ms": int(row.duration_ms or 0),
+        "new_files": int(row.new_files or 0),
+        "attempts": int(row.attempts or 0),
+        "reason": row.reason or "",
+    }
+
+
+def record_run(
+    session,
+    source_id,
+    *,
+    status=RUN_STATUS_OK,
+    name="",
+    site="",
+    started_at=None,
+    finished_at=None,
+    new_files=0,
+    attempts=0,
+    profile_id=None,
+    reason="",
+) -> dict:
+    """실행 1회를 ``run_history`` 에 남긴다.
+
+    ``duration_ms`` 는 ``started_at`` 이 있을 때만 계산한다(중간에 재시작한 실행은
+    시작 시각을 모르므로 0 으로 둔다 — 음수/거대값보다 낫다).
+    """
+    finish = _naive(finished_at) or _now()
+    begin = _naive(started_at)
+    elapsed = 0
+    if begin is not None:
+        elapsed = int(max(0.0, (finish - begin).total_seconds()) * 1000)
+    row = RunHistory(
+        source_id=int(source_id) if source_id else None,
+        profile_id=int(profile_id) if profile_id else None,
+        site=str(site or "")[:200],
+        name=str(name or "")[:255],
+        status=str(status or RUN_STATUS_OK)[:20],
+        started_at=begin,
+        finished_at=finish,
+        duration_ms=elapsed,
+        new_files=max(0, int(new_files or 0)),
+        attempts=max(0, int(attempts or 0)),
+        reason=str(reason or "")[:2000],
+    )
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return run_to_dict(row)
+
+
+def list_runs(session, limit: int = 50, source_id=None) -> list[dict]:
+    limit = max(1, min(int(limit), 500))
+    statement = select(RunHistory)
+    if source_id is not None:
+        statement = statement.where(RunHistory.source_id == int(source_id))
+    rows = (
+        session.execute(
+            statement.order_by(RunHistory.finished_at.desc(), RunHistory.id.desc())
+            .limit(limit)
+        )
+        .scalars()
+        .all()
+    )
+    return [run_to_dict(row) for row in rows]
+
+
+def run_trend(session, days: int = 30) -> dict | None:
+    """``run_history`` 일별 집계. 표가 비어 있으면 ``None``(호출측이 로그로 폴백)."""
     span = max(1, int(days))
-    start_date = (now - timedelta(days=span - 1)).date()
-    # 추이는 SQL 로 집계한다. 예전에는 SUCCESS 로그를 전부 ORM 객체로 만들어 파이썬에서
-    # 날짜를 셌는데, 로그가 쌓일수록 SSE(3초)마다 그 비용을 다시 냈다.
+    start_date = (_now() - timedelta(days=span - 1)).date()
+    day_key = func.strftime("%Y-%m-%d", RunHistory.finished_at)
+    rows = session.execute(
+        select(day_key, func.count(), func.coalesce(func.sum(RunHistory.new_files), 0))
+        .where(RunHistory.finished_at.is_not(None))
+        .group_by(day_key)
+    ).all()
+    if not rows:
+        return None
+    counts: dict[str, int] = {}
+    files: dict[str, int] = {}
+    monthly_counts: dict[str, int] = {}
+    monthly_files: dict[str, int] = {}
+    for key, count, total in rows:
+        text = str(key or "")
+        counts[text] = counts.get(text, 0) + int(count or 0)
+        files[text] = files.get(text, 0) + int(total or 0)
+        month = text[:7]
+        monthly_counts[month] = monthly_counts.get(month, 0) + int(count or 0)
+        monthly_files[month] = monthly_files.get(month, 0) + int(total or 0)
+    daily = []
+    for offset in range(span):
+        key = (start_date + timedelta(days=offset)).strftime("%Y-%m-%d")
+        daily.append(
+            {"date": key, "count": counts.get(key, 0), "files": files.get(key, 0)}
+        )
+    monthly = [
+        {"month": month, "count": monthly_counts[month], "files": monthly_files[month]}
+        for month in sorted(monthly_counts.keys())[-12:]
+    ]
+    return {
+        "source": "run_history",
+        "daily": daily,
+        "monthly": monthly,
+        "active_days": sum(1 for row in daily if row["count"]),
+    }
+
+
+def _log_trend(session, start_date, span: int) -> dict:
+    """``run_history`` 가 비어 있을 때의 폴백 — SUCCESS 로그 집계(예전 동작 그대로).
+
+    로그는 fingerprint 병합이라 실행 단위가 아니다. 이 경로로 나온 추이는
+    ``source: "log"`` 로 표시해 UI 가 "실행 이력이 아니라 최근 성공 소스 수"임을 밝힌다.
+    """
     moment = func.coalesce(GdlErrorLog.last_at, GdlErrorLog.created_at)
     day_key = func.strftime("%Y-%m-%d", moment)
     month_key = func.strftime("%Y-%m", moment)
@@ -4998,13 +5153,28 @@ def dashboard_stats(session, days: int = 30) -> dict:
     }
     daily = []
     for offset in range(span):
-        day = start_date + timedelta(days=offset)
-        key = day.strftime("%Y-%m-%d")
-        daily.append({"date": key, "count": trend_map.get(key, 0)})
+        key = (start_date + timedelta(days=offset)).strftime("%Y-%m-%d")
+        daily.append({"date": key, "count": trend_map.get(key, 0), "files": 0})
     monthly = [
-        {"month": key, "count": monthly_map[key]}
+        {"month": key, "count": monthly_map[key], "files": 0}
         for key in sorted(monthly_map.keys())[-12:]
     ]
+    return {
+        "source": "log",
+        "daily": daily,
+        "monthly": monthly,
+        "active_days": sum(1 for row in daily if row["count"]),
+    }
+
+
+def dashboard_stats(session, days: int = 30) -> dict:
+    """홈 대시보드용 집계(수집 추이/활성 소스/미해결 오류/프로파일 상태)."""
+    now = _now()
+    span = max(1, int(days))
+    start_date = (now - timedelta(days=span - 1)).date()
+    trend = run_trend(session, days=span)
+    if trend is None:
+        trend = _log_trend(session, start_date, span)
 
     # 소스 수는 세 종류뿐이므로 GROUP BY 한 번으로 센다(전 행을 올리지 않는다).
     cyc_counts = {
@@ -5016,6 +5186,15 @@ def dashboard_stats(session, days: int = 30) -> dict:
     total_sources = sum(cyc_counts.values())
     active = sum(count for option, count in cyc_counts.items() if option in (1, 2))
     manual = cyc_counts.get(0, 0)
+    # 사이트 분포는 GROUP BY 한 번이면 된다(220행). 예전에는 이 패널이 `/api/sources`
+    # 509KB 를 다 받아 클라이언트에서 세야 했다.
+    site_counts = [
+        {"site": str(site or "기타"), "count": int(count)}
+        for site, count in session.execute(
+            select(Source.site, func.count()).group_by(Source.site)
+        ).all()
+    ]
+    site_counts.sort(key=lambda item: (-item["count"], item["site"]))
 
     profiles = []
     for row in session.execute(select(Profile)).scalars().all():
@@ -5113,55 +5292,16 @@ def dashboard_stats(session, days: int = 30) -> dict:
         "manual_sources": manual,
         "total_sources": total_sources,
         "unresolved_errors": unresolved_errors,
-        "trend": {"daily": daily, "monthly": monthly},
+        "cycle_counts": {
+            "manual": cyc_counts.get(0, 0),
+            "fixed": cyc_counts.get(1, 0),
+            "smart": cyc_counts.get(2, 0),
+        },
+        "site_counts": site_counts[:12],
+        "trend": trend,
         "profiles": profiles,
         "recent_alerts": recent_alerts,
     }
-
-
-def dashboard_hot_picks(session, limit: int = 12) -> list[dict]:
-    """최근 수집 이미지를 소스 최근성 기준으로 모아 핫 갤러리 후보를 만든다.
-
-    파일별 좋아요 지표는 저장되어 있지 않으므로 소스의 최근 파일/업로드
-    이력(``recent_file_mtime``/``recent_run_at``)을 반응도 프록시로 사용한다.
-    썸네일 URL 은 소스 이미지 API(/api/sources/{id}/thumbnail)를 재사용한다.
-    """
-    rows = (
-        session.execute(
-            select(Source).order_by(
-                Source.recent_file_mtime.desc().nullslast(),
-                Source.recent_run_at.desc().nullslast(),
-            )
-        )
-        .scalars()
-        .all()
-    )
-    picks = []
-    # 소스마다 같은 폴더 체인·사이트 디폴트 프로파일을 다시 읽지 않도록 목록 하나에
-    # 캐시 하나를 쓴다. 여기서 필요한 건 경로·파일 수뿐이라 전체 dict 는 만들지 않는다.
-    cache: dict = {}
-    for source in rows:
-        if len(picks) >= limit:
-            break
-        directory = source_download_directory(session, source, cache=cache)
-        if not directory or not utils.directory_has_image(directory):
-            continue
-        file_count = utils.count_directory_files(directory)
-        moments = kde.parse_history(source.upload_time_history or "[]")
-        picks.append({
-            "source_id": source.id,
-            "name": source.name,
-            "site": source.site,
-            "key": source.key,
-            "thumbnail": "/api/sources/%d/thumbnail" % source.id,
-            "image_count": file_count,
-            "recent_file_mtime": _iso(source.recent_file_mtime),
-            "recent_run_at": _iso(source.recent_run_at),
-            "history_count": len(moments),
-            "score": len(moments) * 10 + (file_count or 0),
-        })
-    picks.sort(key=lambda item: item.get("score", 0), reverse=True)
-    return picks[:limit]
 
 
 def get_log(session, log_id) -> dict | None:
@@ -5270,6 +5410,7 @@ class PostIndex(Base):
         UniqueConstraint("site", "post_id", name="uq_post_index_site_post"),
         Index("ix_post_index_posted_at", "posted_at"),
         Index("ix_post_index_source", "source_id"),
+        Index("ix_post_index_collected_at", "collected_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -5282,6 +5423,12 @@ class PostIndex(Base):
     post_id: Mapped[str] = mapped_column(String(200), default="")
     post_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     posted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    collected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    """파일을 내려받은 시각(mtime).
+
+    ``posted_at`` 은 사이트 게시일이고, 원격 날짜를 못 읽으면 mtime 으로 대체된다. 둘을
+    한 칸에 두면 "게시일 최신"과 "방금 수집"을 구분할 수 없어 따로 둔다.
+    """
     title: Mapped[str | None] = mapped_column(Text, nullable=True)
     media_count: Mapped[int] = mapped_column(Integer, default=0)
     tags: Mapped[str] = mapped_column(Text, default="[]")

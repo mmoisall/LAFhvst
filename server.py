@@ -2458,11 +2458,230 @@ async def dashboard_live() -> dict:
     return await asyncio.to_thread(_build_dashboard)
 
 
+# 실행 상태 → 타임라인 배지. 문구를 서버에서 정해 UI 와 로그가 갈라지지 않게 한다.
+_RUN_FEED = {
+    models.RUN_STATUS_OK: ("수집 완료", "ok"),
+    models.RUN_STATUS_ERROR: ("수집 실패", "danger"),
+    models.RUN_STATUS_CANCELLED: ("정지", "warn"),
+    models.RUN_STATUS_SKIPPED: ("건너뜀", "warn"),
+}
+
+
+def _run_feed_text(row: dict) -> str:
+    status = row.get("status")
+    if status == models.RUN_STATUS_OK:
+        seconds = round((row.get("duration_ms") or 0) / 1000.0, 1)
+        parts = ["신규 %d개" % int(row.get("new_files") or 0)]
+        if row.get("attempts") and int(row["attempts"]) > 1:
+            parts.append("시도 %d" % int(row["attempts"]))
+        if seconds:
+            parts.append("%s초" % ("%g" % seconds))
+        return " · ".join(parts)
+    return str(row.get("reason") or "")
+
+
+# 같은 게시물의 여러 장은 post_id 끝만 다르다(`...-3(127675012_p3)`).
+# 피드에 한 장씩 늘어놓으면 같은 게시물이 한 줄기를 다 차지한다.
+_MEDIA_SIBLING = re.compile(r"[-_]\d+\([0-9]+_p\d+\)$")
+_MISSING_STATE_LABEL = {
+    "suspect": "목록에서 확인 안 됨",
+    "gone": "원격에서 사라짐",
+}
+
+
+def _post_family(post_id: str | None) -> str:
+    return _MEDIA_SIBLING.sub("", post_id or "")
+
+
+def _post_label(post_id: str | None) -> str:
+    """피드 한 줄에 넣을 게시물 이름 — 파일명형 id는 업로더 뒤 구간만 남긴다."""
+    raw = _post_family(post_id)
+    tail = raw.rsplit(" - ", 1)[-1].strip() if raw else ""
+    return (tail or raw or "-")[:28]
+
+
+@app.get("/api/home/activity")
+def home_activity(limit: int = 30) -> dict:
+    """홈 타임라인 피드 — 수집 실행·원격 소실·자동 중지를 한 줄기로 합친다.
+
+    ``gdl_error_logs`` 를 쓰지 않는 이유: SUCCESS 는 fingerprint 병합이라 소스당 1행만
+    남고 ``last_at`` 만 갱신된다. 실행 단위 시계열은 ``run_history`` 에만 있다.
+    """
+    limit = max(1, min(int(limit), 200))
+    session = _session()
+    try:
+        items = []
+        for row in models.list_runs(session, limit=limit):
+            kind, tone = _RUN_FEED.get(
+                row.get("status"), ("기록", "")
+            )
+            items.append(
+                {
+                    "at": row.get("finished_at"),
+                    "kind": kind,
+                    "tone": tone,
+                    "source_id": row.get("source_id"),
+                    "source": row.get("name") or "",
+                    "site": row.get("site") or "",
+                    "status": row.get("status"),
+                    "new_files": int(row.get("new_files") or 0),
+                    "text": _run_feed_text(row),
+                }
+            )
+        missing = (
+            session.execute(
+                select(models.PostMissing)
+                .where(models.PostMissing.state.in_(("suspect", "gone")))
+                .order_by(models.PostMissing.last_checked_at.desc())
+                .limit(12)
+            )
+            .scalars()
+            .all()
+        )
+        seen_posts = set()
+        for row in missing:
+            key = (row.site or "", _post_family(row.post_id))
+            if key in seen_posts:
+                continue
+            seen_posts.add(key)
+            items.append(
+                {
+                    "at": models._iso(row.last_checked_at),
+                    "kind": "원격 소실" if row.state == "gone" else "원격 확인",
+                    "tone": "warn",
+                    "source_id": row.source_id,
+                    "source": row.site or "",
+                    "site": row.site or "",
+                    "status": row.state,
+                    "new_files": 0,
+                    "text": "게시물 %s… · %s"
+                    % (
+                        _post_label(row.post_id),
+                        _MISSING_STATE_LABEL.get(row.state, row.state or ""),
+                    ),
+                }
+            )
+            if len(seen_posts) >= 6:
+                break
+        stopped = (
+            session.execute(
+                select(models.Source)
+                .where(models.Source.status.in_(models.SOURCE_STOPPED_STATUSES))
+                .where(
+                    (models.Source.status_source == models.STATUS_SOURCE_AUTO)
+                    | (
+                        models.Source.status_reason.startswith(
+                            models.SOURCE_AUTO_STATUS_PREFIX
+                        )
+                    )
+                )
+                .order_by(models.Source.status_changed_at.desc().nullslast())
+                .limit(5)
+            )
+            .scalars()
+            .all()
+        )
+        for row in stopped:
+            reason = str(row.status_reason or "")[len(models.SOURCE_AUTO_STATUS_PREFIX):]
+            items.append(
+                {
+                    "at": models._iso(row.status_changed_at),
+                    "kind": "자동 중지",
+                    "tone": "danger",
+                    "source_id": row.id,
+                    "source": row.name or row.key or "",
+                    "site": row.site or "",
+                    "status": models.source_status_value(row.status),
+                    "new_files": 0,
+                    "text": reason,
+                }
+            )
+    finally:
+        session.close()
+    items.sort(key=lambda item: item.get("at") or "", reverse=True)
+    return {
+        "items": items[:limit],
+        "total": len(items),
+        "generated_at": datetime.now().isoformat(),
+    }
+
+
+@app.get("/api/home/recent")
+def home_recent(limit: int = 12, sort: str = "posted", offset: int = 0) -> dict:
+    """최근 수집 타일.
+
+    - ``sort=posted`` (기본): 게시일 최신순
+    - ``sort=collected``: 방금 내려받은 순(``collected_at``)
+    - ``offset``: 건너뛸 행 수. 위젯이 화살표로 이전 페이지를 볼 때 쓴다.
+
+    ``post_index.indexed_at`` 이 아니라 게시일/수집시각을 쓴다. 전체 재색인은 수천 행을
+    같은 분에 찍기 때문에 색인 시각으로는 "최근 수집"을 판별할 수 없다. 수집 시각을 아직
+    모르는 행(구 색인)은 게시일로 뒤에 붙여, 정렬을 바꿔도 목록이 비지 않게 한다.
+
+    ``total`` 은 같은 조건의 전체 건수다. 프론트가 페이지 수를 계산해 마지막 페이지에서
+    "다음"을 잠근다. 세는 조건이 목록 조건과 같아야 페이지 수와 실제 페이지가 어긋나지 않는다.
+
+    ``source_id`` 가 NULL 인 고아 색인 행은 뺀다. 썸네일은 소스 폴더를 알아야 파일을 찾는데
+    (``post_thumbnail``), 그런 행은 항상 404 라 타일 자리만 차지하고 페이지를 넘길 때마다
+    빈 칸을 메우려 재요청하게 만든다.
+    """
+    limit = max(1, min(int(limit), 60))
+    offset = max(0, int(offset))
+    mode = "collected" if str(sort or "").strip().lower() == "collected" else "posted"
+    session = _session()
+
+    def _visible(query):
+        return (
+            query.where(models.PostIndex.posted_at.is_not(None))
+            .where(models.PostIndex.media_rel.is_not(None))
+            .where(models.PostIndex.source_id.is_not(None))
+        )
+
+    try:
+        query = _visible(select(models.PostIndex))
+        if mode == "collected":
+            query = query.order_by(
+                models.PostIndex.collected_at.desc().nullslast(),
+                models.PostIndex.posted_at.desc(),
+                models.PostIndex.id.desc(),
+            )
+        else:
+            query = query.order_by(
+                models.PostIndex.posted_at.desc(), models.PostIndex.id.desc()
+            )
+        rows = session.execute(query.offset(offset).limit(limit)).scalars().all()
+        items = [
+            {
+                "id": row.id,
+                "source_id": row.source_id,
+                "site": row.site or "",
+                "uploader": row.uploader_name or row.uploader_key or "",
+                "posted_at": models._iso(row.posted_at),
+                "collected_at": models._iso(row.collected_at),
+                "media_count": int(row.media_count or 0),
+                "post_url": row.post_url,
+                "thumbnail": "/api/posts/%d/thumbnail" % row.id,
+            }
+            for row in rows[:limit]
+        ]
+        total = session.execute(
+            _visible(select(func.count()).select_from(models.PostIndex))
+        ).scalar_one()
+    finally:
+        session.close()
+    return {
+        "items": items,
+        "sort": mode,
+        "offset": offset,
+        "total": int(total or 0),
+        "generated_at": datetime.now().isoformat(),
+    }
+
+
 def _build_dashboard() -> dict:
     session = _session()
     try:
         agg = models.dashboard_stats(session, days=30)
-        hot = models.dashboard_hot_picks(session, limit=12)
         # 큐·순번 표시에 필요한 건 소스 이름뿐이다. 전체 source_to_dict 는 폴더 컨텍스트와
         # KDE 예측까지 계산해 220소스에서 400ms 가 넘고, 이 함수는 SSE 틱마다 돈다.
         name_by_id = models.source_name_map(session)
@@ -4491,6 +4710,31 @@ def _db_mark_cancelled(source_id):
         session.close()
 
 
+def _db_record_run(source_id, source, status, started_at, *, new_files=0, attempts=0,
+                   profile_id=None, reason=""):
+    """실행 1회를 ``run_history`` 에 남긴다(타임라인·추이의 원천).
+
+    로그는 fingerprint 병합이라 실행 단위 시계열이 남지 않는다. 여기서 남기는 행이
+    홈 타임라인과 추이 차트의 유일한 근거이므로, 종료 경로마다 빠짐없이 호출한다.
+    """
+    session = get_session()
+    try:
+        return models.record_run(
+            session,
+            source_id,
+            status=status,
+            name=(source or {}).get("name") or "",
+            site=(source or {}).get("site") or "",
+            started_at=started_at,
+            new_files=new_files,
+            attempts=attempts,
+            profile_id=profile_id,
+            reason=reason,
+        )
+    finally:
+        session.close()
+
+
 async def _register_identity_failure(source_id, plan) -> None:
     """핸들 확인 실패를 누적하고, 한도에 닿으면 상태를 DELETED 로 바꾸고 1회 알린다.
 
@@ -5084,6 +5328,16 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             # 다시 집어 든다(잠금 프로필 = 하루 2,880회 헛시도).
             await asyncio.to_thread(_db_mark_skipped, source_id, locked.get("resume_at"))
             await asyncio.to_thread(
+                _db_record_run,
+                source_id,
+                source,
+                models.RUN_STATUS_SKIPPED,
+                started_at,
+                attempts=engine.get("attempts") or 0,
+                profile_id=profile_id,
+                reason=engine.get("skip_reason") or "프로필 잠금",
+            )
+            await asyncio.to_thread(
                 error_logger.log,
                 "WARN",
                 "auth",
@@ -5120,6 +5374,16 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             )
             # 취소도 종료 상태다. 남겨 두면 UI 가 재시작 전까지 "수집 중"으로 표시한다.
             await asyncio.to_thread(_db_mark_cancelled, source_id)
+            await asyncio.to_thread(
+                _db_record_run,
+                source_id,
+                source,
+                models.RUN_STATUS_CANCELLED,
+                started_at,
+                attempts=engine.get("attempts") or 0,
+                profile_id=profile_id,
+                reason="사용자 정지",
+            )
             return {
                 "id": source_id,
                 "name": source.get("name"),
@@ -5133,6 +5397,18 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             was_stopped = not models.source_status_allows_collection(source.get("status"))
             marked = await asyncio.to_thread(_db_mark_success, source_id, mtime)
             success_marked["done"] = True
+            # 실행 기록은 후처리(제목·색인·알림)보다 먼저 남긴다. 뒤에서 예외가 나도
+            # 다운로드는 끝났으므로 타임라인에서 사라지면 안 된다.
+            await asyncio.to_thread(
+                _db_record_run,
+                source_id,
+                source,
+                models.RUN_STATUS_OK,
+                started_at,
+                new_files=int(engine.get("usage_delta") or 0),
+                attempts=engine.get("attempts") or 0,
+                profile_id=(engine.get("profile") or {}).get("id") or profile_id,
+            )
             # 자동 판정으로 멈춘 소스를 직접 수집해 성공했다 → 중지가 풀렸다는 것도 알린다.
             # 사람이 지정한 ENDED/DELETED 는 mark_source_success 가 건드리지 않으므로
             # 새 상태가 ACTIVE 일 때만 해제 알림을 보낸다.
@@ -5233,6 +5509,16 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
 
         await asyncio.to_thread(_db_mark_failure, source_id, engine.get("errors"))
         failure_category = error_logger.classify_category(engine.get("errors"))
+        await asyncio.to_thread(
+            _db_record_run,
+            source_id,
+            source,
+            models.RUN_STATUS_ERROR,
+            started_at,
+            attempts=engine.get("attempts") or 0,
+            profile_id=(engine.get("profile") or {}).get("id") or profile_id,
+            reason=error_logger.summarize_errors(engine.get("errors")),
+        )
         await asyncio.to_thread(_db_note_backoff, source_id, failure_category)
         # 원인별 ERROR 행은 mark_source_failure 가 이미 남겼다. 같은 실패를 ERROR 로
         # 한 번 더 쌓으면 오류 패널 숫자가 2배가 되므로, 실행 요약은 INFO(경과)로 남긴다.
@@ -5285,6 +5571,14 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             return {"id": source_id, "status": "done", "message": str(exc)}
         await asyncio.to_thread(_db_mark_failure, source_id, [{"code": None, "message": str(exc)}])
         await asyncio.to_thread(_db_note_backoff, source_id, "exception")
+        await asyncio.to_thread(
+            _db_record_run,
+            source_id,
+            source if isinstance(locals().get("source"), dict) else None,
+            models.RUN_STATUS_ERROR,
+            started_at,
+            reason=str(exc),
+        )
         # 원인은 mark_source_failure 가 ERROR 행으로 남겼다(위 실패 경로와 같은 규칙).
         await asyncio.to_thread(
             error_logger.log,

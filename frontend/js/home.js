@@ -6,7 +6,20 @@
     selected: null,
     statusTimer: null,
     liveTimer: null,
+    activityTimer: null,
     trendMode: "daily",
+    recentSort: "posted",
+    recentItems: [],
+    recentPool: [],
+    recentWanted: 0,
+    recentFetch: 0,
+    recentPage: 0,
+    recentTotal: 0,
+    recentExhausted: false,
+    recentFilling: false,
+    recentResizeTimer: null,
+    recentResizeBound: false,
+    postMedia: {},
     live: null
   };
 
@@ -44,6 +57,44 @@
     var sec = s % 60;
     function pad(n) { return (n < 10 ? "0" : "") + n; }
     return pad(h) + ":" + pad(m) + ":" + pad(sec);
+  }
+
+  function fmtNumber(value) {
+    return String(Math.round(Number(value) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+
+  function parseStamp(value) {
+    if (!value) {
+      return null;
+    }
+    var text = String(value).replace(" ", "T");
+    var date = new Date(text);
+    return isNaN(date.getTime()) ? null : date;
+  }
+
+  // 타임라인 시각은 "방금/12분 전/어제 18:20" 으로 줄인다. 오늘 것만 시계를 보여준다.
+  function fmtWhen(value) {
+    var date = parseStamp(value);
+    if (!date) {
+      return "-";
+    }
+    var now = new Date();
+    var diff = Math.floor((now.getTime() - date.getTime()) / 1000);
+    if (diff >= 0 && diff < 60) {
+      return "방금";
+    }
+    if (diff >= 60 && diff < 3600) {
+      return Math.floor(diff / 60) + "분 전";
+    }
+    function pad(n) { return (n < 10 ? "0" : "") + n; }
+    var clock = pad(date.getHours()) + ":" + pad(date.getMinutes());
+    if (date.toDateString() === now.toDateString()) {
+      return clock;
+    }
+    if (diff >= 0 && diff < 6 * 86400) {
+      return Math.floor(diff / 86400) + "일 전";
+    }
+    return (date.getMonth() + 1) + "/" + date.getDate();
   }
 
   // ---------------------------------------------------------------- KDE
@@ -174,6 +225,11 @@
   }
 
   // ------------------------------------------------------- Master control
+  function chip(text, tone, live) {
+    return '<span class="home-chip' + (tone ? " is-" + tone : "") + '">' +
+      (live ? '<i class="dot live"></i>' : "") + text + "</span>";
+  }
+
   function renderMaster(live) {
     var sched = (live && live.scheduler) || {};
     var watcher = (live && live.watcher) || {};
@@ -185,46 +241,138 @@
     if (watchEl) {
       watchEl.checked = watcher.running === true;
       watchEl.disabled = watcher.available === false;
-      if (watcher.available === false) {
-        watchEl.title = "playwright 미설치";
-      } else {
-        watchEl.title = "";
-      }
+      watchEl.title = watcher.available === false ? "playwright 미설치" : "";
+    }
+    var deferred = (live && live.deferred) || [];
+    var chips = byId("nowChips");
+    if (chips) {
+      var parts = [
+        chip(
+          "스케줄러 " + (sched.enabled ? "가동" : "정지"),
+          sched.enabled ? "accent" : "",
+          sched.enabled
+        ),
+        chip("<b>" + (sched.running || 0) + "</b> / " + (sched.maxConcurrency || 0) + " 동시 실행", ""),
+        chip(
+          "감시자 " + (watcher.running ? "켜짐" : "꺼짐") +
+            (watcher.available === false ? " (미설치)" : ""),
+          watcher.running ? "ok" : ""
+        ),
+        chip(
+          "지연 <b>" + deferred.length + "</b>",
+          deferred.length ? "warn" : ""
+        )
+      ];
+      chips.innerHTML = parts.join("");
     }
     var status = byId("masterStatus");
     if (status) {
-      var siteLimits = sched.siteConcurrency || {};
-      var siteRunning = sched.siteRunning || {};
-      var siteNames = Object.keys(siteLimits).sort();
-      var siteText = siteNames.slice(0, 3).map(function (name) {
-        return name + " " + (siteRunning[name] || 0) + "/" + siteLimits[name];
-      }).join(", ");
-      if (siteNames.length > 3) {
-        siteText += " 외 " + (siteNames.length - 3);
-      }
       status.textContent =
-        "스케줄러 " + (sched.enabled ? "ON" : "OFF") +
-        " · 동시 " + (sched.running || 0) + "/" + (sched.maxConcurrency || 0) +
-        (siteText ? " (" + siteText + ")" : "") +
-        " · 감시자 " + (watcher.running ? "ON" : "OFF") +
-        (watcher.available === false ? " (미설치)" : "");
+        "자동 " + (live.active_sources || 0) +
+        " · 수동 " + (live.manual_sources || 0) +
+        " · 전체 " + (live.total_sources || 0);
+    }
+    var summary = byId("nowSummary");
+    if (summary) {
+      summary.textContent = "소스 " + (live.total_sources || 0) + "개 · 실행 " +
+        (live.running_sources || 0) + "개";
+    }
+  }
+
+  // --------------------------------------------------------- Site slots
+  function siteEntries(live) {
+    var limits = ((live && live.scheduler) || {}).siteConcurrency || {};
+    var running = ((live && live.scheduler) || {}).siteRunning || {};
+    return Object.keys(limits).sort().map(function (site) {
+      return {
+        site: site,
+        cap: Number(limits[site]) || 0,
+        used: Number(running[site]) || 0
+      };
+    });
+  }
+
+  function gauge(ratio, tone) {
+    var width = Math.max(0, Math.min(100, Math.round((ratio || 0) * 100)));
+    return '<span class="home-gauge' + (tone ? " is-" + tone : "") +
+      '"><i style="width:' + width + '%"></i></span>';
+  }
+
+  function renderSiteSlots(live) {
+    var box = byId("siteSlots");
+    if (!box) {
+      return;
+    }
+    var rows = siteEntries(live);
+    if (!rows.length) {
+      box.innerHTML = '<p class="muted home-empty">제한된 사이트가 없습니다.</p>';
+      return;
+    }
+    box.innerHTML = rows.slice(0, 8).map(function (row) {
+      var ratio = row.cap ? row.used / row.cap : 0;
+      return '<div class="home-slot">' +
+        '<span class="home-slot-site">' + esc(row.site) + "</span>" +
+        gauge(ratio, row.used ? "warn" : "cool") +
+        '<span class="home-slot-num">' + row.used + "/" + (row.cap || "∞") + "</span>" +
+        "</div>";
+    }).join("");
+  }
+
+  function renderBlocked(live) {
+    var valueEl = byId("blockedValue");
+    var metaEl = byId("blockedMeta");
+    if (!valueEl) {
+      return;
+    }
+    var deferred = (live && live.deferred) || [];
+    valueEl.textContent = String(deferred.length);
+    valueEl.classList.toggle("danger", deferred.length > 0);
+    if (metaEl) {
+      if (!deferred.length) {
+        metaEl.textContent = "쿨다운으로 밀린 소스 없음";
+      } else {
+        var first = deferred[0];
+        var resume = String(first.resume_at || "").replace("T", " ");
+        metaEl.textContent = (first.name || "") + (resume ? " · " + resume.slice(11, 16) : "");
+      }
     }
   }
 
   // --------------------------------------------------------- Trend chart
   function renderTrend(live) {
     var trend = (live && live.trend) || {};
-    var daily = trend.daily || [];
-    var monthly = trend.monthly || [];
-    var rows = state.trendMode === "monthly" ? monthly : daily;
-    var keyField = state.trendMode === "monthly" ? "month" : "date";
+    var monthly = state.trendMode === "monthly";
+    var rows = (monthly ? trend.monthly : trend.daily) || [];
+    var keyField = monthly ? "month" : "date";
     var max = 1;
     rows.forEach(function (row) { max = Math.max(max, row.count || 0); });
-    var total = rows.reduce(function (acc, row) { return acc + (row.count || 0); }, 0);
+    var runs = rows.reduce(function (acc, row) { return acc + (row.count || 0); }, 0);
+    var files = rows.reduce(function (acc, row) { return acc + (row.files || 0); }, 0);
     var totalEl = byId("trendTotal");
     if (totalEl) {
-      totalEl.textContent = (state.trendMode === "monthly" ? "월별 최근 " : "최근 30일 ") +
-        total + "건";
+      // 로그 폴백은 new_files 를 모른다 — "신규 0개"로 오독되지 않게 생략한다.
+      totalEl.textContent = (monthly ? "최근 12개월 · " : "최근 30일 · ") +
+        "실행 " + fmtNumber(runs) + "회" +
+        (trend.source === "run_history" ? " · 신규 " + fmtNumber(files) + "개" : "");
+    }
+    var coverageEl = byId("trendCoverage");
+    if (coverageEl && !monthly) {
+      var activeDays = trend.active_days || 0;
+      coverageEl.textContent = "값 있는 날 " + activeDays + "/" + rows.length + "일";
+    } else if (coverageEl) {
+      coverageEl.textContent = "";
+    }
+    // 로그 병합 집계로 폴백한 경우에만 안내한다. run_history 가 차면 사라진다.
+    var noteEl = byId("trendNote");
+    if (noteEl) {
+      if (trend.source === "log") {
+        noteEl.textContent = "아직 실행 이력이 없어 예전 로그 집계로 표시합니다. " +
+          "로그는 같은 소스의 성공을 1행으로 합쳐 실행 단위 시계열이 없습니다 — " +
+          "다음 수집부터 실행마다 1행이 쌓여 이 공백이 채워집니다.";
+        noteEl.classList.remove("hidden");
+      } else {
+        noteEl.classList.add("hidden");
+      }
     }
     var chart = byId("trendChart");
     if (!chart) {
@@ -238,9 +386,70 @@
       var count = row.count || 0;
       var h = count > 0 ? Math.max(4, Math.round((count / max) * 100)) : 2;
       var label = row[keyField] || "";
+      var title = label + " · " + count + "회";
+      if (row.files) {
+        title += " · 신규 " + row.files + "개";
+      }
       return '<div class="trend-bar' + (count ? "" : " zero") +
-        '" style="height:' + h + '%" title="' + esc(label) + " · " + count + '건"></div>';
+        '" style="height:' + h + '%" title="' + esc(title) + '"></div>';
     }).join("");
+  }
+
+  // ------------------------------------------------- 접힘 묶음(구성/분포)
+  function barRow(label, value, max, tone) {
+    var ratio = max ? value / max : 0;
+    return '<div class="home-bar-row">' +
+      '<span class="home-bar-label">' + esc(label) + "</span>" +
+      gauge(ratio, tone || "cool") +
+      '<span class="home-bar-num">' + fmtNumber(value) + "</span>" +
+      "</div>";
+  }
+
+  function renderComposition(live) {
+    var cycles = (live && live.cycle_counts) || {};
+    var smart = Number(cycles.smart) || 0;
+    var fixed = Number(cycles.fixed) || 0;
+    var manual = Number(cycles.manual) || 0;
+    var max = Math.max(smart, fixed, manual, 1);
+    var box = byId("cycleBars");
+    if (box) {
+      box.innerHTML =
+        barRow("지능형", smart, max, "ok") +
+        barRow("고정", fixed, max, "warn") +
+        barRow("수동", manual, max, "cool");
+    }
+    var meta = byId("compositionMeta");
+    if (meta) {
+      meta.textContent = "지능형 " + smart + " · 고정 " + fixed + " · 수동 " + manual;
+    }
+    var activeMeta = byId("activeSourcesMeta");
+    if (activeMeta) {
+      activeMeta.textContent = "자동 수집 대상 " + (live.active_sources || 0) +
+        " / 전체 " + (live.total_sources || 0);
+    }
+  }
+
+  function renderSites(live) {
+    var rows = (live && live.site_counts) || [];
+    var box = byId("siteBars");
+    var meta = byId("sitesMeta");
+    if (!box) {
+      return;
+    }
+    if (!rows.length) {
+      box.innerHTML = '<p class="muted home-empty">등록된 사이트가 없습니다.</p>';
+      if (meta) {
+        meta.textContent = "-";
+      }
+      return;
+    }
+    var max = rows.reduce(function (acc, row) { return Math.max(acc, row.count || 0); }, 1);
+    box.innerHTML = rows.map(function (row) {
+      return barRow(row.site || "기타", row.count || 0, max);
+    }).join("");
+    if (meta) {
+      meta.textContent = "상위 " + rows.length + "개 사이트";
+    }
   }
 
   // -------------------------------------------------------- Live queue
@@ -341,26 +550,14 @@
       }
       return;
     }
-    valueEl.textContent = fmtRemaining(first.due_in || 0);
+    // due_in 은 0 에서 잘린다(이미 지난 소스). "0초 남음" 은 오독되므로 "지금" 으로 쓴다.
+    var seconds = Number(first.due_in) || 0;
+    valueEl.textContent = seconds > 0 ? fmtRemaining(seconds) : "지금";
     var running = (first.state === "running");
     if (metaEl) {
       metaEl.textContent = (first.name || "") +
         (first.label ? " · " + first.label : "") +
         (running ? " (진행 중)" : "");
-    }
-  }
-
-  function renderActiveSources(live) {
-    var valueEl = byId("activeSourcesValue");
-    var metaEl = byId("activeSourcesMeta");
-    if (!valueEl) {
-      return;
-    }
-    valueEl.textContent = String(live.active_sources || 0);
-    if (metaEl) {
-      metaEl.textContent = "자동 " + (live.active_sources || 0) +
-        " · 수동 " + (live.manual_sources || 0) +
-        " · 전체 " + (live.total_sources || 0);
     }
   }
 
@@ -380,10 +577,14 @@
 
   function renderProfiles(live) {
     var box = byId("profileCooldownList");
+    var meta = byId("profilesMeta");
+    var profiles = (live && live.profiles) || [];
+    if (meta) {
+      meta.textContent = profiles.length ? profiles.length + "개 쿨다운/대기" : "정상";
+    }
     if (!box) {
       return;
     }
-    var profiles = (live && live.profiles) || [];
     if (!profiles.length) {
       box.innerHTML = '<p class="muted">쿨다운 중인 프로파일 없음</p>';
       return;
@@ -410,27 +611,373 @@
     }).join("");
   }
 
-  function renderHotPicks(live) {
-    var track = byId("hotPicksTrack");
-    if (!track) {
+  // ------------------------------------------------------ 최근 수집 타일
+  // 정렬은 두 가지다: posted(게시일 최신순) / collected(방금 내려받은 순). 게시일 하나만
+  // 쓰면, 날짜를 못 읽어 파일 mtime 으로 채워진 행이 "최신" 자리를 차지한다.
+  var RECENT_SORT_STORAGE = "laf.home.recentSort";
+
+  function readRecentSort() {
+    try {
+      return window.localStorage.getItem(RECENT_SORT_STORAGE) === "collected"
+        ? "collected"
+        : "posted";
+    } catch (error) {
+      return "posted";
+    }
+  }
+
+  function recentWhen(item) {
+    if (state.recentSort === "collected" && item.collected_at) {
+      return item.collected_at;
+    }
+    return item.posted_at;
+  }
+
+  // 타일 수는 "행을 꽉 채우는" 열 배수로 받는다. 18칸을 5열에 넣으면 마지막 줄이 3칸만 차
+  // 빈자리가 남는다. 열 수는 auto-fill 이라 폭마다 다르므로 렌더 직전에 잰다.
+  var RECENT_TILES = 18;
+  var RECENT_TILES_MAX = 60; // /api/home/recent limit 상한
+  var RECENT_SPARE = 6; // 썸네일 깨짐으로 빈 칸이 생길 때 메울 예비분
+
+  function recentColumns() {
+    var box = byId("recentTiles");
+    var tracks = box
+      ? String(window.getComputedStyle(box).gridTemplateColumns || "").trim()
+      : "";
+    var count = tracks ? tracks.split(/\s+/).length : 0;
+    return count > 0 ? count : 5;
+  }
+
+  // 5열·18칸 → 20칸(4줄), 3열 → 18칸(6줄). 상한(60)을 넘지 않는다.
+  function recentTarget() {
+    var cols = recentColumns();
+    return Math.min(RECENT_TILES_MAX, Math.ceil(RECENT_TILES / cols) * cols);
+  }
+
+  function recentTileMarkup(item, index) {
+    // 원격(기기 토큰)에서는 `<img src>` 가 401 이라 공용 클라이언트가 blob 으로 물려준다.
+    return '<a class="home-tile" href="#" data-tile-index="' + index +
+      '" title="' + esc(item.uploader || item.site) + '">' +
+      '<img loading="lazy" alt="" data-media-path="' + esc(item.thumbnail) + '">' +
+      (item.media_count > 1
+        ? '<span class="home-tile-count">' + item.media_count + "</span>"
+        : "") +
+      '<span class="home-tile-meta">' +
+      '<span class="home-tile-site">' + esc(item.site) + "</span>" +
+      '<span class="home-tile-time">' + esc(fmtWhen(recentWhen(item))) + "</span>" +
+      "</span></a>";
+  }
+
+  function syncRecentMeta() {
+    var meta = byId("recentMeta");
+    if (!meta) {
       return;
     }
-    var picks = (live && live.hot_picks) || [];
-    if (!picks.length) {
-      track.innerHTML = '<p class="muted">표시할 항목이 없습니다.</p>';
+    var label = state.recentSort === "collected" ? "수집한 순" : "게시일 최신순";
+    var shown = state.recentItems.length;
+    meta.textContent = shown ? shown + "건 · " + label : label;
+  }
+
+  // 한 페이지 = 행을 꽉 채운 타일 묶음. 서버가 준 전체 건수로 페이지 수를 만든다 —
+  // "다음"이 언제 끝인지 알아야 마지막 페이지에서 멈출 수 있다.
+  function recentPageCount(total) {
+    var size = state.recentWanted || recentTarget();
+    var count = typeof total === "number" ? total : state.recentTotal || 0;
+    return Math.max(1, Math.ceil(count / size));
+  }
+
+  function syncRecentPager() {
+    var pager = byId("recentPager");
+    if (!pager) {
       return;
     }
-    track.innerHTML = picks.map(function (p) {
-      // 원격(기기 토큰)에서는 `<img src>` 가 401 이라 공용 클라이언트가 blob 으로 물려준다.
-      return '<a class="hot-card" href="#" data-source-id="' + p.source_id + '">' +
-        '<img class="hot-thumb" loading="lazy" data-media-path="' + esc(p.thumbnail) +
-        '" alt="' + esc(p.name || "") + '" onerror="this.style.opacity=0.2">' +
-        '<div class="hot-meta"><span class="hot-name">' + esc(p.name || "") + "</span>" +
-        '<span class="muted">' + (p.image_count || 0) + "개</span></div></a>";
-    }).join("");
+    var pages = recentPageCount();
+    pager.hidden = pages <= 1;
+    var label = byId("recentPageMeta");
+    if (label) {
+      label.textContent = state.recentPage + 1 + " / " + pages + " 페이지";
+    }
+    var prev = byId("recentPrev");
+    if (prev) {
+      prev.disabled = state.recentPage <= 0;
+    }
+    var next = byId("recentNext");
+    if (next) {
+      next.disabled = state.recentPage >= pages - 1;
+    }
+  }
+
+  function goRecentPage(page) {
+    if (page < 0 || page > recentPageCount() - 1 || page === state.recentPage) {
+      return;
+    }
+    loadRecent(undefined, page).then(function () {
+      // 페이지를 넘기면 새 타일은 위쪽에 그려진다. 지금 위치에서 보이지 않으면 끌어 올린다.
+      var box = byId("recentTiles");
+      if (box && box.getBoundingClientRect().top < 0) {
+        box.scrollIntoView({ block: "start", behavior: "smooth" });
+      }
+    });
+  }
+
+  function paintRecentTiles() {
+    var box = byId("recentTiles");
+    if (!box) {
+      return;
+    }
+    box.innerHTML = state.recentItems.map(recentTileMarkup).join("");
     if (window.API && window.API.attachImages) {
-      window.API.attachImages(track);
+      window.API.attachImages(box);
     }
+    watchRecentThumbs(box);
+  }
+
+  // 썸네일이 깨지면 그 타일은 빈 상자로 남는다. 실패한 칸은 걷어내고 다음 항목으로 메운다.
+  function watchRecentThumb(img) {
+    if (!img || img.getAttribute("data-recent-watch")) {
+      return;
+    }
+    img.setAttribute("data-recent-watch", "1");
+    img.addEventListener("error", function () {
+      dropRecentTile(img);
+    });
+  }
+
+  function watchRecentThumbs(root) {
+    Array.prototype.forEach.call(
+      root.querySelectorAll("img[data-media-path]"),
+      watchRecentThumb
+    );
+  }
+
+  function reindexRecentTiles() {
+    var box = byId("recentTiles");
+    if (!box) {
+      return;
+    }
+    Array.prototype.forEach.call(box.querySelectorAll(".home-tile"), function (tile, index) {
+      tile.setAttribute("data-tile-index", index);
+    });
+  }
+
+  function appendRecentTile(item) {
+    var box = byId("recentTiles");
+    if (!box) {
+      return;
+    }
+    box.insertAdjacentHTML("beforeend", recentTileMarkup(item, state.recentItems.length));
+    state.recentItems.push(item);
+    var tile = box.lastElementChild;
+    var img = tile ? tile.querySelector("img[data-media-path]") : null;
+    if (img) {
+      watchRecentThumb(img);
+      if (window.API && window.API.attachImage) {
+        window.API.attachImage(img);
+      }
+    }
+  }
+
+  function dropRecentTile(img) {
+    var tile = img && img.closest ? img.closest(".home-tile") : null;
+    // 이미 걷어낸 타일의 늦은 error 는 무시한다. 다시 그린 뒤 살아 있는 목록에서 엉뚱한
+    // 항목을 지우면 타일과 state.recentItems 의 대응이 어긋나 클릭이 다른 게시물을 연다.
+    if (!tile || !tile.parentNode) {
+      return;
+    }
+    var index = parseInt(tile.getAttribute("data-tile-index"), 10);
+    if (!isNaN(index)) {
+      state.recentItems.splice(index, 1);
+    }
+    if (tile.parentNode) {
+      tile.parentNode.removeChild(tile);
+    }
+    reindexRecentTiles();
+    var spare = state.recentPool.shift();
+    if (spare) {
+      appendRecentTile(spare);
+      syncRecentMeta();
+      return;
+    }
+    syncRecentMeta();
+    // 예비분까지 소진했고 서버가 더 줄 수 있으면 상한 안에서 한 번 더 크게 받아 다시 그린다.
+    if (
+      !state.recentFilling &&
+      state.recentItems.length < state.recentWanted &&
+      state.recentFetch < RECENT_TILES_MAX &&
+      !state.recentExhausted
+    ) {
+      loadRecent(Math.min(RECENT_TILES_MAX, state.recentFetch + state.recentWanted));
+    }
+  }
+
+  function renderRecent(items, wanted) {
+    var box = byId("recentTiles");
+    var empty = byId("recentEmpty");
+    if (!box) {
+      return;
+    }
+    var target = wanted || recentTarget();
+    state.recentWanted = target;
+    state.recentItems = items.slice(0, target);
+    state.recentPool = items.slice(target);
+    if (empty) {
+      empty.hidden = items.length > 0;
+      if (!items.length) {
+        empty.textContent = "최근 수집 항목이 없습니다.";
+      }
+    }
+    syncRecentMeta();
+    if (!items.length) {
+      box.innerHTML = "";
+      syncRecentPager();
+      return;
+    }
+    paintRecentTiles();
+    syncRecentPager();
+  }
+
+  function loadRecent(limit, page) {
+    if (state.recentFilling) {
+      return Promise.resolve();
+    }
+    var wanted = recentTarget();
+    if (typeof page === "number" && page >= 0) {
+      state.recentPage = page;
+    }
+    state.recentWanted = wanted;
+    // 페이지 경계는 화면 열 수에서 나온다. 폭이 바뀌면 같은 페이지 번호가 다른 위치를 가리키지만
+    // (더 이전/더 최근) 순서는 유지된다 — 빈 페이지보다 낫다.
+    var offset = state.recentPage * wanted;
+    var fetchCount = Math.max(
+      wanted,
+      Math.min(RECENT_TILES_MAX, limit || wanted + RECENT_SPARE)
+    );
+    state.recentFilling = true;
+    return window.API.getHomeRecent(fetchCount, state.recentSort, offset).then(function (data) {
+      var items = (data && data.items) || [];
+      var total = parseInt((data && data.total) || 0, 10);
+      if (!isNaN(total)) {
+        state.recentTotal = total;
+      }
+      // 마지막 페이지를 보던 중 목록이 줄어(삭제·재색인) 빈 페이지가 되면 끝 페이지로 물러난다.
+      if (!items.length && state.recentPage > 0) {
+        state.recentFilling = false;
+        return loadRecent(limit, recentPageCount() - 1);
+      }
+      state.recentFetch = fetchCount;
+      // 요청보다 적게 왔다는 건 서버에 더 없다는 뜻이다. 이때는 빈 칸을 채우려 재요청하지 않는다.
+      state.recentExhausted = items.length < fetchCount;
+      renderRecent(items, wanted);
+    }).catch(function () {
+      var empty = byId("recentEmpty");
+      if (empty) {
+        empty.hidden = false;
+        empty.textContent = "최근 수집을 불러오지 못했습니다.";
+      }
+    }).then(function () {
+      state.recentFilling = false;
+    });
+  }
+
+  // 타일 클릭 = 크게 보기. 소스 편집은 라이트박스 하단 버튼으로 한 단계 안쪽에 있다.
+  function recentLightboxItems() {
+    return state.recentItems.map(function (item) {
+      return {
+        src: item.thumbnail,
+        site: item.site,
+        uploader: item.uploader,
+        when: fmtWhen(recentWhen(item)),
+        postUrl: item.post_url || "",
+        sourceId: item.source_id || null
+      };
+    });
+  }
+
+  // 여러 장인 게시물은 그 게시물의 이미지를 모아 연다. 타일 한 장만 보여주고 끝내면
+  // 나머지 장은 볼 방법이 없다(게시물 단위 묶음은 서버가 파일명으로 다시 만든다).
+  function loadPostMedia(item) {
+    var key = String(item.id);
+    if (state.postMedia[key]) {
+      return Promise.resolve(state.postMedia[key]);
+    }
+    if (!window.API || !window.API.getPostMedia) {
+      return Promise.resolve([]);
+    }
+    return window.API.getPostMedia(item.id).then(function (data) {
+      var list = ((data && data.items) || []).map(function (entry) {
+        return {
+          src: entry.url,
+          site: (data && data.site) || item.site,
+          uploader: (data && data.uploader) || item.uploader,
+          when: fmtWhen(recentWhen(item)),
+          postUrl: (data && data.post_url) || item.post_url || "",
+          sourceId: item.source_id || null
+        };
+      });
+      state.postMedia[key] = list;
+      return list;
+    }).catch(function () {
+      // 실패는 캐시하지 않는다 — 다음 클릭에서 다시 시도한다.
+      return [];
+    });
+  }
+
+  function openRecentLightbox(index) {
+    if (!window.MediaLightbox || !state.recentItems.length) {
+      return;
+    }
+    var item = state.recentItems[index];
+    var items = recentLightboxItems();
+    if (!item || (item.media_count || 0) < 2) {
+      window.MediaLightbox.open(items, index || 0);
+      return;
+    }
+    loadPostMedia(item).then(function (postItems) {
+      // 목록을 못 받으면(형제 파일이 전부 사라졌거나 구 서버가 404) 클릭한 타일에서 연다.
+      // 0 으로 열면 세 번째 사진을 눌러도 첫 사진이 뜬다.
+      if (postItems.length > 1) {
+        window.MediaLightbox.open(postItems, 0);
+        return;
+      }
+      window.MediaLightbox.open(items, index || 0);
+    });
+  }
+
+  // ---------------------------------------------------------- 활동 피드
+  function renderActivity(data) {
+    var feed = byId("activityFeed");
+    if (!feed) {
+      return;
+    }
+    var items = (data && data.items) || [];
+    if (!items.length) {
+      feed.innerHTML = '<li class="home-feed-empty">수집 기록이 없습니다.</li>';
+      return;
+    }
+    var limit = window.innerWidth <= 760 ? 8 : 12;
+    var shown = items.slice(0, limit);
+    feed.innerHTML = shown.map(function (item) {
+      var text = item.text || "";
+      var isNew = (item.new_files || 0) > 0;
+      return "<li>" +
+        '<span class="home-feed-at" title="' + esc(item.at || "") + '">' +
+        esc(fmtWhen(item.at)) + "</span>" +
+        '<span class="home-feed-kind' + (item.tone ? " is-" + esc(item.tone) : "") + '"' +
+        ' title="' + esc(item.kind) + '">' + esc(item.kind) + "</span>" +
+        '<span class="home-feed-body">' +
+        '<span class="home-feed-src">' + esc(item.source || "-") + (item.site
+          ? ' <span class="muted">· ' + esc(item.site) + "</span>" : "") + "</span>" +
+        (text
+          ? '<span class="home-feed-text' + (isNew ? " is-new" : "") + '">' + esc(text) + "</span>"
+          : "") +
+        "</span></li>";
+    }).join("") + (items.length > limit
+      ? '<li class="home-feed-empty">외 ' + (items.length - limit) + "건</li>"
+      : "");
+  }
+
+  function loadActivity() {
+    return window.API.getHomeActivity(30).then(renderActivity).catch(function () {});
   }
 
   // 처음 렌더는 기준선만 잡는다 — 과거 알림을 새 것처럼 띄우지 않는다.
@@ -442,10 +989,14 @@
 
   function renderAlerts(live) {
     var box = byId("alertHistoryList");
+    var meta = byId("alertsMeta");
+    var alerts = (live && live.recent_alerts) || [];
+    if (meta) {
+      meta.textContent = alerts.length ? alerts.length + "건" : "없음";
+    }
     if (!box) {
       return;
     }
-    var alerts = (live && live.recent_alerts) || [];
     var keys = alerts.map(alertKey);
     if (seenAlertKeys) {
       alerts.forEach(function (alert, index) {
@@ -526,13 +1077,15 @@
   function renderLive(live) {
     state.live = live;
     renderMaster(live);
-    renderTrend(live);
     renderQueue(live);
+    renderSiteSlots(live);
     renderNextScheduled(live);
-    renderActiveSources(live);
+    renderBlocked(live);
     renderErrors(live);
+    renderTrend(live);
+    renderComposition(live);
+    renderSites(live);
     renderProfiles(live);
-    renderHotPicks(live);
     renderAlerts(live);
   }
 
@@ -691,6 +1244,41 @@
         });
       });
     }
+    // 최근 수집 정렬: 게시일 ↔ 수집한 순. 선택은 다음 방문까지 남긴다.
+    state.recentSort = readRecentSort();
+    var sortButtons = document.querySelectorAll("[data-recent-sort]");
+    Array.prototype.forEach.call(sortButtons, function (button) {
+      button.classList.toggle("active", button.dataset.recentSort === state.recentSort);
+      button.addEventListener("click", function () {
+        var mode = button.dataset.recentSort === "collected" ? "collected" : "posted";
+        if (mode === state.recentSort) {
+          return;
+        }
+        state.recentSort = mode;
+        try {
+          window.localStorage.setItem(RECENT_SORT_STORAGE, mode);
+        } catch (error) {
+          /* 저장 실패는 무시(사생활 모드) */
+        }
+        Array.prototype.forEach.call(sortButtons, function (b) {
+          b.classList.toggle("active", b === button);
+        });
+        // 정렬이 바뀌면 "최근"의 기준 자체가 바뀐다 — 페이지를 처음으로 되돌린다.
+        loadRecent(undefined, 0);
+      });
+    });
+    var recentPrev = byId("recentPrev");
+    if (recentPrev) {
+      recentPrev.addEventListener("click", function () {
+        goRecentPage(state.recentPage - 1);
+      });
+    }
+    var recentNext = byId("recentNext");
+    if (recentNext) {
+      recentNext.addEventListener("click", function () {
+        goRecentPage(state.recentPage + 1);
+      });
+    }
     var trendButtons = document.querySelectorAll("[data-trend]");
     Array.prototype.forEach.call(trendButtons, function (button) {
       button.addEventListener("click", function () {
@@ -720,24 +1308,26 @@
         }
       });
     }
-    var hotTrack = byId("hotPicksTrack");
-    if (hotTrack) {
-      hotTrack.addEventListener("click", function (event) {
-        var card = event.target.closest ? event.target.closest(".hot-card") : null;
+    var tileBox = byId("recentTiles");
+    if (tileBox) {
+      tileBox.addEventListener("click", function (event) {
+        var card = event.target.closest ? event.target.closest(".home-tile") : null;
         if (!card) {
           return;
         }
         event.preventDefault();
-        var sourceId = parseInt(card.dataset.sourceId, 10);
-        var match = state.sources.filter(function (s) { return s.id === sourceId; })[0];
-        if (match && window.Modals && window.Modals.openSource) {
-          window.Modals.openSource(match);
-        } else if (window.Router && window.Router.go) {
-          window.Router.go("db");
-        } else if (window.Nav) {
-          window.Nav.switchPage("db");
-        }
+        openRecentLightbox(parseInt(card.getAttribute("data-tile-index"), 10) || 0);
       });
+    }
+  }
+
+  // /api/sources 는 509KB(220건)다. 첫 페인트를 막지 않도록 유휴 시간에 받는다.
+  function loadSourcesWhenIdle() {
+    var run = function () { loadSources().then(renderQuickLinks); };
+    if (window.requestIdleCallback) {
+      window.requestIdleCallback(run, { timeout: 3000 });
+    } else {
+      window.setTimeout(run, 1200);
     }
   }
 
@@ -752,8 +1342,10 @@
     setupDiscord();
     bindControls();
     bindQueueStop();
-    loadSources().then(renderQuickLinks);
+    loadSourcesWhenIdle();
     loadLive();
+    loadActivity();
+    loadRecent();
     startEventStream();
     refreshRecommend();
     if (!state.liveTimer) {
@@ -764,12 +1356,40 @@
         loadLive();
       }, 4000);
     }
+    // 타임라인은 실행 단위 기록이라 대시보드보다 느리게 갱신해도 된다(30초).
+    if (!state.activityTimer) {
+      state.activityTimer = window.setInterval(function () {
+        if (document.hidden) {
+          return;
+        }
+        loadActivity();
+        loadRecent();
+      }, 30000);
+    }
+    // 열 수(auto-fill)가 바뀌면 타일 수가 행 배수에서 어긋나 마지막 줄이 빈다.
+    if (!state.recentResizeBound) {
+      state.recentResizeBound = true;
+      window.addEventListener("resize", function () {
+        if (state.recentResizeTimer) {
+          window.clearTimeout(state.recentResizeTimer);
+        }
+        state.recentResizeTimer = window.setTimeout(function () {
+          state.recentResizeTimer = null;
+          if (recentTarget() === state.recentWanted) {
+            return;
+          }
+          loadRecent();
+        }, 250);
+      });
+    }
   }
 
   window.Home = {
     init: init,
     refresh: function () {
       loadLive();
+      loadActivity();
+      loadRecent();
       refreshRecommend();
     },
     reload: loadSources

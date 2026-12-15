@@ -367,3 +367,43 @@ def test_popular_rank_components_and_collections():
                 session.delete(obj)
         session.commit()
         session.close()
+
+
+def test_inkbunny_filename_follows_app_contract():
+    """다운로드 이름 형식이 `{date} - {author} - {site} - {post_id}-{n}(...).ext` 계약을 지킨다.
+
+    inkbunny 는 게시일을 파일명에 넣지 않아 색인이 mtime 으로 떨어지고 있었고,
+    post_id 자리에 `submission_id file_id title` 이 통째로 들어갔다.
+    """
+    parsed = post_index.parse_filename(
+        "2024-09-12 013818 - BChalk - inkbunny - 3421280-1(Michiru 2).png"
+    )
+    assert parsed["posted_at"] == datetime(2024, 9, 12, 1, 38, 18)
+    assert parsed["author"] == "BChalk"
+    assert parsed["site"] == "inkbunny"
+    assert parsed["post_id"] == "3421280"
+
+
+def test_inkbunny_metadata_json_supplies_submission_id_and_url(tmp_path):
+    """metadata.json 의 submission_id 가 post_id 가 되고 게시물 URL 이 만들어진다."""
+    media = tmp_path / "2607083 3849191 Vassago 2.png"
+    media.write_bytes(b"x")
+    info = {
+        "submission_id": "2607083",
+        "username": "BChalk",
+        "category": "inkbunny",
+        "title": "Vassago 2",
+        "date": "2021-12-20 23:35:53",
+        "num": 1,
+    }
+    entry = post_index._post_from_media(
+        str(media),
+        media.name,
+        media.name,
+        info,
+        {"site": "inkbunny", "key": "BChalk", "name": "BChalk"},
+    )
+    assert entry["origin"] == "metadata"
+    assert entry["post_id"] == "2607083"
+    assert entry["post_url"] == "https://inkbunny.net/s/2607083"
+    assert entry["posted_at"] == datetime(2021, 12, 20, 23, 35, 53)

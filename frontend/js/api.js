@@ -599,6 +599,44 @@
     getDashboardLive: function () {
       return request("/api/dashboard/live");
     },
+    getHomeActivity: function (limit) {
+      return request("/api/home/activity?limit=" + (limit || 30));
+    },
+    getHomeRecent: function (limit, sort, offset) {
+      return request(
+        "/api/home/recent?limit=" + (limit || 12) +
+        "&sort=" + encodeURIComponent(sort || "posted") +
+        "&offset=" + (offset || 0)
+      );
+    },
+    getConsoleSources: function () {
+      return request("/api/console/sources");
+    },
+    getArtists: function () {
+      return request("/api/artists");
+    },
+    setArtistRegion: function (id, values) {
+      return request("/api/artists/" + encodeId(id) + "/region", {
+        method: "PUT",
+        body: { values: values || [] }
+      });
+    },
+    setArtistRating: function (id, value) {
+      return request("/api/artists/" + encodeId(id) + "/rating", {
+        method: "PUT",
+        body: { value: value || null }
+      });
+    },
+    approveArtistTag: function (tagId) {
+      return request("/api/artists/pending/" + encodeId(tagId) + "/approve", {
+        method: "POST"
+      });
+    },
+    rejectArtistTag: function (tagId) {
+      return request("/api/artists/pending/" + encodeId(tagId) + "/reject", {
+        method: "POST"
+      });
+    },
     getRecommendations: function (query) {
       return request("/api/recommendations" + (query ? "?" + query : ""));
     },

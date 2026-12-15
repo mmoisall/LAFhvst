@@ -1,0 +1,212 @@
+"""수집 실행 이력(`run_history`)과 홈 피드 API 계약.
+
+배경: 추이 차트가 "값 있는 날 2일"만 찍혔다. 원인은 `error_logger.log` 가 SUCCESS 를
+fingerprint 로 병합해(`merge_open`) 소스당 1행만 남기고 `last_at` 만 갱신한 것이다.
+실행 단위 시계열이 없으면 타임라인도 "최근 수집"도 복원할 수 없다.
+
+계약:
+- 실행 1회 = `run_history` 1행(성공/실패/취소/건너뜀).
+- 추이는 `run_history` 가 있으면 그것을, 비어 있으면 로그 집계를 `source` 로 구분해 쓴다.
+- `/api/home/activity` 는 실행·원격 소실·자동 중지를 시각순으로 합친다.
+- `/api/home/recent` 는 `indexed_at`(배치 시각)이 아니라 `posted_at` 으로 정렬한다.
+"""
+
+from datetime import datetime, timedelta
+
+from core import database, models
+
+
+def _session():
+    return database.SessionLocal()
+
+
+def _clear(session):
+    for row in session.execute(models.select(models.RunHistory)).scalars().all():
+        session.delete(row)
+    for row in session.execute(models.select(models.PostMissing)).scalars().all():
+        session.delete(row)
+    for row in session.execute(models.select(models.PostIndex)).scalars().all():
+        session.delete(row)
+    session.commit()
+
+
+def test_record_run_keeps_one_row_per_execution():
+    session = _session()
+    try:
+        _clear(session)
+        start = datetime.now() - timedelta(seconds=12)
+        for _ in range(3):
+            models.record_run(
+                session,
+                9001,
+                status=models.RUN_STATUS_OK,
+                name="perf-source",
+                site="twitter",
+                started_at=start,
+                new_files=2,
+                attempts=1,
+            )
+        rows = models.list_runs(session, limit=10, source_id=9001)
+        assert len(rows) == 3, "실행마다 1행이어야 한다(로그처럼 병합되면 안 된다)"
+        assert rows[0]["new_files"] == 2
+        assert rows[0]["duration_ms"] >= 10_000
+        assert rows[0]["site"] == "twitter"
+    finally:
+        session.close()
+
+
+def test_run_trend_sums_runs_and_files_per_day():
+    session = _session()
+    try:
+        _clear(session)
+        models.record_run(session, 9002, new_files=3, started_at=datetime.now())
+        models.record_run(session, 9002, new_files=4, started_at=datetime.now())
+        trend = models.run_trend(session, days=7)
+        assert trend and trend["source"] == "run_history"
+        today = datetime.now().strftime("%Y-%m-%d")
+        row = [item for item in trend["daily"] if item["date"] == today][0]
+        assert row["count"] == 2
+        assert row["files"] == 7
+        assert trend["active_days"] == 1
+        assert len(trend["daily"]) == 7
+    finally:
+        session.close()
+
+
+def test_trend_falls_back_to_logs_when_history_is_empty():
+    session = _session()
+    try:
+        _clear(session)
+        assert models.run_trend(session, days=7) is None
+        stats = models.dashboard_stats(session, days=7)
+        assert stats["trend"]["source"] == "log"
+        assert len(stats["trend"]["daily"]) == 7
+    finally:
+        session.close()
+
+
+def test_trend_prefers_history_once_a_run_exists():
+    session = _session()
+    try:
+        _clear(session)
+        models.record_run(session, 9003, new_files=1, started_at=datetime.now())
+        stats = models.dashboard_stats(session, days=7)
+        assert stats["trend"]["source"] == "run_history"
+    finally:
+        session.close()
+
+
+def test_home_activity_merges_runs_and_missing_posts(local_client):
+    session = _session()
+    try:
+        _clear(session)
+        models.record_run(
+            session,
+            9101,
+            status=models.RUN_STATUS_ERROR,
+            name="broken-source",
+            site="pixiv",
+            started_at=datetime.now(),
+            reason="403 forbidden",
+        )
+        session.add(
+            models.PostMissing(
+                site="twitter",
+                source_id=None,
+                post_id="gone-1",
+                state="gone",
+                last_checked_at=datetime.now(),
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    payload = local_client.get("/api/home/activity", params={"limit": 30}).json()
+    kinds = {item["kind"] for item in payload["items"]}
+    assert "수집 실패" in kinds
+    assert "원격 소실" in kinds
+    failure = [i for i in payload["items"] if i["kind"] == "수집 실패"][0]
+    assert failure["tone"] == "danger"
+    assert failure["text"] == "403 forbidden"
+    assert failure["source"] == "broken-source"
+    ats = [item["at"] for item in payload["items"]]
+    assert ats == sorted(ats, reverse=True), "최신순 정렬이어야 한다"
+
+
+def test_home_recent_orders_by_posted_at_not_indexed_at(local_client):
+    session = _session()
+    try:
+        _clear(session)
+        now = datetime.now()
+        # 소스가 끊긴 행(source_id NULL)은 썸네일을 만들 수 없어 최근 수집에서 빠진다.
+        source = models.Source(
+            name="최근 소스",
+            site="twitter",
+            key="recent",
+            url="https://example.invalid/recent",
+        )
+        session.add(source)
+        session.commit()
+        # 색인 시각은 최신 게시물이 더 오래됐다(전체 재색인은 나중에 돌았다).
+        session.add(
+            models.PostIndex(
+                source_id=source.id,
+                site="twitter",
+                uploader_key="u1",
+                uploader_name="old-post",
+                post_id="p-old",
+                posted_at=now - timedelta(days=5),
+                media_rel="a.jpg",
+                indexed_at=now,
+            )
+        )
+        session.add(
+            models.PostIndex(
+                source_id=source.id,
+                site="pixiv",
+                uploader_key="u2",
+                uploader_name="new-post",
+                post_id="p-new",
+                posted_at=now - timedelta(minutes=5),
+                media_rel="b.jpg",
+                indexed_at=now - timedelta(days=3),
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    payload = local_client.get("/api/home/recent", params={"limit": 10}).json()
+    uploaders = [item["uploader"] for item in payload["items"]]
+    assert uploaders.index("new-post") < uploaders.index("old-post")
+    assert payload["items"][0]["thumbnail"].startswith("/api/posts/")
+
+
+def test_home_activity_collapses_sibling_media_of_one_post(local_client):
+    """한 게시물의 여러 장이 피드를 다 차지하면 안 된다."""
+    session = _session()
+    try:
+        _clear(session)
+        now = datetime.now()
+        for index in range(3):
+            session.add(
+                models.PostMissing(
+                    site="pixiv",
+                    source_id=None,
+                    post_id=(
+                        "2025-03-05 234705 - Gullveig AI - pixiv - "
+                        "Collar me a Catgirl (2_3)-%d(127912759_p%d)" % (index, index)
+                    ),
+                    state="gone",
+                    last_checked_at=now,
+                )
+            )
+        session.commit()
+    finally:
+        session.close()
+
+    payload = local_client.get("/api/home/activity", params={"limit": 30}).json()
+    missing = [i for i in payload["items"] if i["kind"] == "원격 소실"]
+    assert len(missing) == 1, "같은 게시물의 여러 장은 한 줄로 합쳐야 한다"
+    assert missing[0]["text"] == "게시물 Collar me a Catgirl (2_3)… · 원격에서 사라짐"
