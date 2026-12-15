@@ -850,7 +850,9 @@
   display: grid;
   gap: var(--sp-16);
   grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--sz-224)), 1fr));
-  align-items: stretch;
+  /* 썸네일이 원본 비율을 따르므로 카드 높이가 다르다. stretch 로 행 높이를 맞추면
+     짧은 카드의 본문이 늘어나 빈 공간이 생기므로 각자 높이를 쓰게 둔다. */
+  align-items: start;
 }
 
 .rec-card-wrap {
@@ -882,16 +884,8 @@
   width: 100%;
   background: var(--bg-media);
   overflow: hidden;
-  aspect-ratio: 4 / 5;
-}
-
-/* Editorial mixed aspect ratio: landscape 16:9 on rhythm intervals */
-.rec-card.ratio-16-9 .rec-thumb-frame {
-  aspect-ratio: 16 / 9;
-}
-
-.rec-card.ratio-4-5 .rec-thumb-frame {
-  aspect-ratio: 4 / 5;
+  /* js/recommend.js 가 이미지의 실제 비율을 --thumb-ar 로 넣는다. 로드 전에는 4:5. */
+  aspect-ratio: var(--thumb-ar, 4 / 5);
 }
 
 .rec-thumb {

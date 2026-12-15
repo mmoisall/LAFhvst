@@ -96,7 +96,9 @@
 // v90: app.js ?v=97 — 확인완료 목록에 행 위임을 붙인다('되돌리기'·'휴지통으로' 무반응 수정).
 // v91: db.js ?v=119 — 확인완료 행에 이유 툴팁을 단다(배지가 긴 URL 뒤로 밀려 잘릴 때).
 // v92: home.js ?v=99 — 최근 수집 정렬을 버튼 하나(게시일 최신순 ↔ 수집한 순)로 접는다.
-var SHELL_CACHE = "lafhvst-shell-v92";
+// v93: recommend.js ?v=55, recommend.css ?v=53 — 썸네일 프레임을 원본 비율로 잡는다
+//      (인덱스로 4:5·16:9 를 강제해 최대 71%까지 잘리던 것을 없앤다).
+var SHELL_CACHE = "lafhvst-shell-v93";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;

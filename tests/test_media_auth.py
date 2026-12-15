@@ -86,10 +86,10 @@ def test_shell_asset_versions_are_bumped():
                   "js/artists.js?v=1", "js/posts.js?v=3"):
         assert token in html, token
     recommend = _read("recommend.html")
-    for token in ("js/api.js?v=102", "js/recommend.js?v=54"):
+    for token in ("js/api.js?v=102", "js/recommend.js?v=55", "css/recommend.css?v=53"):
         assert token in recommend, token
     worker = _read("sw.js")
-    assert 'SHELL_CACHE = "lafhvst-shell-v92"' in worker
+    assert 'SHELL_CACHE = "lafhvst-shell-v93"' in worker
 
 
 @pytest.mark.parametrize(
