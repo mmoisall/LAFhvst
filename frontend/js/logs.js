@@ -7,7 +7,8 @@
     unresolvedOnly: false,
     loaded: false,
     timer: null,
-    selectedId: null
+    selectedId: null,
+    bulkBusy: false
   };
 
   function byId(id) {
@@ -73,6 +74,112 @@
     return map[category] || category || scope || "기타";
   }
 
+  var SCOPE_LABEL = {
+    source: "아이템",
+    profile: "프로파일",
+    watcher: "감시",
+    system: "시스템"
+  };
+
+  // 화면이 지금 미해결 로그를 보여주는 중인지(필터 상태).
+  function showsOpenLogs() {
+    if (state.unresolvedOnly) {
+      return true;
+    }
+    var status = byId("logStatusFilter");
+    return Boolean(status && status.value === "open");
+  }
+
+  function bulkVisible() {
+    var open = (state.stats && state.stats.open) || 0;
+    return showsOpenLogs() && open > 0;
+  }
+
+  // 일괄 해결은 목록을 좁히고 있는 필터(레벨·범위·검색어)를 그대로 조건으로 쓴다.
+  function bulkFilters() {
+    var params = {};
+    var level = byId("logLevelFilter");
+    var scope = byId("logScopeFilter");
+    var query = byId("logSearchInput");
+    if (level && level.value) {
+      params.level = level.value;
+    }
+    if (scope && scope.value) {
+      params.scope = scope.value;
+    }
+    if (query && query.value.trim()) {
+      params.q = query.value.trim();
+    }
+    return params;
+  }
+
+  function filterSummary(params) {
+    var parts = [];
+    if (params.level) {
+      parts.push("레벨 " + params.level);
+    }
+    if (params.scope) {
+      parts.push("범위 " + (SCOPE_LABEL[params.scope] || params.scope));
+    }
+    if (params.q) {
+      parts.push('"' + params.q + '" 검색');
+    }
+    return parts.length ? parts.join(" · ") : "전체";
+  }
+
+  function bulkBody(params, dryRun, resolution) {
+    var body = { dry_run: Boolean(dryRun) };
+    Object.keys(params).forEach(function (key) {
+      body[key] = params[key];
+    });
+    if (resolution) {
+      body.resolution = resolution;
+    }
+    return body;
+  }
+
+  // 건수를 먼저 세어(dry_run) 확인을 받은 뒤에만 실행한다 — 필터가 넓으면 한 번에 수백 건이 닫힌다.
+  function bulkResolve() {
+    if (state.bulkBusy) {
+      return;
+    }
+    var params = bulkFilters();
+    var summary = filterSummary(params);
+    var note = "일괄 해결 (" + summary + ")";
+    state.bulkBusy = true;
+    renderStats();
+    window.API.request("/api/logs/resolve-bulk", {
+      method: "POST",
+      body: bulkBody(params, true, null)
+    }).then(function (preview) {
+      var matched = (preview && preview.matched) || 0;
+      if (matched < 1) {
+        showToast("현재 필터에 미해결 로그가 없습니다.", "info");
+        return null;
+      }
+      var message = "미해결 로그 " + matched + "건을 한 번에 해결 처리할까요?\n\n" +
+        "필터: " + summary + "\n" +
+        "메모: " + note + "\n\n" +
+        "휴지통에 백업되므로 되돌릴 수 있습니다.";
+      if (!window.confirm(message)) {
+        return null;
+      }
+      return window.API.request("/api/logs/resolve-bulk", {
+        method: "POST",
+        body: bulkBody(params, false, note)
+      }).then(function (result) {
+        showToast(((result && result.resolved) || 0) + "건을 해결 처리했습니다.", "success");
+        load();
+        return null;
+      });
+    }).catch(function (error) {
+      showToast(error.message || "일괄 해결 실패", "error");
+    }).then(function () {
+      state.bulkBusy = false;
+      renderStats();
+    });
+  }
+
   function renderStats() {
     var bar = byId("logStatsBar");
     if (!bar) {
@@ -81,7 +188,7 @@
     var s = state.stats || {};
     var levelEl = byId("logLevelFilter");
     var level = levelEl ? levelEl.value : "";
-    bar.innerHTML =
+    var html =
       '<button class="log-stat open' + (state.unresolvedOnly ? " active" : "") +
         '" type="button" data-stat="open" aria-pressed="' + (state.unresolvedOnly ? "true" : "false") +
         '">미해결 <b>' + (s.open || 0) + "</b></button>" +
@@ -92,6 +199,12 @@
         '" type="button" data-stat="warnings" aria-pressed="' + (level === "WARN" ? "true" : "false") +
         '">경고 <b>' + (s.warnings || 0) + "</b></button>" +
       '<button class="log-stat" type="button" data-stat="all">전체 <b>' + (s.total || 0) + "</b></button>";
+    if (bulkVisible()) {
+      html += '<button class="log-stat bulk" type="button" data-bulk-resolve' +
+        (state.bulkBusy ? " disabled" : "") +
+        ' title="현재 필터에 걸린 미해결 로그를 모두 해결 처리">✔ 일괄 해결</button>';
+    }
+    bar.innerHTML = html;
   }
 
   function closeDetail() {
@@ -477,6 +590,10 @@
         var button = event.target.closest("[data-stat]");
         if (button) {
           applyStatFilter(button.dataset.stat);
+          return;
+        }
+        if (event.target.closest("[data-bulk-resolve]")) {
+          bulkResolve();
         }
       });
     }
@@ -509,6 +626,7 @@
   window.Logs = {
     init: init,
     refresh: load,
-    render: render
+    render: render,
+    bulkResolve: bulkResolve
   };
 })(window, document);
