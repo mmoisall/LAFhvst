@@ -58,6 +58,7 @@
     var body = byId("trashBody");
     var toggle = byId("trashToggleBtn");
     var refresh = byId("trashRefreshBtn");
+    var pruneBtn = byId("trashPruneBtn");
     var status = byId("trashStatusText");
     if (body) {
       body.classList.toggle("hidden", !expanded);
@@ -68,6 +69,9 @@
     }
     if (refresh) {
       refresh.classList.toggle("hidden", !expanded);
+    }
+    if (pruneBtn) {
+      pruneBtn.classList.toggle("hidden", !expanded);
     }
     if (!expanded && status) {
       status.textContent = "";
@@ -107,10 +111,19 @@
         '</div></div>';
     }).join("");
     if (status) {
-      status.textContent = items && items.length ? items.length + "개" : "";
+      var parts = [];
+      var total = Number((result && result.total) || 0);
+      if (total) {
+        parts.push(total + "개");
+      }
+      var candidates = Number((result && result.candidates) || 0);
+      if (candidates) {
+        parts.push("정리 후보 " + candidates + "개");
+      }
+      status.textContent = parts.join(" · ");
     }
     if (empty) {
-      empty.classList.toggle("hidden", Boolean(items && items.length));
+      empty.classList.toggle("hidden", Boolean(items.length));
     }
   }
 
@@ -121,13 +134,44 @@
     }
     window.API.getTrash().then(function (result) {
       loaded = true;
-      render(result.items || []);
+      render(result);
     }).catch(function (error) {
       if (status) {
         status.textContent = "";
       }
       toast(error.message || "휴지통을 불러오지 못했습니다.", "error");
     });
+  }
+
+  // 보관 정책(최근 7일 전부 → 하루/주/월 1건)을 지금 적용한다. 되돌릴 수 없으므로
+  // 먼저 지울 건수를 받아(dry_run) 묻고 나서 지운다.
+  function prune() {
+    var button = byId("trashPruneBtn");
+    if (button) {
+      button.disabled = true;
+    }
+    var release = function () {
+      if (button) {
+        button.disabled = false;
+      }
+    };
+    window.API.pruneTrash(true).then(function (plan) {
+      var count = ((plan && plan.candidates) || []).length;
+      if (!count) {
+        toast("정리할 백업이 없습니다.", "info");
+        return null;
+      }
+      if (!window.confirm("보관 정책에 따라 " + count + "개를 영구 삭제할까요? " +
+        "복원할 수 없습니다. (다운로드한 파일은 지우지 않습니다)")) {
+        return null;
+      }
+      return window.API.pruneTrash(false).then(function (done) {
+        toast(((done && done.removed) || 0) + "개를 정리했습니다.", "success");
+        load();
+      });
+    }).catch(function (error) {
+      toast(error.message || "정리하지 못했습니다.", "error");
+    }).then(release);
   }
 
   function handleClick(event) {
@@ -178,11 +222,15 @@
     var refresh = byId("trashRefreshBtn");
     var list = byId("trashList");
     var toggleBtn = byId("trashToggleBtn");
+    var pruneBtn = byId("trashPruneBtn");
     if (toggleBtn) {
       toggleBtn.addEventListener("click", toggle);
     }
     if (refresh) {
       refresh.addEventListener("click", load);
+    }
+    if (pruneBtn) {
+      pruneBtn.addEventListener("click", prune);
     }
     if (list) {
       list.addEventListener("click", handleClick);

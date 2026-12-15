@@ -24,7 +24,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 
 import server
-from core import friends, models, peer_sync
+from core import friends, models, peer_sync, utils
 from tests.conftest import LOCAL_CLIENT, REMOTE_CLIENT
 
 OWNER_TOKEN = "owner-token-0123456789"
@@ -634,6 +634,23 @@ def test_iter_entries_skips_temp_and_unknown_types(source_dir):
     (source_dir / "note.txt").write_bytes(b"x")
     rels = {rel for rel, _kind, _size, _mtime in peer_sync.iter_entries(str(source_dir))}
     assert rels == {"a.jpg", "sub/b.png", ".metadata/a.jpg.json"}
+
+
+def test_iter_entries_skips_gallery_thumbnail_cache(source_dir):
+    """축소본 캐시는 원본에서 파생된 파일이라 전송 목록에 들지 않는다."""
+    thumbs = source_dir / utils.THUMBS_DIRNAME
+    (thumbs / "sub").mkdir(parents=True)
+    (thumbs / "a.jpg.jpg").write_bytes(b"thumb")
+    (thumbs / "sub" / "b.png.jpg").write_bytes(b"thumb")
+
+    entries = list(peer_sync.iter_entries(str(source_dir)))
+
+    assert {rel for rel, _kind, _size, _mtime in entries} == {
+        "a.jpg",
+        "sub/b.png",
+        ".metadata/a.jpg.json",
+    }
+    assert [kind for _rel, kind, _size, _mtime in entries if kind == "meta"] == ["meta"]
 
 
 @pytest.mark.parametrize("rel", ["../x", "/abs", "C:\\x", "a/../../b", "", "."])

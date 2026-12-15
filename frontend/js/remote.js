@@ -39,6 +39,24 @@
     return Boolean(state.status && state.status.device);
   }
 
+  // 데스크톱 전용 기능(탐색기 열기)은 원격 기기에서 서버가 403 으로 막는다. 그대로 호출하면
+  // 실패 토스트가 뜨고 서버 로그에 미해결 에러가 쌓이므로, 부르기 전에 막고 이유를 알린다.
+  var LOCAL_ONLY_MESSAGE = "원격 접속에서는 저장 폴더를 열 수 없습니다.";
+
+  function blockIfRemote() {
+    if (!isRemoteDevice()) {
+      return false;
+    }
+    toast(LOCAL_ONLY_MESSAGE, "info");
+    return true;
+  }
+
+  // 다른 모듈(DB·설정)이 같은 판정을 쓰도록 노출한다.
+  window.RemoteMode = {
+    isActive: isRemoteDevice,
+    blockLocalOnly: blockIfRemote
+  };
+
   function renderDevices(devices) {
     var host = byId("remoteDeviceList");
     if (!host) {

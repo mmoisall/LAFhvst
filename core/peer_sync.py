@@ -211,7 +211,13 @@ def iter_entries(directory: str):
     """
     if not directory or not os.path.isdir(directory):
         return
-    for root, _dirs, files in os.walk(directory):
+    for root, dirs, files in os.walk(directory):
+        # The gallery viewer keeps its thumbnail cache inside the source folder.
+        # Those files are derived from the originals and are not collectibles, so a
+        # peer copy must not carry them. ``.metadata`` stays in the walk on purpose
+        # (it is transferred as ``kind="meta"``), so this filters by name instead of
+        # reusing ``utils.EXCLUDED_DIRNAMES``.
+        dirs[:] = [d for d in dirs if d not in utils.THUMBS_DIRNAMES]
         for name in files:
             path = os.path.join(root, name)
             rel = os.path.relpath(path, directory).replace(os.sep, "/")

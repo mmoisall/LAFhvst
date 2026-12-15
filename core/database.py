@@ -139,6 +139,9 @@ _MIGRATIONS = {
         "status_changed_at": "DATETIME",
         "status_reason": "VARCHAR(1024)",
         "status_source": "VARCHAR(8) DEFAULT 'user'",
+        # 종료 소스 '확인완료' 표시. NULL 이면 아직 확인하지 않은 종료 소스다.
+        # 상태(수집 여부)는 그대로 두고 목록에서만 분리한다.
+        "confirmed_at": "DATETIME",
         "run_status": "VARCHAR(20) DEFAULT 'idle'",
         "recent_file_date": "DATETIME",
         "recent_file_mtime": "DATETIME",
@@ -248,6 +251,7 @@ _MIGRATIONS = {
     },
     "post_index": {
         "rating": "VARCHAR(16)",
+        "collected_at": "DATETIME",
     },
 }
 

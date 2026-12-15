@@ -546,6 +546,9 @@
     getSites: function () {
       return request("/api/sites");
     },
+    getTags: function () {
+      return request("/api/tags");
+    },
     getSources: function () {
       return request("/api/sources");
     },
@@ -884,6 +887,9 @@
     revealFolder: function (id) {
       return request("/api/folders/" + encodeId(id) + "/reveal", { method: "POST", body: {} });
     },
+    revealDeletedStore: function () {
+      return request("/api/library/reveal-deleted", { method: "POST", body: {} });
+    },
     launchProfile: function (id, url) {
       return request("/api/profiles/" + encodeId(id) + "/launch", {
         method: "POST",
@@ -997,6 +1003,12 @@
     },
     deleteTrash: function (id) {
       return request("/api/trash/" + encodeId(id), { method: "DELETE" });
+    },
+    pruneTrash: function (dryRun) {
+      return request("/api/trash/prune" + (dryRun ? "?dry_run=true" : ""), {
+        method: "POST",
+        body: {}
+      });
     },
     toggleWatcher: function (payload) {
       return request("/api/watcher/toggle", { method: "POST", body: payload || {} });

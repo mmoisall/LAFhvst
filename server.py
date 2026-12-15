@@ -6,6 +6,7 @@ import json
 import mimetypes
 import os
 import platform
+import re
 import secrets
 import shutil
 import socket
@@ -734,6 +735,12 @@ async def _startup_update_check() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    # 보관 정책 정리는 지금까지 백업을 새로 만들 때만 돌았다. 잘 쓰지 않는 앱은
+    # 오래된 백업이 그대로 쌓이므로 기동 시 한 번 적용한다(실패해도 기동은 계속).
+    try:
+        await asyncio.to_thread(trash.prune)
+    except Exception:
+        pass
     # 기동 시에만 아무도 쓰지 않으므로, 이때 freelist 를 회수한다(VACUUM). 실패해도 기동은 계속.
     try:
         await asyncio.to_thread(db_maintain)
@@ -2416,7 +2423,7 @@ def source_kde(source_id: int) -> dict:
 
 
 @app.get("/api/scheduler/status")
-def scheduler_status() -> dict:
+def scheduler_status(limit: int = 20) -> dict:
     session = _session()
     try:
         rows = (
@@ -2463,7 +2470,7 @@ def scheduler_status() -> dict:
             "deferred": _deferred_rows(),
             "siteRunning": dict(sorted(_site_active.items())),
             "audit": _audit_status(),
-            "upcoming": upcoming[:20],
+            "upcoming": upcoming[: max(1, int(limit))],
         }
     finally:
         session.close()
@@ -2793,6 +2800,9 @@ def _build_dashboard() -> dict:
             "enabled": bool(sched.get("enabled")),
             "running": sched.get("running", 0),
             "maxConcurrency": sched.get("maxConcurrency", 0),
+            # 사이트별 슬롯은 홈 "지금" 패널의 게이지가 쓴다.
+            "siteConcurrency": sched.get("siteConcurrency") or {},
+            "siteRunning": sched.get("siteRunning") or {},
         },
         "watcher": browser_watcher.status(),
         "queue": queue,
@@ -2811,12 +2821,14 @@ def _build_dashboard() -> dict:
         "active_sources": agg.get("active_sources", 0),
         "manual_sources": agg.get("manual_sources", 0),
         "total_sources": agg.get("total_sources", 0),
+        "cycle_counts": agg.get("cycle_counts", {}),
+        "site_counts": agg.get("site_counts", []),
         "running_sources": len(active_set),
         "unresolved_errors": agg.get("unresolved_errors", 0),
         "trend": agg.get("trend", {"daily": [], "monthly": []}),
         "profiles": agg.get("profiles", []),
         "recent_alerts": agg.get("recent_alerts", []),
-        "hot_picks": hot,
+        "trend_source": (agg.get("trend") or {}).get("source"),
         "generated_at": datetime.now().isoformat(),
     }
 
@@ -5228,6 +5240,7 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
     if source_id in _running:
         return {"id": source_id, "status": "running"}
     _running.add(source_id)
+    started_at = datetime.now()
     cancel_token = gdl_executor.CancelToken()
     _cancel_tokens[source_id] = cancel_token
     sem = _collect_semaphore()

@@ -2200,6 +2200,25 @@ html.touch-ui .db-item .card-actions .btn {
   background: var(--warn-soft, rgba(234, 179, 8, 0.1));
 }
 
+/* 설정 > 종료 소스에서 '확인완료'로 치운 소스. 수집 여부(status)는 그대로라
+   생애주기 배지만으로는 구분되지 않으므로 행 자체를 회색으로 죽인다. */
+.status-confirmed {
+  margin-left: var(--sp-6);
+  color: var(--muted);
+  border-color: var(--border);
+  background: transparent;
+}
+
+.db-item.confirmed-row {
+  opacity: 0.45;
+}
+
+/* 고른 항목과 마우스가 올라온 항목은 읽을 수 있어야 한다(회색은 배경 신호일 뿐). */
+.db-item.confirmed-row:hover,
+.db-item.confirmed-row.selected-row {
+  opacity: 0.85;
+}
+
 .audit-backdrop {
   position: fixed;
   inset: 0;

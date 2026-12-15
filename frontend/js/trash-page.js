@@ -97,9 +97,14 @@
         "</div></div>";
     }).join("");
     if (empty) {
-      empty.classList.toggle("hidden", Boolean(items && items.length));
+      empty.classList.toggle("hidden", Boolean(items.length));
     }
-    summary = items && items.length ? items.length + "개 · " + fmtSize(totalSize) : "";
+    var total = Number((result && result.total) || 0);
+    var candidates = Number((result && result.candidates) || 0);
+    summary = total ? total + "개 · " + fmtSize(totalSize) : "";
+    if (candidates) {
+      summary += (summary ? " · " : "") + "정리 후보 " + candidates + "개";
+    }
     paint();
   }
 
@@ -111,7 +116,7 @@
     }
     setStatus("불러오는 중…");
     window.API.getTrash().then(function (result) {
-      render(result.items || []);
+      render(result);
     }).catch(function (error) {
       // 오류일 때 "백업된 항목이 없습니다" 로 보이면 빈 목록과 구분되지 않는다.
       var list = byId("trashPageList");
@@ -130,6 +135,37 @@
         refresh.disabled = false;
       }
     });
+  }
+
+  // 보관 정책을 지금 적용한다. 되돌릴 수 없으므로 지울 건수를 먼저 받아 묻는다.
+  function prune() {
+    var button = byId("trashPagePrune");
+    if (button) {
+      button.disabled = true;
+    }
+    var release = function () {
+      if (button) {
+        button.disabled = false;
+      }
+    };
+    window.API.pruneTrash(true).then(function (plan) {
+      var count = ((plan && plan.candidates) || []).length;
+      if (!count) {
+        notice = "정리할 백업이 없습니다.";
+        paint();
+        return null;
+      }
+      if (!window.confirm("보관 정책에 따라 " + count + "개를 영구 삭제할까요? " +
+        "복원할 수 없습니다. (다운로드한 파일은 지우지 않습니다)")) {
+        return null;
+      }
+      return window.API.pruneTrash(false).then(function (done) {
+        load(((done && done.removed) || 0) + "개를 정리했습니다.");
+      });
+    }).catch(function (error) {
+      notice = error.message || "정리하지 못했습니다.";
+      paint();
+    }).then(release);
   }
 
   function restore(button, id) {
@@ -180,6 +216,10 @@
       refresh.addEventListener("click", function () {
         load("");
       });
+    }
+    var pruneBtn = byId("trashPagePrune");
+    if (pruneBtn) {
+      pruneBtn.addEventListener("click", prune);
     }
     var list = byId("trashPageList");
     if (list) {

@@ -2,15 +2,11 @@
 
 목록/대시보드는 SSE 틱마다 돌아간다. 과거 비용은 세 곳에 몰려 있었다.
 
-- `dashboard_hot_picks` 가 썸네일 존재만 확인하려고 폴더의 모든 이미지를 stat·정렬했다
-  (`list_image_files`) → 220폴더 8.5초.
 - `list_all_sources` 가 소스마다 폴더·사이트 디폴트를 다시 읽었다(116쿼리).
 - 대시보드가 이름만 필요한데 전체 `source_to_dict`(폴더 컨텍스트 + KDE 예측)를 만들었다.
 
 계약: 경로 계산은 컨텍스트 계산과 같은 값을 내야 하고, 이름 조회는 전체 목록과 같아야 한다.
 """
-
-import os
 
 from sqlalchemy import select
 
@@ -91,33 +87,3 @@ def test_directory_has_image_ignores_partial_and_metadata(tmp_path):
     assert utils.directory_has_image(str(tmp_path)) is False
 
 
-def test_hot_picks_only_needs_one_image(tmp_path, monkeypatch):
-    """핫픽스는 폴더 전체를 정렬하지 않는다(경로 존재만 확인)."""
-    # 라이브러리 루트는 cwd 로 풀린다 — 테스트가 저장소에 폴더를 만들지 않도록 tmp 로 고정한다.
-    monkeypatch.setattr(utils, "compute_base_path", lambda name="": str(tmp_path))
-    session = _session()
-    calls = []
-    original = utils.list_image_files
-
-    def spy(directory, limit=None):
-        calls.append(directory)
-        return original(directory, limit)
-
-    monkeypatch.setattr(utils, "list_image_files", spy)
-    try:
-        root, child, source = _make_tree(session, "perf-hot")
-        try:
-            row = session.get(models.Source, source["id"])
-            directory = models.source_download_directory(session, row)
-            os.makedirs(directory, exist_ok=True)
-            with open(os.path.join(directory, "shot.jpg"), "wb") as handle:
-                handle.write(b"x")
-            utils._HAS_IMAGE_CACHE.clear()
-
-            picks = models.dashboard_hot_picks(session, limit=12)
-            assert any(item["source_id"] == source["id"] for item in picks)
-            assert calls == []
-        finally:
-            models.delete_folder(session, root["id"])
-    finally:
-        session.close()

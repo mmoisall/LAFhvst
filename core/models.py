@@ -330,6 +330,10 @@ class Source(Base):
     # 상태를 바꾼 주체: "user"(사람이 지정) | "auto"(자동 판정). 예전에는 `status_reason`
     # 문자열의 "auto: " 접두사로 구분했는데, 사유 문구를 다듬는 순간 판정이 뒤집혔다.
     status_source: Mapped[str] = mapped_column(String(8), default="user")
+    # 종료 소스 '확인완료' 표시(사람이 이 소스를 확인했다). 상태·수집 여부는 건드리지
+    # 않는다 — 확인은 "더 볼 필요 없다"는 뜻이지 "삭제"가 아니다. 상태가 바뀌면
+    # set_source_status 가 NULL 로 되돌려 다시 확인 대상이 된다.
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # 마지막 수집 실행 상태(idle/running/done/error). 생애주기와 무관한 일시값.
     run_status: Mapped[str] = mapped_column(String(20), default="idle")
     recent_file_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -1396,6 +1400,9 @@ def set_source_status(
         source.status = value
         source.status_changed_at = _now()
         source.status_reason = (reason or SOURCE_STATUS_REASONS[value])[:1024]
+        # 상태가 바뀌면 이전 상태에 대한 확인은 무효다. 남겨 두면 다시 멈춘 소스가
+        # '확인완료' 목록에 숨어 확인 대상에서 빠진다.
+        source.confirmed_at = None
     elif reason and not source.status_reason:
         source.status_reason = reason[:1024]
     source.status_source = STATUS_SOURCE_AUTO if auto else STATUS_SOURCE_USER
@@ -1424,6 +1431,7 @@ def _resume_auto_stopped_source(source: Source) -> bool:
     source.status_changed_at = _now()
     source.status_reason = SOURCE_STATUS_REASONS[SOURCE_STATUS_ACTIVE]
     source.status_source = STATUS_SOURCE_USER
+    source.confirmed_at = None
     return True
 
 
@@ -1513,6 +1521,7 @@ def source_to_dict(session, source: Source, cache: dict | None = None) -> dict:
         "status": source_status_value(source.status),
         "status_reason": source.status_reason,
         "status_changed_at": _iso(source.status_changed_at),
+        "confirmed_at": _iso(source.confirmed_at),
         "run_status": source.run_status or "idle",
         "tag_list": utils.tag_names(source.tag_list),
         "effective_tags": context["effective_tags"],
@@ -1520,6 +1529,7 @@ def source_to_dict(session, source: Source, cache: dict | None = None) -> dict:
         "effective_config": context["effective_config"],
         "date_basis_order": context["date_basis_order"],
         "save_path": context["save_path"],
+        "root_name": context.get("root_name") or "",
         "profile_group_id": source.profile_group_id,
         "profile_id": source.profile_id,
         "effective_profile_group_id": context.get("profile_group_id"),
@@ -1824,6 +1834,27 @@ def get_source(session, source_id) -> dict | None:
     return source_to_dict(session, source)
 
 
+def set_source_config_values(session, source_id, values: dict) -> dict | None:
+    """소스 config 의 특정 키만 갱신한다.
+
+    수집기가 진행 상황(역스캔 커서 등)을 남길 때 쓴다. config 전체를 덮어쓰면 그사이
+    UI 에서 바꾼 값이 사라지므로, 지금 저장된 dict 를 읽어 필요한 키만 바꾼다.
+    """
+    source = session.get(Source, source_id)
+    if source is None:
+        return None
+    try:
+        config = json.loads(source.config or "{}")
+    except ValueError:
+        config = {}
+    if not isinstance(config, dict):
+        config = {}
+    config.update(values or {})
+    source.config = json.dumps(config, ensure_ascii=False)
+    session.commit()
+    return config
+
+
 def reset_running_status() -> int:
     """서버 재시작으로 끊긴 수집 흔적을 정리한다(실행 집합은 메모리에만 있으므로 DB 상태만 남는다)."""
     from sqlalchemy import update
@@ -1931,6 +1962,10 @@ def update_source(session, source_id, payload: dict) -> dict | None:
         # 곧바로 다시 자동 중지된다(한도를 새로 준다).
         if source_status_value(source.status) == SOURCE_STATUS_ACTIVE:
             source.twitter_identity_failures = 0
+    # '확인완료'는 상태와 별개다. 상태 변경이 확인을 지우므로(위 set_source_status)
+    # 상태 처리 **뒤에** 적용해야 같은 요청에서 확인이 살아남는다.
+    if payload.get("confirmed") is not None:
+        source.confirmed_at = _now() if payload["confirmed"] else None
     if payload.get("recent_file_date") is not None:
         source.recent_file_date = parse_dt(payload["recent_file_date"])
     if payload.get("recent_run_at") is not None:

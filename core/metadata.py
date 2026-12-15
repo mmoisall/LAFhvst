@@ -80,7 +80,7 @@ def relocate_metadata(directory: str) -> int:
     meta_root = os.path.join(directory, utils.METADATA_DIRNAME)
     moved = 0
     for root, dirs, files in os.walk(directory):
-        dirs[:] = [d for d in dirs if d != utils.METADATA_DIRNAME]
+        dirs[:] = [d for d in dirs if d not in utils.EXCLUDED_DIRNAMES]
         for name in files:
             if not _is_meta_json(name):
                 continue
@@ -125,7 +125,7 @@ def _iter_stray(directory: str):
     if not directory or not os.path.isdir(directory):
         return
     for root, dirs, files in os.walk(directory):
-        dirs[:] = [d for d in dirs if d != utils.METADATA_DIRNAME]
+        dirs[:] = [d for d in dirs if d not in utils.EXCLUDED_DIRNAMES]
         for name in files:
             if _is_meta_json(name):
                 yield os.path.join(root, name)
