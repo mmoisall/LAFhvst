@@ -52,8 +52,9 @@ from . import (
 )
 from .database import get_session
 
-#: 격리 폴더 이름. 소스 폴더 기준 ``<save_path>/[DELETED]/<소스 폴더명>/...`` 에
-#: 같은 트리로 만든다. 같은 볼륨이어야 하드링크가 되므로 소스의 조상(save_path)을 쓴다.
+#: 격리 폴더 이름. 저장소 루트(``[HVST]``)의 **형제**에 루트와 같은 폴더 구조로 만든다
+#: (``<루트의 부모>/[DELETED]/<루트 기준 상대경로>/...``). 하드링크는 같은 볼륨에서만
+#: 되므로 루트가 소스와 같은 볼륨일 때만 성립한다.
 DELETED_DIRNAME = "[DELETED]"
 
 HEAD_INTERVAL_MINUTES = 24 * 60
@@ -356,21 +357,51 @@ def diff_posts(
 
 
 # -------------------------------------------------------------------- archiving
-def archive_root(source_dir: str, save_path: str | None = None) -> str:
-    """격리 폴더 경로. 소스 폴더의 **부모(save_path)** 아래에 만든다.
+def deleted_root(root_path: str | None) -> str | None:
+    """격리 루트(``[DELETED]``) 경로. 저장소 루트를 모르면 ``None``.
 
-    하드링크는 같은 볼륨에서만 되므로 저장소 루트가 아니라 소스의 조상을 쓴다.
-    ``[DELETED]/<소스 폴더명>`` 아래에 소스 폴더 기준 상대경로를 그대로 재현한다.
+    루트가 상대 경로면 격리본의 절대 위치를 정할 수 없으므로 폴백도 없다
+    (``archive_root`` 는 이 경우 소스 조상 아래로 물러선다).
     """
-    base = (save_path or "").strip() or os.path.dirname(os.path.abspath(source_dir or "."))
-    return os.path.join(base, DELETED_DIRNAME, os.path.basename(os.path.abspath(source_dir)))
+    root = (root_path or "").strip()
+    if not root or not utils.is_absolute_path(root):
+        return None
+    return os.path.join(os.path.dirname(os.path.normpath(root)), DELETED_DIRNAME)
 
 
-def archive_target(source_dir: str, save_path: str | None, rel: str) -> str:
-    return os.path.join(archive_root(source_dir, save_path), rel)
+def archive_root(
+    source_dir: str, save_path: str | None = None, root_path: str | None = None
+) -> str:
+    """격리 폴더 경로. 저장소 루트(``[HVST]``)의 형제에 같은 폴더 구조로 만든다.
+
+    ``D:/LAF/[HVST]/[Artist]/_ 3GS/pixiv - x`` 는
+    ``D:/LAF/[DELETED]/[Artist]/_ 3GS/pixiv - x`` 로 간다. 루트를 모르거나(상대 경로)
+    소스가 루트 밖이면 예전처럼 ``save_path/[DELETED]/<소스 폴더명>`` 으로 물러선다.
+    """
+    source_dir = os.path.abspath(source_dir or ".")
+    root = (root_path or "").strip()
+    base = deleted_root(root)
+    if base is not None:
+        root = os.path.normpath(root)
+        try:
+            rel = os.path.relpath(source_dir, root)
+        except ValueError:  # 다른 볼륨
+            rel = os.pardir
+        if rel == os.curdir or (rel != os.pardir and not rel.startswith(os.pardir + os.sep)):
+            return os.path.normpath(os.path.join(base, rel))
+    fallback = (save_path or "").strip() or os.path.dirname(source_dir)
+    return os.path.join(fallback, DELETED_DIRNAME, os.path.basename(source_dir))
 
 
-def hardlink_files(source_dir: str, save_path: str | None, rels) -> dict:
+def archive_target(
+    source_dir: str, save_path: str | None, rel: str, root_path: str | None = None
+) -> str:
+    return os.path.join(archive_root(source_dir, save_path, root_path), rel)
+
+
+def hardlink_files(
+    source_dir: str, save_path: str | None, rels, root_path: str | None = None
+) -> dict:
     """게시물 파일들을 격리 폴더로 **복사(하드링크)** 한다. 원본은 지우지 않는다.
 
     하드링크가 실패하면(다른 볼륨·권한) 내용 복사로 대체한다. 둘 다 실패하면
@@ -378,7 +409,7 @@ def hardlink_files(source_dir: str, save_path: str | None, rels) -> dict:
     되돌릴 이유는 아니기 때문이다.
     """
     result = {"linked": 0, "copied": 0, "skipped": 0, "failed": 0, "rels": []}
-    root = archive_root(source_dir, save_path)
+    root = archive_root(source_dir, save_path, root_path)
     for rel in rels or []:
         src = os.path.join(source_dir, rel)
         if not os.path.isfile(src):
@@ -946,12 +977,13 @@ def _archive_gone(source: dict, gone_rows: list[dict]) -> list[dict]:
     posts = post_index.scan_source(source)
     files = _post_files(source_dir, posts)
     save_path = source.get("save_path") or os.path.dirname(os.path.abspath(source_dir))
+    root_path = source.get("root_name") or ""
     updates = []
     for row in gone_rows:
         rels = files.get(str(row.get("post_id") or "")) or []
         if not rels:
             continue
-        outcome = hardlink_files(source_dir, save_path, rels)
+        outcome = hardlink_files(source_dir, save_path, rels, root_path)
         if not outcome["rels"]:
             continue
         updates.append(
@@ -999,6 +1031,24 @@ async def _verify_post(url, profile, site, pacing) -> bool | None:
     if not outcome.get("ok"):
         return None
     return bool(parse_listing(outcome.get("payload")))
+
+
+def _failure_reason(outcome: dict) -> str:
+    """감사 실패 사유. gallery-dl 이 오류 줄을 남기지 않은 실패도 원인을 드러낸다.
+
+    타임아웃·비정상 종료·JSON 없음처럼 파싱된 오류가 없는 경우 예전에는 "unknown"
+    만 남아 무엇이 실패했는지 알 수 없었다(로그를 봐도 조치가 불가능).
+    """
+    for entry in outcome.get("errors") or []:
+        message = str(entry.get("message") or "").strip()
+        if message:
+            return message[:160]
+    return "returncode=%s timeout=%s rate_limited=%s payload=%s" % (
+        outcome.get("returncode"),
+        bool(outcome.get("timeout")),
+        bool(outcome.get("rate_limited")),
+        "none" if outcome.get("payload") is None else "ok",
+    )
 
 
 def _is_unsupported(outcome: dict) -> bool:
@@ -1143,12 +1193,7 @@ async def run_source(source_id: int, *, trigger: str = "scheduler") -> dict:
         error_logger.log(
             "WARN",
             "audit",
-            "감사 실패(%s %s): %s"
-            % (
-                source.get("name"),
-                post_range,
-                (outcome.get("errors") or [{}])[0].get("message", "unknown")[:160],
-            ),
+            "감사 실패(%s %s): %s" % (source.get("name"), post_range, _failure_reason(outcome)),
             scope="system",
             source_id=int(source_id),
             transient=unsupported,

@@ -835,13 +835,26 @@
       'title="저장 폴더를 탐색기로 엽니다" aria-label="소스 폴더 열기">폴더 열기</button>';
   }
 
-  // '확인'은 이 소스를 휴지통에 보관한다. DELETE 가 먼저 백업 스냅샷을 만들고 DB 행만
-  // 지우므로(다운로드한 파일은 그대로) '삭제'가 아니라 '보관'으로 안내한다.
+  // '확인'은 소스를 지우지 않는다. 휴지통 대신 '확인완료'로 옮겨 목록에서만 치운다
+  // (상태·수집 여부·다운로드 파일은 그대로고, 언제든 되돌릴 수 있다).
   function sourceStatusConfirmButton(item) {
-    return '<button class="btn btn-sm danger" type="button" data-source-confirm="' +
-      escapeHtml(item.id) + '" data-source-name="' + escapeHtml(sourceStatusHeadline(item)) + '" ' +
+    return '<button class="btn btn-sm" type="button" data-source-confirm="' +
+      escapeHtml(item.id) + '" ' +
+      'title="이 소스를 확인완료로 옮깁니다(상태·파일은 그대로). 되돌릴 수 있습니다" ' +
+      'aria-label="소스를 확인완료로 옮기기">확인</button>';
+  }
+
+  // 확인완료 행에서만 보이는 두 버튼. 되돌리기는 확인 도장만 지우고, 휴지통 보관은
+  // 예전 '확인'이 하던 DELETE(백업 스냅샷 + DB 행 삭제)를 그대로 쓴다.
+  function sourceStatusConfirmedButtons(item) {
+    var id = escapeHtml(item.id);
+    return '<button class="btn btn-sm" type="button" data-source-unconfirm="' + id + '" ' +
+      'title="확인완료를 되돌려 확인 대상으로 되돌립니다" ' +
+      'aria-label="확인완료 되돌리기">되돌리기</button>' +
+      '<button class="btn btn-sm danger" type="button" data-source-archive="' + id + '" ' +
+      'data-source-name="' + escapeHtml(sourceStatusHeadline(item)) + '" ' +
       'title="이 소스를 휴지통에 보관합니다(다운로드한 파일은 그대로 남습니다)" ' +
-      'aria-label="소스를 휴지통에 보관">확인</button>';
+      'aria-label="소스를 휴지통에 보관">휴지통으로</button>';
   }
 
   // 설정 목록은 기본 접힘이다. 펼 때만 조회하고(설정 탭을 오갈 때마다 나가던 요청 제거),
@@ -961,6 +974,7 @@
       var stopped = (sources || []).filter(function (item) {
         return item && (item.status === "ENDED" || item.status === "DELETED");
       });
+      sourceStatusLoaded = true;
       renderSourceStatuses(stopped);
     }).catch(function (error) {
       if (status) {
@@ -1012,16 +1026,57 @@
     });
   }
 
-  // '확인' — DELETE /api/sources/{id} 가 먼저 휴지통 스냅샷을 만들고 DB 행만 지운다
-  // (다운로드한 파일은 그대로 남는다). 실수로 누르면 목록에서 사라지므로 한 번 묻는다.
+  // '확인' — 소스를 지우지 않고 '확인완료'로 옮긴다. 상태·수집 여부·파일은 그대로고
+  // 언제든 되돌릴 수 있으므로 한 번 묻지 않는다.
   function confirmSource(button) {
     var sourceId = button.getAttribute("data-source-confirm");
     if (!sourceId) {
       return;
     }
+    button.disabled = true;
+    window.API.updateSource(sourceId, { confirmed: true }).then(function () {
+      Toast.show("확인완료로 옮겼습니다. 되돌리기는 확인완료 목록에서 할 수 있습니다.", "success");
+      refreshSourceStatuses();
+      // DB 목록은 확인완료 소스를 회색으로 그린다 — 다시 읽어야 반영된다.
+      if (window.DBExplorer && window.DBExplorer.refresh) {
+        window.DBExplorer.refresh();
+      }
+    }).catch(function (error) {
+      button.disabled = false;
+      Toast.show(error.message || "확인완료로 옮기지 못했습니다.", "error");
+    });
+  }
+
+  function undoConfirmSource(button) {
+    var sourceId = button.getAttribute("data-source-unconfirm");
+    if (!sourceId) {
+      return;
+    }
+    button.disabled = true;
+    window.API.updateSource(sourceId, { confirmed: false }).then(function () {
+      Toast.show("확인 대상으로 되돌렸습니다.", "success");
+      refreshSourceStatuses();
+      if (window.DBExplorer && window.DBExplorer.refresh) {
+        window.DBExplorer.refresh();
+      }
+    }).catch(function (error) {
+      button.disabled = false;
+      Toast.show(error.message || "되돌리지 못했습니다.", "error");
+    });
+  }
+
+  // '휴지통으로' — 확인완료 행에서만 나온다. DELETE 가 먼저 휴지통 스냅샷을 만들고
+  // DB 행만 지우므로(다운로드한 파일은 그대로) '삭제'가 아니라 '보관'이다. 실수로
+  // 누르면 목록에서 사라지므로 한 번 묻는다.
+  function archiveSource(button) {
+    var sourceId = button.getAttribute("data-source-archive");
+    if (!sourceId) {
+      return;
+    }
     var name = button.getAttribute("data-source-name") || "이 소스";
     var question = name + " 소스를 휴지통에 보관할까요?\n" +
-      "다운로드한 파일은 그대로 남고, 30일 안에 휴지통에서 복원할 수 있습니다.";
+      "다운로드한 파일은 그대로 남고, 휴지통에서 복원할 수 있습니다. " +
+      "백업은 보관 정책(최근 7일 전부, 이후 하루/주/월 1건)에 따라 정리됩니다.";
     if (!window.confirm(question)) {
       return;
     }

@@ -601,11 +601,12 @@
         <section class="settings-card" id="trashCard">
           <header class="settings-card-head">
             <h2>휴지통 (삭제 백업)</h2>
-            <p class="field-help">소스·폴더·프로파일·로그를 삭제하기 전에 자동으로 백업합니다. 최근 30일/100개까지 보관합니다.</p>
+            <p class="field-help">소스·폴더·프로파일·로그를 삭제하기 전에 자동으로 백업합니다. 보관 정책: 최근 7일은 전부(최대 200개), 그 이후는 오래될수록 드물게 남깁니다 — 30일까지 하루 1건, 180일까지 주 1건, 그 뒤는 월 1건. 가장 최근 1건은 항상 남습니다.</p>
           </header>
           <div class="watcher-actions">
             <button id="trashToggleBtn" class="btn" type="button" aria-expanded="false" aria-controls="trashBody">목록 보기</button>
             <button id="trashRefreshBtn" class="btn hidden" type="button">새로고침</button>
+            <button id="trashPruneBtn" class="btn hidden" type="button" title="보관 정책을 지금 적용합니다(지울 건수를 먼저 보여 줍니다)">지금 정리</button>
             <span id="trashStatusText" class="muted"></span>
           </div>
           <div id="trashBody" class="hidden">
@@ -670,7 +671,7 @@
         <section class="settings-card" id="sourceStatusCard">
           <header class="settings-card-head">
             <h2>종료 소스</h2>
-            <p class="field-help">수집이 멈춘 소스(종료·계정 소실)를 여기서 확인하고 상태를 바꿉니다. X 핸들 확인이 3회 연속 실패하면 자동으로 '계정 소실'로 표시하고 확인을 멈춥니다. '정상'으로 두면 다음 주기부터 수집합니다. 행의 '확인'을 누르면 그 소스를 휴지통에 보관합니다(다운로드한 파일은 지우지 않습니다).</p>
+            <p class="field-help">수집이 멈춘 소스(종료·계정 소실)를 여기서 확인하고 상태를 바꿉니다. X 핸들 확인이 3회 연속 실패하면 자동으로 '계정 소실'로 표시하고 확인을 멈춥니다. '정상'으로 두면 다음 주기부터 수집합니다. 행의 '확인'은 소스를 지우지 않고 '확인완료'로 옮깁니다(되돌릴 수 있고, 상태·파일은 그대로입니다). 소스를 실제로 치우려면 확인완료 행의 '휴지통으로'를 누릅니다 — 다운로드한 파일은 지우지 않습니다.</p>
           </header>
           <div class="watcher-actions">
             <button id="sourceStatusToggleBtn" class="btn" type="button" aria-expanded="false" aria-controls="sourceStatusBody">목록 보기</button>
@@ -679,7 +680,12 @@
           </div>
           <div id="sourceStatusBody" class="hidden">
             <div id="sourceStatusList" class="trash-list"></div>
-            <p id="sourceStatusEmpty" class="empty-tip">수집이 멈춘 소스가 없습니다.</p>
+            <p id="sourceStatusEmpty" class="empty-tip">확인하지 않은 종료 소스가 없습니다.</p>
+            <details id="sourceConfirmedGroup" class="source-status-group hidden">
+              <summary class="source-status-summary">확인완료 <span id="sourceConfirmedCount">0</span>개</summary>
+              <div id="sourceConfirmedList" class="trash-list"></div>
+              <p id="sourceConfirmedEmpty" class="empty-tip">확인완료한 소스가 없습니다.</p>
+            </details>
           </div>
           <div class="watcher-actions source-status-foot">
             <a class="btn" href="trash" target="_blank" rel="noopener" title="휴지통 관리 페이지를 새 탭에서 엽니다">휴지통</a>

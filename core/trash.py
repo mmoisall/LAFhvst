@@ -11,7 +11,7 @@ import os
 import re
 import shutil
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +19,20 @@ from sqlalchemy import Boolean, DateTime, inspect, select, update
 
 from . import models
 
-MAX_ITEMS = 100
-MAX_AGE_DAYS = 30
+# 보관 정책: 나이 구간별로 남기는 밀도를 낮춘다.
+#
+# 예전에는 "30일 또는 100개"를 넘기면 무조건 지웠다. 그런데 백업 한 건은 1~2KB
+# 매니페스트라 30일이 오기 전에 100개 상한이 먼저 걸린다(실측: 이틀치 로그 백업
+# 100건). 그래서 정작 오래된 백업은 남을 기회 없이 사라졌다. 최근 것은 전부 두고,
+# 오래된 것일수록 성기게 남긴다.
+#
+# (경계일, 버킷, 버킷당 보관 수, 표시 이름) — 경계일 None 은 마지막 구간.
+RETENTION_TIERS = (
+    (7.0, None, 200, "최근 7일 전부"),
+    (30.0, "day", 1, "하루 1건"),
+    (180.0, "week", 1, "주 1건"),
+    (None, "month", 1, "월 1건"),
+)
 _ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 TRASH_ROOT = os.environ.get("LAF_TRASH_PATH") or os.path.join(
     models.utils.project_root() if hasattr(models, "utils") else os.getcwd(), "data", "trash"
@@ -170,29 +182,124 @@ def load(trash_id: str) -> dict | None:
         return None
 
 
-def list_items(limit: int = 50) -> list[dict]:
+def retention_of(stamp: datetime, now: datetime | None = None) -> dict:
+    """한 항목의 나이 구간 → 보관 규칙(`label`·`quota`·`bucket`)."""
+    moment = now or datetime.now()
+    age_days = max(0.0, (moment - stamp).total_seconds() / 86400.0)
+    for limit, bucket, quota, label in RETENTION_TIERS:
+        if limit is None or age_days <= limit:
+            return {
+                "age_days": round(age_days, 1),
+                "bucket": bucket,
+                "quota": quota,
+                "label": label,
+            }
+    return {"age_days": round(age_days, 1), "bucket": None, "quota": 200, "label": RETENTION_TIERS[0][3]}
+
+
+def retention_summary() -> list[dict]:
+    """화면에 그대로 보여 줄 보관 정책 표."""
+    return [
+        {"label": label, "days": limit, "bucket": bucket, "quota": quota}
+        for limit, bucket, quota, label in RETENTION_TIERS
+    ]
+
+
+def _bucket_key(stamp: datetime, bucket) -> str:
+    if bucket == "day":
+        return stamp.strftime("%Y-%m-%d")
+    if bucket == "week":
+        iso = stamp.isocalendar()
+        return "%04d-W%02d" % (iso[0], iso[1])
+    if bucket == "month":
+        return stamp.strftime("%Y-%m")
+    return ""
+
+
+def retention_plan(entries, now: datetime | None = None) -> tuple[list[str], list[str]]:
+    """`[(stamp, name), ...]` → (남길 이름, 지울 이름).
+
+    같은 구간에서 같은 버킷(하루/주/월)의 쿼터까지만 남기고 나머지를 지운다.
+    가장 최근 1건은 나이와 무관하게 항상 남긴다 — 휴지통이 통째로 비면
+    방금 지운 항목을 되돌릴 방법이 사라진다.
+    """
+    moment = now or datetime.now()
+    ordered = sorted(entries, key=lambda item: item[0], reverse=True)
+    keep: list[str] = []
+    drop: list[str] = []
+    used: dict[tuple, int] = {}
+    for index, (stamp, name) in enumerate(ordered):
+        rule = retention_of(stamp, moment)
+        key = (rule["label"], _bucket_key(stamp, rule["bucket"]))
+        if index == 0 or used.get(key, 0) < rule["quota"]:
+            keep.append(name)
+            used[key] = used.get(key, 0) + 1
+        else:
+            drop.append(name)
+    return keep, drop
+
+
+def _scan() -> list[dict]:
+    """휴지통 폴더를 한 번 훑어 매니페스트·시각·용량을 모은다."""
     root = _root()
     rows = []
     for name in os.listdir(root):
         if not _ID_RE.match(name):
             continue
-        manifest = load(name)
-        if not manifest:
+        path = os.path.join(root, name)
+        if not os.path.isdir(path):
             continue
-        items = manifest.get("items") or []
+        manifest = load(name) or {}
+        created = manifest.get("created_at") or ""
+        try:
+            stamp = (
+                datetime.fromisoformat(created)
+                if created
+                else datetime.fromtimestamp(os.path.getmtime(path))
+            )
+        except ValueError:
+            stamp = datetime.fromtimestamp(os.path.getmtime(path))
         counts = {}
-        for item in items:
+        for item in manifest.get("items") or []:
             key = item.get("type") or "unknown"
             counts[key] = counts.get(key, 0) + 1
         rows.append({
-            "id": name,
+            "name": name,
+            "path": path,
+            "stamp": stamp,
+            "created_at": created or stamp.isoformat(timespec="seconds"),
             "kind": manifest.get("kind") or "unknown",
-            "created_at": manifest.get("created_at") or "",
             "counts": counts,
-            "size": _size(os.path.join(root, name)),
+            "size": _size(path),
         })
-    rows.sort(key=lambda item: item.get("created_at") or "", reverse=True)
-    return rows[: max(1, min(200, int(limit or 50)))]
+    return rows
+
+
+def list_items(limit: int = 50) -> dict:
+    """목록 + 보관 정책. `prunable` 은 다음 정리에서 지워질 항목이다."""
+    rows = _scan()
+    _keep, drop = retention_plan([(row["stamp"], row["name"]) for row in rows])
+    dropping = set(drop)
+    rows.sort(key=lambda row: row["stamp"], reverse=True)
+    items = []
+    for row in rows[: max(1, min(200, int(limit or 50)))]:
+        rule = retention_of(row["stamp"])
+        items.append({
+            "id": row["name"],
+            "kind": row["kind"],
+            "created_at": row["created_at"],
+            "counts": row["counts"],
+            "size": row["size"],
+            "age_days": rule["age_days"],
+            "retention": rule["label"],
+            "prunable": row["name"] in dropping,
+        })
+    return {
+        "items": items,
+        "total": len(rows),
+        "candidates": len(drop),
+        "retention": retention_summary(),
+    }
 
 
 def _size(path: str) -> int:
@@ -214,30 +321,21 @@ def delete(trash_id: str) -> bool:
     return True
 
 
-def prune() -> int:
-    root = _root()
-    entries = []
-    for name in os.listdir(root):
-        if not _ID_RE.match(name):
-            continue
-        path = os.path.join(root, name)
-        if not os.path.isdir(path):
-            continue
-        manifest = load(name) or {}
-        created = manifest.get("created_at") or ""
-        try:
-            stamp = datetime.fromisoformat(created) if created else datetime.fromtimestamp(os.path.getmtime(path))
-        except ValueError:
-            stamp = datetime.fromtimestamp(os.path.getmtime(path))
-        entries.append((stamp, path))
-    entries.sort(key=lambda item: item[0], reverse=True)
-    cutoff = datetime.now() - timedelta(days=MAX_AGE_DAYS)
+def prune(dry_run: bool = False) -> dict:
+    """보관 정책을 적용한다. `dry_run` 이면 지울 목록만 계산한다."""
+    rows = _scan()
+    keep, drop = retention_plan([(row["stamp"], row["name"]) for row in rows])
     removed = 0
-    for index, (stamp, path) in enumerate(entries):
-        if index >= MAX_ITEMS or stamp < cutoff:
-            shutil.rmtree(path, ignore_errors=True)
+    if not dry_run:
+        root = _root()
+        for name in drop:
+            shutil.rmtree(os.path.join(root, name), ignore_errors=True)
             removed += 1
-    return removed
+    return {
+        "kept": len(keep),
+        "removed": removed,
+        "candidates": sorted(drop),
+    }
 
 
 def snapshot_source(session, source_id: int) -> dict | None:
@@ -361,6 +459,8 @@ def restore(trash_id: str) -> dict:
                     "profile_group_id": _existing_id(session, models.ProfileGroup, (item.get("source") or {}).get("profile_group_id")),
                     "status": models.SOURCE_STATUS_ACTIVE,
                     "run_status": "idle",
+                    # 복원하면 정상 상태로 돌아가므로 '확인완료' 도장은 의미가 없다.
+                    "confirmed_at": None,
                 })
                 session.add(source)
                 session.flush()
@@ -393,6 +493,7 @@ def restore(trash_id: str) -> dict:
                         "profile_group_id": _existing_id(session, models.ProfileGroup, old.get("profile_group_id")),
                         "status": models.SOURCE_STATUS_ACTIVE,
                         "run_status": "idle",
+                        "confirmed_at": None,
                     })
                     session.add(row)
                     session.flush()

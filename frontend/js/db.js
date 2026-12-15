@@ -433,7 +433,21 @@
     var badge = LIFECYCLE_BADGES[status] || { label: status, cls: "status-idle" };
     var title = item.status_reason ? ' title="' + escapeHtml(item.status_reason) + '"' : "";
     return '<span class="status-badge ' + badge.cls + '"' + title + ">" +
-      escapeHtml(badge.label) + "</span>" + missingBadge(item);
+      escapeHtml(badge.label) + "</span>" + missingBadge(item) + confirmedBadge(item);
+  }
+
+  // 확인완료로 치운 종료 소스. 수집 여부(status)는 그대로라 생애주기 배지만으로는
+  // 구분되지 않는다 — 행을 회색으로 죽이고(confirmed-row) 배지로 이유를 밝힌다.
+  function confirmedBadge(item) {
+    if (item.type !== "source" || !item.confirmed_at) {
+      return "";
+    }
+    return '<span class="status-badge status-confirmed" ' +
+      'title="확인완료 — 설정의 종료 소스 목록에서 확인완료로 옮긴 소스입니다(수집은 그대로 중단)">확인완료</span>';
+  }
+
+  function confirmedCls(item) {
+    return item && item.type === "source" && item.confirmed_at ? " confirmed-row" : "";
   }
 
   // 감사(core/post_audit)가 감지한 "원격 소실" 건수. 삭제가 아니라 원격 목록에서

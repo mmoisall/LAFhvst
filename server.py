@@ -3522,6 +3522,35 @@ def reveal_folder(folder_id: int, request: Request) -> dict:
     return {"ok": True, "path": target}
 
 
+@app.post("/api/library/reveal-deleted")
+def reveal_deleted_store(request: Request) -> dict:
+    """삭제됨 격리 저장소(`[DELETED]`)를 탐색기로 연다.
+
+    격리본은 저장소 루트(`[HVST]`)의 형제라 DB 폴더 행에 없다. 그래서 폴더 공개
+    API 로는 열 수 없고, 루트에서 경로를 계산한다. 아직 격리본이 없으면 가장 가까운
+    상위 폴더를 열고 `exists=false` 로 알린다(없는 폴더를 만들지 않는다).
+    """
+    _require_local_only(request)
+    session = _session()
+    try:
+        root_path = models.library_root(session)
+    finally:
+        session.close()
+    deleted_dir = post_audit.deleted_root(root_path)
+    if deleted_dir is None:
+        raise HTTPException(status_code=404, detail="저장소 루트를 찾을 수 없습니다.")
+    target = _resolve_reveal_target(deleted_dir)
+    if target is None:
+        raise HTTPException(
+            status_code=404, detail="삭제됨 저장소를 찾을 수 없습니다: " + deleted_dir
+        )
+    try:
+        _open_in_explorer(target)
+    except Exception as exc:  # pragma: no cover - 환경 의존
+        raise HTTPException(status_code=500, detail="탐색기를 열지 못했습니다: " + str(exc))
+    return {"ok": True, "path": target, "exists": os.path.isdir(deleted_dir)}
+
+
 def _open_config_in_editor(path: str) -> None:
     """config 파일을 편집기로 연다 (VS Code → 메모장 → 기본 연결 프로그램).
 
@@ -5851,7 +5880,17 @@ def clear_logs(payload: LogClearPayload, request: Request) -> dict:
 @app.get("/api/trash")
 def list_trash(request: Request, limit: int = Query(default=50, ge=1, le=200)) -> dict:
     _require_scope(request, "manage")
-    return {"items": trash.list_items(limit=limit)}
+    # 목록과 함께 보관 정책·정리 후보 수를 준다. 화면이 "다음 정리에 지워질 항목"을
+    # 표시하려면 백엔드와 같은 판정(trash.retention_plan)을 써야 한다.
+    return trash.list_items(limit=limit)
+
+
+@app.post("/api/trash/prune")
+def prune_trash(request: Request, dry_run: bool = Query(default=False)) -> dict:
+    """보관 정책을 지금 적용한다. `dry_run` 이면 지울 건수만 센다."""
+    _require_scope(request, "manage")
+    result = trash.prune(dry_run=dry_run)
+    return {"ok": True, "dry_run": bool(dry_run), **result}
 
 
 @app.post("/api/trash/{trash_id}/restore")

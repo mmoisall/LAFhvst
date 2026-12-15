@@ -5449,6 +5449,18 @@ body.remote-mode #serverModeBtn {
 #sourceStatusList a.btn-sm { display: inline-flex; align-items: center; text-decoration: none; }
 #sourceStatusList .btn-sm:disabled { opacity: 0.45; cursor: not-allowed; }
 
+/* 확인완료 목록은 같은 행 모양을 그대로 쓴다(두 묶음의 버튼 위치가 흔들리지 않게). */
+#sourceConfirmedList .trash-row { flex-wrap: wrap; align-items: flex-start; }
+#sourceConfirmedList .trash-main { flex: 1 1 100%; }
+#sourceConfirmedList .trash-actions { flex: 1 1 100%; min-width: 0; flex-wrap: wrap; justify-content: flex-start; }
+#sourceConfirmedList a.btn-sm { display: inline-flex; align-items: center; text-decoration: none; }
+#sourceConfirmedList .btn-sm:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* 확인완료 묶음은 접힌 채로 두고 개수만 보여 준다(확인 대상과 섞이지 않게). */
+.source-status-group { margin-top: var(--sp-12); border-top: var(--bw-thin) solid var(--border); padding-top: var(--sp-10); }
+.source-status-summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.source-status-summary:hover { color: var(--text); }
+
 /* 카드 하단의 '휴지통' 버튼 줄 — 목록과 떨어뜨려 실수로 누르지 않게 한다. */
 .source-status-foot { margin-top: 12px; }
 .source-status-foot a.btn { display: inline-flex; align-items: center; text-decoration: none; }

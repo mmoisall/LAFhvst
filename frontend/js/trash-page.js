@@ -68,20 +68,26 @@
     return text.length < 16 ? (text || "-") : text.slice(0, 10) + " " + text.slice(11, 16);
   }
 
-  function render(items) {
+  function render(result) {
     var list = byId("trashPageList");
     var empty = byId("trashPageEmpty");
     if (!list) {
       return;
     }
+    var items = (result && result.items) || [];
     var totalSize = 0;
-    list.innerHTML = (items || []).map(function (item) {
+    list.innerHTML = items.map(function (item) {
       totalSize += Number(item.size || 0);
-      return '<div class="trash-row">' +
+      var meta = esc(fmtWhen(item.created_at)) + " · " + esc(fmtCounts(item.counts)) +
+        " · " + esc(fmtSize(item.size));
+      if (item.retention) {
+        meta += " · " + esc(item.retention);
+      }
+      return '<div class="trash-row' + (item.prunable ? " trash-row-prunable" : "") + '">' +
         '<div class="trash-main">' +
         "<b>" + esc(KIND_LABEL[item.kind] || item.kind) + "</b>" +
-        '<span class="trash-meta">' + esc(fmtWhen(item.created_at)) + " · " +
-        esc(fmtCounts(item.counts)) + " · " + esc(fmtSize(item.size)) + "</span>" +
+        '<span class="trash-meta">' + meta + "</span>" +
+        (item.prunable ? '<span class="trash-prunable">다음 정리에서 삭제</span>' : "") +
         "</div>" +
         '<div class="trash-actions">' +
         '<button class="btn btn-sm primary" type="button" data-trash-action="restore" ' +

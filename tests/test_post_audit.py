@@ -8,7 +8,7 @@
 4) 패스 선택 — head 우선, sweep 커서, unsupported 쿨다운.
 5) diff — 원격 목록이 덮는 기간 안의 누락만 후보로 삼는다(범위 밖은 판정 보류).
 6) 상태 기계 — 1회 누락 suspect, 2회 gone, 재등장 restored, ignored 보존.
-7) 격리 — [DELETED] 같은 트리 배치 + 하드링크(원본 inode 유지) + 중복 건너뛰기.
+7) 격리 — [DELETED] 를 저장소 루트의 형제로 배치 + 하드링크(원본 inode 유지) + 중복 건너뛰기.
 """
 
 import json
@@ -326,17 +326,39 @@ def test_diff_head_pass_flags_newer_than_newest_remote():
 
 
 # --------------------------------------------------------------------- archiving
-def test_archive_root_mirrors_tree_under_save_path(tmp_path):
+def test_archive_root_mirrors_tree_beside_library_root(tmp_path):
+    lib = tmp_path / "LAF"
+    root = lib / "[HVST]"
+    source_dir = root / "folder" / "e621 - tags"
+    source_dir.mkdir(parents=True)
+
+    assert post_audit.archive_root(str(source_dir), str(root / "folder"), str(root)) == str(
+        lib / "[DELETED]" / "folder" / "e621 - tags"
+    )
+    target = post_audit.archive_target(
+        str(source_dir), str(root / "folder"), os.path.join("a", "b.jpg"), str(root)
+    )
+    assert target == str(lib / "[DELETED]" / "folder" / "e621 - tags" / "a" / "b.jpg")
+
+
+def test_archive_root_falls_back_under_save_path(tmp_path):
+    # 루트를 모르면(상대 경로·다른 볼륨) 소스의 조상 아래로 물러선다.
     source_dir = tmp_path / "lib" / "folder" / "e621 - tags"
     source_dir.mkdir(parents=True)
 
-    root = post_audit.archive_root(str(source_dir), str(tmp_path / "lib" / "folder"))
+    for root_path in ("", None, "relative/root", str(tmp_path / "other" / "root")):
+        assert post_audit.archive_root(
+            str(source_dir), str(tmp_path / "lib" / "folder"), root_path
+        ) == str(tmp_path / "lib" / "folder" / "[DELETED]" / "e621 - tags")
 
-    assert root == str(tmp_path / "lib" / "folder" / "[DELETED]" / "e621 - tags")
-    target = post_audit.archive_target(
-        str(source_dir), str(tmp_path / "lib" / "folder"), os.path.join("a", "b.jpg")
-    )
-    assert target.endswith(os.path.join("[DELETED]", "e621 - tags", "a", "b.jpg"))
+
+def test_deleted_root_needs_absolute_library_root(tmp_path):
+    # 루트를 알면 형제 폴더를, 모르면 None 을 준다(archive_root 의 폴백과 다르다).
+    root = tmp_path / "LAF" / "[HVST]"
+
+    assert post_audit.deleted_root(str(root)) == str(tmp_path / "LAF" / "[DELETED]")
+    for root_path in ("", None, "relative/root"):
+        assert post_audit.deleted_root(root_path) is None
 
 
 def test_hardlink_files_links_in_place_and_skips_existing(tmp_path):
@@ -616,6 +638,7 @@ def test_run_source_archives_gone_post_and_notifies(tmp_path, monkeypatch):
         if data:
             data["download_directory"] = str(source_dir)
             data["save_path"] = str(tmp_path / "lib" / "folder")
+            data["root_name"] = str(tmp_path / "lib")
         return data
 
     listing = [
@@ -665,8 +688,8 @@ def test_run_source_archives_gone_post_and_notifies(tmp_path, monkeypatch):
         assert rows[0].state == post_audit.STATE_GONE
         assert rows[0].archive_method == "link"
 
-        # [DELETED] 는 save_path 아래에 소스 폴더명을 유지한 채 만들어진다.
-        archived = tmp_path / "lib" / "folder" / "[DELETED]" / "e2e - who" / files["902"].name
+        # [DELETED] 는 저장소 루트(lib)의 형제로, 루트 기준 경로를 그대로 재현한다.
+        archived = tmp_path / "[DELETED]" / "folder" / "e2e - who" / files["902"].name
         assert archived.is_file()
         # 하드링크 = 같은 inode. 원본은 그대로 남아 있다.
         assert archived.stat().st_ino == files["902"].stat().st_ino

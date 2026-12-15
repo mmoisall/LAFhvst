@@ -81,18 +81,25 @@
     }
   }
 
-  function render(items) {
+  function render(result) {
     var list = byId("trashList");
     var empty = byId("trashEmpty");
     var status = byId("trashStatusText");
     if (!list) {
       return;
     }
-    list.innerHTML = (items || []).map(function (item) {
-      return '<div class="trash-row">' +
+    var items = (result && result.items) || [];
+    list.innerHTML = items.map(function (item) {
+      var meta = esc(item.created_at || "-") + " · " + esc(fmtCounts(item.counts)) +
+        " · " + esc(fmtSize(item.size));
+      if (item.retention) {
+        meta += " · " + esc(item.retention);
+      }
+      return '<div class="trash-row' + (item.prunable ? " trash-row-prunable" : "") + '">' +
         '<div class="trash-main">' +
         '<b>' + esc(KIND_LABEL[item.kind] || item.kind) + '</b>' +
-        '<span class="trash-meta">' + esc(item.created_at || "-") + ' · ' + esc(fmtCounts(item.counts)) + ' · ' + esc(fmtSize(item.size)) + '</span>' +
+        '<span class="trash-meta">' + meta + '</span>' +
+        (item.prunable ? '<span class="trash-prunable">다음 정리에서 삭제</span>' : "") +
         '</div>' +
         '<div class="trash-actions">' +
         '<button class="btn btn-sm primary" type="button" data-trash-action="restore" data-trash-id="' + esc(item.id) + '">복원</button>' +
