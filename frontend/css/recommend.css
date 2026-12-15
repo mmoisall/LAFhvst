@@ -1249,6 +1249,7 @@ img.is-missing {
 }
 
 .rec-modal-media {
+  position: relative;
   background: var(--bg-media);
   display: flex;
   align-items: center;
@@ -1262,6 +1263,56 @@ img.is-missing {
   max-height: 78vh;
   display: block;
   border-radius: var(--radius-md);
+}
+
+/* 여러 장 게시물 넘기기 — 미디어가 2장 이상일 때만 보인다. */
+.rec-modal-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-surface-1);
+  color: var(--text-primary);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: var(--shadow-md);
+}
+
+.rec-modal-media.has-nav .rec-modal-nav {
+  display: flex;
+}
+
+.rec-modal-nav.is-prev {
+  left: 10px;
+}
+
+.rec-modal-nav.is-next {
+  right: 10px;
+}
+
+.rec-modal-nav:hover {
+  background: var(--bg-surface-2);
+}
+
+.rec-modal-pos {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-backdrop);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
 }
 
 .rec-modal-body {

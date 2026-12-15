@@ -168,7 +168,10 @@
     // source_id -> 원격 소실(suspect+gone) 건수. `/api/agent/audit` 한 번으로 채운다.
     missingCounts: {},
     missingItems: {},
-    missingLoading: false
+    missingLoading: false,
+    // 태그 facet. include 는 모두 있어야 하고(AND), exclude 는 하나라도 있으면 뺀다.
+    // 이름·메모까지 걸리는 검색창과 달리 effective_tags(상속 포함)의 정확 일치다.
+    tagFilter: { include: [], exclude: [] }
   };
 
   COLUMNS.forEach(function (column) { state.colWidths[column.key] = column.width; });
@@ -605,6 +608,9 @@
   function visibleItems() {
     var query = (byId("dbSearchInput").value || "").trim().toLowerCase();
     var merged = state.folders.concat(state.sources);
+    if (state.tagFilter.include.length || state.tagFilter.exclude.length) {
+      merged = merged.filter(matchesTagFilter);
+    }
     if (query) {
       merged = merged.filter(function (item) {
         var haystack = [
@@ -706,9 +712,76 @@
     return tags.map(function (tag) {
       var classes = "tag-chip" + (tag.inherited ? " inherited-active" : "");
       var title = tag.inherited ? "상속된 태그 (" + tag.scope + ")" : "자체 태그";
+      title += " · 클릭: 태그로 필터 · Shift/Alt+클릭: 제외";
       return '<span class="' + classes + '" data-tag="' + escapeHtml(tag.name) + '" title="' +
         title + '">' + escapeHtml(tag.name) + "</span>";
     }).join("");
+  }
+
+  /** 태그 facet 판정 — effective_tags(상속 포함)의 정확 일치만 본다. */
+  function matchesTagFilter(item) {
+    var names = (item.effective_tags || []).map(function (tag) {
+      return String(tag.name || "").toLowerCase();
+    });
+    var include = state.tagFilter.include;
+    var exclude = state.tagFilter.exclude;
+    for (var i = 0; i < include.length; i += 1) {
+      if (names.indexOf(include[i]) === -1) {
+        return false;
+      }
+    }
+    for (var j = 0; j < exclude.length; j += 1) {
+      if (names.indexOf(exclude[j]) !== -1) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function toggleTagFilter(name, exclude) {
+    var key = String(name || "").trim().toLowerCase();
+    if (!key) {
+      return;
+    }
+    var target = exclude ? state.tagFilter.exclude : state.tagFilter.include;
+    var other = exclude ? state.tagFilter.include : state.tagFilter.exclude;
+    var at = target.indexOf(key);
+    if (at >= 0) {
+      target.splice(at, 1);
+    } else {
+      var otherAt = other.indexOf(key);
+      if (otherAt >= 0) {
+        other.splice(otherAt, 1);
+      }
+      target.push(key);
+    }
+    render();
+  }
+
+  function renderTagFilters() {
+    var bar = byId("dbTagFilters");
+    if (!bar) {
+      return;
+    }
+    var include = state.tagFilter.include;
+    var exclude = state.tagFilter.exclude;
+    if (!include.length && !exclude.length) {
+      bar.classList.add("hidden");
+      bar.innerHTML = "";
+      return;
+    }
+    var parts = ['<span class="db-tag-filter-label">태그 필터</span>'];
+    include.forEach(function (name) {
+      parts.push('<button class="db-tag-filter" type="button" data-tag-filter="' +
+        escapeHtml(name) + '" data-mode="include">' + escapeHtml(name) + " ×</button>");
+    });
+    exclude.forEach(function (name) {
+      parts.push('<button class="db-tag-filter is-excluded" type="button" data-tag-filter="' +
+        escapeHtml(name) + '" data-mode="exclude">− ' + escapeHtml(name) + " ×</button>");
+    });
+    parts.push('<button class="db-tag-filter-clear" type="button">해제</button>');
+    bar.innerHTML = parts.join("");
+    bar.classList.remove("hidden");
   }
 
   function cellHtml(item, key) {
@@ -851,7 +924,7 @@
     }).map(function (columnKey) {
       return cellHtml(item, columnKey);
     }).join("");
-    return '<tr class="db-item ' + item.type + '-row' + selected + '" data-key="' + key +
+    return '<tr class="db-item ' + item.type + '-row' + selected + confirmedCls(item) + '" data-key="' + key +
       '" data-type="' + item.type + '" data-id="' + item.id + '">' +
       '<td class="col-seq">' + (index + 1) + "</td>" + cells +
       '<td class="col-filler"></td>' + actionHtml(item) + "</tr>";
@@ -883,7 +956,7 @@
     var selected = state.selection[key] ? " selected-row" : "";
     var typeIcon = item.type === "folder" ? "📁" : siteChipHtml(item.site, item.url);
     var handle = state.manualOrder ? '<span class="drag-handle" title="드래그로 순서 변경">⠿</span>' : "";
-    return '<article class="db-grid-card db-item' + selected + '" data-key="' + key +
+    return '<article class="db-grid-card db-item' + selected + confirmedCls(item) + '" data-key="' + key +
       '" data-type="' + item.type + '" data-id="' + item.id + '">' +
       '<div class="db-card-head">' + handle +
         '<span class="seq-badge">#' + (index + 1) + "</span>" +
@@ -904,7 +977,7 @@
     var selected = state.selection[key] ? " selected-row" : "";
     var typeIcon = item.type === "folder" ? "📁" : siteChipHtml(item.site, item.url);
     var handle = state.manualOrder ? '<span class="drag-handle" title="드래그로 순서 변경">⠿</span>' : "";
-    return '<div class="db-compact-row db-item' + selected + '" data-key="' + key +
+    return '<div class="db-compact-row db-item' + selected + confirmedCls(item) + '" data-key="' + key +
       '" data-type="' + item.type + '" data-id="' + item.id + '">' + handle +
       '<span class="seq-badge">#' + (index + 1) + "</span>" +
       '<span class="id-badge">' + escapeHtml(item.id) + "</span>" +
@@ -946,7 +1019,7 @@
     node.innerHTML = picked.map(function (image) {
       var src = image.url + "?v=" + encodeURIComponent(image.mtime || "");
       return '<img class="db-thumb-img" loading="lazy" draggable="false" alt="" data-media-path="' +
-        escapeHtml(src) + '">';
+        escapeHtml(src) + '" data-media-name="' + escapeHtml(image.name || "") + '">';
     }).join("");
     attachThumbs(node);
   }
@@ -968,6 +1041,35 @@
       thumbData[key] = images;
       renderThumbNode(node, images, limit);
     }).catch(function () {});
+  }
+
+  // 모자이크는 4장까지만 그리지만, 확대 뷰에서는 최근 파일을 넘겨볼 수 있어야 한다.
+  // 썸네일과 같은 엔드포인트를 상한(24)까지 받아 목록으로 쓴다.
+  var sourceMediaCache = {};
+
+  function sourceMediaItems(id, item) {
+    var key = thumbCacheKey(id, item);
+    if (sourceMediaCache[key]) {
+      return Promise.resolve(sourceMediaCache[key]);
+    }
+    return window.API.getSourceImages(id, 24).then(function (result) {
+      var images = (result && result.images) || [];
+      var list = images.map(function (image) {
+        return {
+          src: image.url,
+          name: image.name || "",
+          site: (item && item.site) || "",
+          uploader: (item && item.key) || "",
+          when: item && item.recent_file_mtime ? fmtDate(item.recent_file_mtime) : "",
+          postUrl: (item && item.post_url) || "",
+          sourceId: id
+        };
+      });
+      sourceMediaCache[key] = list;
+      return list;
+    }).catch(function () {
+      return [];
+    });
   }
 
   function setupThumbnails() {
@@ -996,56 +1098,289 @@
     });
   }
 
-  var lightboxUrl = "";
+  // ---------------------------------------------------------------- 라이트박스
+  // DB 썸네일과 홈 타일이 함께 쓰는 확대 뷰. 한 장이 아니라 **목록 + 현재 위치**를 들고
+  // 있어 좌우 넘김·캡션·액션이 된다. 원격(기기 토큰)에서는 원본(full=1)도 blob 으로 받는다.
+  var lbState = { items: [], index: 0, url: "", zoomed: false, bound: false };
 
-  function releaseLightbox() {
-    if (!lightboxUrl) {
+  function lbBox() {
+    return byId("imageLightbox");
+  }
+
+  function lbItem(raw) {
+    var item = raw || {};
+    var src = item.src || item.path || "";
+    if (!src) {
+      return null;
+    }
+    return {
+      src: src,
+      full: item.full || src + (src.indexOf("?") >= 0 ? "&" : "?") + "full=1",
+      site: item.site || "",
+      uploader: item.uploader || "",
+      when: item.when || "",
+      postUrl: item.postUrl || "",
+      sourceId: item.sourceId || null
+    };
+  }
+
+  function releaseLightboxUrl() {
+    if (!lbState.url) {
       return;
     }
     try {
-      window.URL.revokeObjectURL(lightboxUrl);
+      window.URL.revokeObjectURL(lbState.url);
     } catch (error) {
       /* 해제 실패는 무시 */
     }
-    lightboxUrl = "";
+    lbState.url = "";
   }
 
-  function openLightbox(path) {
-    var box = byId("imageLightbox");
-    if (!box) {
-      window.open(path, "_blank");
-      return;
-    }
-    box.classList.remove("hidden");
-    var img = box.querySelector("img");
+  function setLightboxImage(url) {
+    var box = lbBox();
+    var img = box ? box.querySelector("img") : null;
     if (!img) {
       return;
     }
     if (!window.API || !window.API.mediaNeedsAuth || !window.API.mediaNeedsAuth()) {
-      img.src = path;
+      img.src = url;
       return;
     }
-    // 원격에서는 원본(full=1)도 기기 토큰이 필요하다 — 썸네일과 같은 경로로 받아 물린다.
-    window.API.requestBlob(path).then(function (blob) {
-      releaseLightbox();
-      lightboxUrl = window.URL.createObjectURL(blob);
-      img.src = lightboxUrl;
+    // 원격에서는 원본도 기기 토큰이 필요하다 — 썸네일과 같은 경로로 받아 물린다.
+    window.API.requestBlob(url).then(function (blob) {
+      releaseLightboxUrl();
+      lbState.url = window.URL.createObjectURL(blob);
+      img.src = lbState.url;
     }).catch(function () {
-      img.src = path;
+      img.src = url;
     });
   }
 
+  function setLightboxText(selector, text) {
+    var box = lbBox();
+    var node = box ? box.querySelector(selector) : null;
+    if (node) {
+      node.textContent = text || "";
+    }
+  }
+
+  function setLightboxLink(selector, href) {
+    var box = lbBox();
+    var node = box ? box.querySelector(selector) : null;
+    if (!node) {
+      return;
+    }
+    if (href) {
+      node.setAttribute("href", href);
+      node.hidden = false;
+    } else {
+      node.removeAttribute("href");
+      node.hidden = true;
+    }
+  }
+
+  function renderLightbox() {
+    var box = lbBox();
+    var item = lbState.items[lbState.index];
+    if (!box || !item) {
+      return;
+    }
+    var img = box.querySelector("img");
+    if (img) {
+      img.classList.remove("is-zoomed");
+      img.style.transformOrigin = "";
+      img.alt = item.uploader || item.site || "";
+    }
+    lbState.zoomed = false;
+    setLightboxImage(item.full);
+    var total = lbState.items.length;
+    box.classList.toggle("is-single", total < 2);
+    setLightboxText(".lb-site", item.site);
+    setLightboxText(".lb-uploader", item.uploader);
+    setLightboxText(".lb-when", item.when);
+    setLightboxText(".lb-pos", total > 1 ? lbState.index + 1 + " / " + total : "");
+    setLightboxLink(".lb-post", item.postUrl);
+    setLightboxLink(".lb-save", item.full);
+    var source = box.querySelector(".lb-source");
+    if (source) {
+      source.hidden = !item.sourceId;
+    }
+  }
+
+  function openLightbox(items, index) {
+    var list = (Array.isArray(items) ? items : [items])
+      .map(lbItem)
+      .filter(function (item) { return item !== null; });
+    if (!list.length) {
+      return;
+    }
+    var start = Math.min(Math.max(parseInt(index, 10) || 0, 0), list.length - 1);
+    var box = lbBox();
+    if (!box) {
+      window.open(list[start].full, "_blank");
+      return;
+    }
+    lbState.items = list;
+    lbState.index = start;
+    if (!lbState.bound) {
+      bindLightbox();
+      lbState.bound = true;
+    }
+    box.classList.remove("hidden");
+    document.body.classList.add("lightbox-open");
+    renderLightbox();
+    var close = box.querySelector("[data-lb='close']");
+    if (close && close.focus) {
+      try {
+        close.focus({ preventScroll: true });
+      } catch (error) {
+        /* 포커스 실패는 무시 */
+      }
+    }
+  }
+
   function closeLightbox() {
-    var box = byId("imageLightbox");
+    var box = lbBox();
+    lbState.items = [];
+    lbState.index = 0;
+    lbState.zoomed = false;
+    document.body.classList.remove("lightbox-open");
+    if (box) {
+      box.classList.add("hidden");
+      var img = box.querySelector("img");
+      if (img) {
+        img.classList.remove("is-zoomed");
+        img.style.transformOrigin = "";
+        img.removeAttribute("src");
+      }
+    }
+    releaseLightboxUrl();
+  }
+
+  function stepLightbox(delta) {
+    var total = lbState.items.length;
+    if (total < 2) {
+      return;
+    }
+    // 끝에서 한 번 더 넘기면 반대편으로 감는다(18장을 훑을 때 방향을 바꿀 일이 없다).
+    lbState.index = (lbState.index + delta + total) % total;
+    renderLightbox();
+  }
+
+  function toggleLightboxZoom(event) {
+    var box = lbBox();
+    var img = box ? box.querySelector("img") : null;
+    if (!img || !img.getAttribute("src")) {
+      return;
+    }
+    lbState.zoomed = !lbState.zoomed;
+    img.style.transformOrigin = "";
+    if (lbState.zoomed && event && img.getBoundingClientRect) {
+      // 확대 기준점을 누른 곳으로 옮긴다 — 2배 확대는 화면 밖으로 잘리기 쉽다.
+      var rect = img.getBoundingClientRect();
+      var x = rect.width ? (event.clientX - rect.left) / rect.width : 0.5;
+      var y = rect.height ? (event.clientY - rect.top) / rect.height : 0.5;
+      var clampedX = Math.min(1, Math.max(0, x)) * 100;
+      var clampedY = Math.min(1, Math.max(0, y)) * 100;
+      img.style.transformOrigin = clampedX + "% " + clampedY + "%";
+    }
+    img.classList.toggle("is-zoomed", lbState.zoomed);
+  }
+
+  function openLightboxSource(event) {
+    if (event) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    var item = lbState.items[lbState.index];
+    if (!item || !item.sourceId || !window.Modals || !window.Modals.openSource) {
+      return;
+    }
+    var sourceId = item.sourceId;
+    closeLightbox();
+    window.API.getSource(sourceId).then(function (source) {
+      window.Modals.openSource(source);
+    }).catch(function () {
+      if (window.Toast) {
+        window.Toast.show("소스 정보를 열지 못했습니다.", "error");
+      }
+    });
+  }
+
+  function bindLightbox() {
+    var box = lbBox();
     if (!box) {
       return;
     }
-    box.classList.add("hidden");
-    var img = box.querySelector("img");
-    if (img) {
-      img.removeAttribute("src");
-    }
-    releaseLightbox();
+    var touch = null;
+    box.addEventListener("click", function (event) {
+      var action = event.target.closest ? event.target.closest("[data-lb]") : null;
+      if (action) {
+        var name = action.getAttribute("data-lb");
+        if (name === "close") {
+          event.preventDefault();
+          closeLightbox();
+        } else if (name === "prev") {
+          event.preventDefault();
+          stepLightbox(-1);
+        } else if (name === "next") {
+          event.preventDefault();
+          stepLightbox(1);
+        } else if (name === "source") {
+          openLightboxSource(event);
+        }
+        return;
+      }
+      if (event.target.closest && event.target.closest(".lb-bar")) {
+        return;
+      }
+      // 배경(이미지 바깥)만 닫기 — 이미지 더블클릭은 확대라 두 번 클릭으로 닫히면 안 된다.
+      if (event.target === box) {
+        closeLightbox();
+      }
+    });
+    box.addEventListener("dblclick", function (event) {
+      if (event.target.tagName === "IMG") {
+        event.preventDefault();
+        toggleLightboxZoom(event);
+      }
+    });
+    box.addEventListener("touchstart", function (event) {
+      var point = event.touches && event.touches[0];
+      touch = point ? { x: point.clientX, y: point.clientY } : null;
+    }, { passive: true });
+    box.addEventListener("touchend", function (event) {
+      if (!touch) {
+        return;
+      }
+      var point = event.changedTouches && event.changedTouches[0];
+      var start = touch;
+      touch = null;
+      if (!point) {
+        return;
+      }
+      var dx = point.clientX - start.x;
+      var dy = point.clientY - start.y;
+      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) {
+        stepLightbox(dx > 0 ? -1 : 1);
+      } else if (dy > 90 && Math.abs(dy) > Math.abs(dx)) {
+        closeLightbox();
+      }
+    }, { passive: true });
+    document.addEventListener("keydown", function (event) {
+      if (lbState.items.length === 0) {
+        return;
+      }
+      if (event.key === "Escape") {
+        closeLightbox();
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        stepLightbox(-1);
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        stepLightbox(1);
+      }
+    });
   }
 
   function bindThumbInteractions() {
@@ -1058,19 +1393,31 @@
       event.stopPropagation();
       // blob 으로 물린 뒤에는 src 가 objectURL 이라 경로로 못 쓴다 — 원본 경로를 따로 들고 있는다.
       var path = img.getAttribute("data-media-path") || img.getAttribute("src") || "";
-      openLightbox(path + (path.indexOf("?") >= 0 ? "&" : "?") + "full=1");
+      var thumb = img.closest ? img.closest("[data-thumb-id]") : null;
+      var id = thumb ? parseInt(thumb.getAttribute("data-thumb-id"), 10) : NaN;
+      if (isNaN(id)) {
+        openLightbox([{ src: path }], 0);
+        return;
+      }
+      // 한 장씩 열면 같은 소스의 다른 장은 볼 방법이 없다 — 목록으로 열고 누른 장에서 시작한다.
+      var name = img.getAttribute("data-media-name") || "";
+      sourceMediaItems(id, itemByKey("source:" + id)).then(function (list) {
+        if (list.length < 2) {
+          openLightbox([{ src: path }], 0);
+          return;
+        }
+        var start = 0;
+        for (var i = 0; i < list.length; i += 1) {
+          if (name && list[i].name === name) {
+            start = i;
+            break;
+          }
+        }
+        openLightbox(list, start);
+      });
     }
     document.addEventListener("click", handle, true);
     document.addEventListener("dblclick", handle, true);
-    var box = byId("imageLightbox");
-    if (box) {
-      box.addEventListener("click", closeLightbox);
-    }
-    document.addEventListener("keydown", function (event) {
-      if (event.key === "Escape") {
-        closeLightbox();
-      }
-    });
   }
 
   function applyViewVisibility() {
@@ -1101,6 +1448,7 @@
     renderBreadcrumb();
     renderHeader();
     updateStatusBar();
+    renderTagFilters();
     applyViewVisibility();
     var items = visibleItems();
     var emptyTip = byId("emptyTip");
@@ -1457,8 +1805,11 @@
   }
 
   function updateStatusBar() {
-    byId("dbStatusCounts").textContent =
-      "폴더 " + state.folders.length + " · 소스 " + state.sources.length;
+    var text = "폴더 " + state.folders.length + " · 소스 " + state.sources.length;
+    if (state.tagFilter.include.length || state.tagFilter.exclude.length) {
+      text += " · 표시 " + visibleItems().length;
+    }
+    byId("dbStatusCounts").textContent = text;
   }
 
   function setLoading() {
@@ -1521,6 +1872,9 @@
   // 저장 위치를 탐색기로 연다(로컬 접속 전용 엔드포인트). 응답 전 재클릭을 막고,
   // 실패는 토스트로 알린 뒤 버튼을 되돌린다(행은 다시 그리지 않는다).
   function revealItemLocation(item, button) {
+    if (window.RemoteMode && window.RemoteMode.blockLocalOnly()) {
+      return;
+    }
     var call = item.type === "folder" ? window.API.revealFolder : window.API.revealSource;
     if (!call) {
       return;
@@ -1594,8 +1948,9 @@
       Array.prototype.forEach.call(row.querySelectorAll(".tag-chip"), function (chip) {
         chip.addEventListener("click", function (event) {
           event.stopPropagation();
-          byId("dbSearchInput").value = chip.dataset.tag;
-          render();
+          // 예전에는 검색창에 태그 이름을 넣었다. 그 방식은 부분 일치라 "kr" 이 이름·메모
+          // 까지 걸리고 두 태그를 함께 좁힐 수 없다 — 태그 facet 으로 바꾼다.
+          toggleTagFilter(chip.dataset.tag, event.altKey || event.shiftKey);
         });
       });
       bindRowPointer(row);
@@ -2609,6 +2964,33 @@
     }
   }
 
+  // 헤더 우상단 점세개 메뉴. 툴바 더보기와 별개라 상태를 따로 다룬다.
+  function closeHeaderMenu() {
+    var menu = byId("dbHeaderMoreMenu");
+    var btn = byId("dbHeaderMoreBtn");
+    if (menu) {
+      menu.classList.remove("open");
+    }
+    if (btn) {
+      btn.classList.remove("active");
+      btn.setAttribute("aria-expanded", "false");
+    }
+  }
+
+  function toggleHeaderMenu() {
+    var menu = byId("dbHeaderMoreMenu");
+    var btn = byId("dbHeaderMoreBtn");
+    if (!menu) {
+      return;
+    }
+    var open = !menu.classList.contains("open");
+    menu.classList.toggle("open", open);
+    if (btn) {
+      btn.classList.toggle("active", open);
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+  }
+
   function toggleSearchBar() {
     var toolbar = byId("dbToolbar");
     if (!toolbar) {
@@ -2628,10 +3010,45 @@
     }
   }
 
+  // `[DELETED]` 는 저장소 루트의 형제라 DB 폴더 행이 없다. 루트 기준 경로는 서버가 계산한다.
+  function revealDeletedStore() {
+    if (window.RemoteMode && window.RemoteMode.blockLocalOnly()) {
+      return;
+    }
+    window.API.revealDeletedStore().then(function (result) {
+      if (result && result.exists === false) {
+        showToast("아직 삭제됨 저장소가 없습니다. 상위 폴더를 열었습니다.", "info");
+        return;
+      }
+      showToast("삭제됨 저장소를 열었습니다.", "success");
+    }).catch(function (error) {
+      showToast(error.message || "삭제됨 저장소를 열지 못했습니다.", "error");
+    });
+  }
+
   function wireToolbar() {
     var searchToggle = byId("dbSearchToggle");
     if (searchToggle) {
       searchToggle.addEventListener("click", toggleSearchBar);
+    }
+    // 태그 facet 바 — 칩을 누르면 그 태그만 걷어내고, '해제'는 전부 지운다.
+    var tagBar = byId("dbTagFilters");
+    if (tagBar) {
+      tagBar.addEventListener("click", function (event) {
+        if (event.target.closest(".db-tag-filter-clear")) {
+          state.tagFilter.include = [];
+          state.tagFilter.exclude = [];
+          render();
+          return;
+        }
+        var chip = event.target.closest("[data-tag-filter]");
+        if (!chip) {
+          return;
+        }
+        var name = chip.getAttribute("data-tag-filter");
+        var exclude = chip.getAttribute("data-mode") === "exclude";
+        toggleTagFilter(name, exclude);
+      });
     }
     var moreBtn = byId("dbMoreBtn");
     if (moreBtn) {
@@ -2648,15 +3065,37 @@
         }
       });
     }
+    var headerBtn = byId("dbHeaderMoreBtn");
+    if (headerBtn) {
+      headerBtn.addEventListener("click", function (event) {
+        event.stopPropagation();
+        toggleHeaderMenu();
+      });
+    }
+    var headerMenu = byId("dbHeaderMoreMenu");
+    if (headerMenu) {
+      headerMenu.addEventListener("click", function (event) {
+        if (event.target.closest("button")) {
+          closeHeaderMenu();
+        }
+      });
+    }
+    var deletedBtn = byId("dbDeletedOpenBtn");
+    if (deletedBtn) {
+      deletedBtn.addEventListener("click", revealDeletedStore);
+    }
     document.addEventListener("click", function (event) {
-      if (event.target.closest("#dbMoreMenu") || event.target.closest("#dbMoreBtn")) {
-        return;
+      if (!event.target.closest("#dbMoreMenu") && !event.target.closest("#dbMoreBtn")) {
+        closeMoreMenu();
       }
-      closeMoreMenu();
+      if (!event.target.closest("#dbHeaderMoreMenu") && !event.target.closest("#dbHeaderMoreBtn")) {
+        closeHeaderMenu();
+      }
     });
     document.addEventListener("keydown", function (event) {
       if (event.key === "Escape") {
         closeMoreMenu();
+        closeHeaderMenu();
       }
     });
   }
@@ -2983,6 +3422,9 @@
     } else if (action === "edit") {
       window.Modals.openSource(item);
     } else if (action === "reveal") {
+      if (window.RemoteMode && window.RemoteMode.blockLocalOnly()) {
+        return;
+      }
       window.API.revealSource(item.id).then(function () {
         showToast("탐색기를 열었습니다.", "success");
       }).catch(function (error) {
@@ -3013,6 +3455,9 @@
     if (action === "edit") {
       window.Modals.openFolder(item);
     } else if (action === "reveal") {
+      if (window.RemoteMode && window.RemoteMode.blockLocalOnly()) {
+        return;
+      }
       window.API.revealFolder(item.id).then(function () {
         showToast("탐색기를 열었습니다.", "success");
       }).catch(function (error) {
@@ -3252,4 +3697,11 @@
     siteChipHtml: siteChipHtml
   };
   window.DB = window.DBExplorer;
+  // 홈 타일처럼 다른 화면도 같은 확대 뷰를 쓴다(중복 구현 방지).
+  window.MediaLightbox = {
+    open: openLightbox,
+    close: closeLightbox,
+    step: stepLightbox,
+    isOpen: function () { return lbState.items.length > 0; }
+  };
 })(window, document);

@@ -56,7 +56,38 @@
 //      셸이 뜨는 순간 modals.js·db.js·profiles.js 등이 없어 부팅이 실패했다).
 // v64: db.js ?v=111(검색 디바운스) · home.js ?v=90(작은따옴표 이스케이프).
 // v65: 모달 6개에 role="dialog" aria-modal aria-labelledby 를 붙임(index.html 변경).
-var SHELL_CACHE = "lafhvst-shell-v65";
+// v66: db.js ?v=112, api.js ?v=95 — DB 탭 '삭제됨 저장소'([DELETED]) 열기.
+// v67: db.js ?v=113, style.css ?v=102 — 그 항목을 DB 헤더 우상단 점세개 메뉴로 옮긴다.
+// v68: home.js ?v=91, api.js ?v=96, console.js, style.css ?v=103 — 홈을 분할 관제(타임라인
+//      최상단 + KPI 3 + 최근 수집 + 접힘 묶음)로 재구성하고, 소스 콘솔을 DB 탭으로 내린다.
+// v69: home.js ?v=92, style.css ?v=104 — 피드 한 줄 접힘(같은 게시물 여러 장), 접힘 안
+//      select 폭 제한, 로그 폴백 추이의 '신규 0개' 오표기 제거.
+// v70: home.js ?v=93, style.css ?v=105 — 폰에서 소스 콘솔 검색창이 DB 툴바 규칙에 숨던 문제,
+//      지난 소스의 '0초 남음' 표기.
+// v71: console.js ?v=2 — 모달을 Escape 로 닫을 때 소스 콘솔까지 같이 닫히던 문제.
+// v72: style.css ?v=106 — "지금" 대기열이 좁은 칸에서 행 중간에 잘리던 것, 배지 줄바꿈.
+// v73: style.css ?v=107 — 넓은 화면에서 친구 탭 패널이 활성 탭이 아닐 때도 홈 아래에 붙던 것.
+// v74: modals.js ?v=88, api.js ?v=97, style.css ?v=108 — 태그 입력 자동완성
+//      (`/api/tags` 어휘를 입력 칸 아래에 제안).
+// v75: app.js ?v=93, db.js ?v=114 — 탐색기 열기 버튼(설정 '종료 소스' 행, 우클릭 메뉴,
+//      '🗂️ 삭제됨 저장소')이 원격 기기에서 403 을 받아 실패 토스트·서버 경고를 남기던 것.
+// v76: db.js ?v=115, home.js ?v=94, api.js ?v=98, style.css ?v=109 — 최근 수집 타일을
+//      공용 라이트박스(db.js)로 열고, 게시일/수집한 순 정렬 토글을 붙인다.
+// v77: profiles.js ?v=94 — kemono 사이트 홈 링크를 pawchive.pw 로 바꾼다.
+// v78: db.js, style.css — 태그 칩을 검색어 대입에서 facet 필터로 바꾼다(칩 다중 선택 AND,
+//      Alt/Shift 클릭 제외, '해제' 버튼).
+// v79: artists.js 신규, api.js ?v=99, db.js ?v=117 — 작가 태그 화면(지역·등급·검토 대기열).
+// v80: modals.js ?v=89, style.css ?v=111 — 편집 창 태그 자동완성에 그 소스 게시물 태그를
+//      채우고, 태그를 고친 저장만 작가 값으로 되돌린다(역방향 미러).
+// v81: 프리캐시 목록에 js/artists.js 를 넣는다 — index.html 은 부르는데 목록에 없어
+//      오프라인 셸에서만 그 파일이 빠졌다.
+// v82: modals.js ?v=90, style.css ?v=112 — 태그 입력에 상속 범위 토글(자체/1단계/전체)을
+//      붙여 `.ih`/`.iih` 접미사를 손으로 치지 않아도 되게 한다.
+// v83: home.js ?v=95 — 최근 수집 타일을 행 배수로 받아 마지막 줄 빈 칸을 없애고, 썸네일이
+//      깨진 칸은 다음 항목으로 메운다(부족하면 상한 내에서 더 받아 다시 그린다).
+// v84: posts.js 신규(글 본문·댓글 뷰어 탭), nav.js ?v=88, router.js ?v=85, app.js ?v=95,
+//      api.js ?v=102, style.css ?v=115 — 프리캐시 목록에도 js/posts.js 를 넣는다.
+var SHELL_CACHE = "lafhvst-shell-v86";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;

@@ -2263,6 +2263,78 @@ def list_sources() -> list[dict]:
         session.close()
 
 
+@app.get("/api/console/sources")
+def console_sources(
+    q: str | None = None,
+    site: str | None = None,
+    status: str | None = None,
+    cyc: int | None = None,
+    sort: str = "name",
+) -> dict:
+    """소스 콘솔(DB 탭 부가기능)용 경량 목록.
+
+    ``/api/sources`` 는 220건 509KB 다(폴더 상속·경로·KDE 예측까지 계산). 표 한 장을
+    그리는 데 그 전부가 필요하지 않다. 행을 누르면 ``/api/sources/{id}`` 로 하나만 받는다.
+    """
+    session = _session()
+    try:
+        rows = session.execute(select(models.Source)).scalars().all()
+        items = []
+        for row in rows:
+            cyc_value = int(row.cyc_option or 0)
+            items.append(
+                {
+                    "id": row.id,
+                    "name": row.name or "",
+                    "site": row.site or "",
+                    "key": row.key or "",
+                    "url": row.url or "",
+                    "folder_id": row.folder_id,
+                    "cyc": cyc_value,
+                    "status": models.source_status_value(row.status),
+                    "run_status": row.run_status or "",
+                    "last_success_at": models._iso(row.last_success_at),
+                    "recent_run_at": models._iso(row.recent_run_at),
+                    "last_attempt_at": models._iso(row.last_attempt_at),
+                    "status_reason": row.status_reason or "",
+                }
+            )
+        if q:
+            needle = q.strip().lower()
+            items = [
+                item
+                for item in items
+                if needle in item["name"].lower()
+                or needle in item["key"].lower()
+                or needle in item["url"].lower()
+                or needle in item["site"].lower()
+            ]
+        if site:
+            items = [item for item in items if item["site"] == site]
+        if status:
+            items = [item for item in items if item["status"] == status]
+        if cyc is not None:
+            items = [item for item in items if item["cyc"] == int(cyc)]
+        sites = sorted({item["site"] for item in items if item["site"]})
+        statuses = sorted({item["status"] for item in items if item["status"]})
+        if sort == "site":
+            items.sort(key=lambda item: (item["site"], item["name"]))
+        elif sort == "run":
+            items.sort(key=lambda item: (item["recent_run_at"] or "", item["name"]), reverse=True)
+        elif sort == "status":
+            items.sort(key=lambda item: (item["status"], item["name"]))
+        else:
+            items.sort(key=lambda item: item["name"].lower())
+        return {
+            "items": items,
+            "total": len(items),
+            "sites": sites,
+            "statuses": statuses,
+        }
+    finally:
+        session.close()
+
+
 @app.get("/api/events")
 async def api_events(request: Request) -> Response:
     """SSE 스트림: 대시보드 변화와 감시 이벤트를 한 연결로 밀어준다(폴링 대체).

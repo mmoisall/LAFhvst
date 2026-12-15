@@ -145,6 +145,13 @@
     });
   }
 
+  /** 힌트 마크업에 role/tabindex 가 없어도 키보드로 닿게 만든다(마크업은 건드리지 않는다). */
+  function prepareHint(hint) {
+    hint.setAttribute("role", "button");
+    hint.setAttribute("tabindex", "0");
+    hint.setAttribute("aria-live", "polite");
+  }
+
   function bindUrlHint(urlInputId, siteInputId, hintId) {
     var urlInput = byId(urlInputId);
     var siteInput = byId(siteInputId);
@@ -153,6 +160,7 @@
       return;
     }
     urlInput.dataset.siteHintBound = "1";
+    prepareHint(hint);
     var current = "";
 
     function update() {
@@ -161,7 +169,7 @@
         var existing = lower(siteInput.value);
         if (suggestion && suggestion !== existing) {
           current = suggestion;
-          hint.textContent = "추정 사이트: " + suggestion + " (클릭하여 적용)";
+          hint.textContent = "추정 사이트: " + suggestion + " (적용)";
           hint.classList.remove("hidden");
         } else {
           current = "";
@@ -171,10 +179,14 @@
     }
 
     function apply() {
-      if (current) {
-        siteInput.value = current;
-        hint.classList.add("hidden");
+      if (!current) {
+        return;
       }
+      siteInput.value = current;
+      current = "";
+      hint.classList.add("hidden");
+      // 적용한 뒤에도 이어서 입력할 수 있게 포커스를 사이트 칸으로 넘긴다.
+      siteInput.focus();
     }
 
     urlInput.addEventListener("input", update);
@@ -189,12 +201,31 @@
     hintBindings.push(update);
   }
 
+  // 힌트를 쓰는 화면 목록. 마크업에 이미 있는 id 조합만 배선하고, 없는 화면은 조용히 건너뛴다.
+  var HINT_FIELDS = [
+    { url: "entityUrl", site: "entitySite", hint: "entitySiteHint" }
+  ];
+
+  function autoBind() {
+    HINT_FIELDS.forEach(function (pair) {
+      bindUrlHint(pair.url, pair.site, pair.hint);
+    });
+  }
+
   window.SiteSuggestions = {
     ensure: ensure,
     invalidate: invalidate,
     render: render,
     suggestFromUrl: suggestFromUrl,
     bindUrlHint: bindUrlHint,
+    autoBind: autoBind,
     refreshHints: refreshHints
   };
+
+  // 이 스크립트는 모달 마크업 뒤에 실리지만, 순서가 바뀌어도 동작하도록 준비 시점을 맞춘다.
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", autoBind);
+  } else {
+    autoBind();
+  }
 })(window, document);

@@ -825,7 +825,7 @@
   function altRowHtml(kind, value) {
     return '<div class="alt-item" data-kind="' + kind + '">' +
       '<input type="text" class="alt-input" value="' + escapeHtml(value || "") +
-      '" placeholder="비우면 기본(원본경로_' + kind + ')">' +
+      '" placeholder="비우면 원본경로_' + kind + ' · default=루트/아이템 이름 · 상대=루트/이름">' +
       '<button class="btn btn-sm danger" type="button" data-alt-remove>✕</button></div>';
   }
 
@@ -873,7 +873,7 @@
       return;
     }
     if (!data || !data.id) {
-      el.textContent = "저장 후 동기화할 수 있습니다. 경로를 비우면 기본(_alt/_cmb)이 사용됩니다.";
+      el.textContent = "저장 후 동기화할 수 있습니다. 비우면 원본경로_alt/_cmb, default 면 설정 루트 아래 아이템 이름 폴더로 복제됩니다.";
       return;
     }
     var config = data.config || {};
@@ -1109,6 +1109,8 @@
   function openFolder(folder) {
     var isEdit = Boolean(folder && folder.id);
     current = { mode: "folder", target: folder || null, targets: null };
+    postTagSourceId = null;
+    postTags = [];
     byId("entityModalTitle").textContent = isEdit ? "폴더 편집" : "새 폴더";
     byId("entityUrlGroup").classList.add("hidden");
     byId("entitySiteKeyGroup").classList.add("hidden");
@@ -1162,6 +1164,12 @@
     setAvailableTabs(["basic", "collect", "profile", "alt", "log"]);
     setModalTab("basic");
     setCommonFields(source);
+    if (isEdit) {
+      loadPostTags(source.id);
+    } else {
+      postTagSourceId = null;
+      postTags = [];
+    }
     loadDateScope(source);
     loadRetryDelay(source);
     loadGdlFields(source);
@@ -1202,6 +1210,8 @@
 
   function openBatchEdit(targets) {
     current = { mode: "batch", target: null, targets: targets };
+    postTagSourceId = null;
+    postTags = [];
     byId("entityModalTitle").textContent = "일괄 수정 (변경한 값만 적용)";
     byId("entityUrlGroup").classList.add("hidden");
     byId("entitySiteKeyGroup").classList.add("hidden");
@@ -1233,6 +1243,13 @@
 
   function closeEntity() {
     hideModal("entityModal");
+    closeTagSuggest();
+    // 상속 범위는 모달을 넘겨 기억하지 않는다 — 다음에 열면 자체부터.
+    tagScopeValue = "self";
+    renderTagScope();
+    // 게시물 태그 어휘는 소스 단위다 — 다음에 다른 항목을 열면 다시 받는다.
+    postTagSourceId = null;
+    postTags = [];
     byId("entityName").parentElement.classList.remove("hidden");
   }
 
@@ -1773,12 +1790,465 @@
     });
   }
 
+  // 태그 입력 자동완성 — 실제로 쓰인 태그 + 분류 태그 고정 어휘를 서버에서 받아 제안한다.
+  // 어휘는 `/api/tags`(models.tag_catalog) 한 곳에서 오고, 여기서는 캐럿 기준 토큰만 거른다.
+  var TAG_SUGGEST_LIMIT = 8;
+  var TAG_TOKEN_SPLIT = /[,\uFF0C\n\r]/;
+  var tagCatalog = null;          // null: 아직 안 받음, []: 받았지만 비었음
+  var tagCatalogRequest = null;
+  var tagInput = null;
+  var tagMenu = null;
+  var tagMenuItems = [];
+  var tagMenuIndex = -1;
+  var tagMenuToken = null;
+  // 그 소스 게시물(post_index)에 실제로 붙은 태그. 손으로 넣은 어휘(`/api/tags`)가
+  // 7개뿐이라, 편집 중인 소스의 게시물 태그를 뒤에 채워 어휘를 만든다.
+  var postTagSourceId = null;
+  var postTags = [];
+  var postTagRequest = null;
+
+  function loadPostTags(sourceId) {
+    var id = Number(sourceId);
+    if (!id || id === postTagSourceId || postTagRequest) {
+      return;
+    }
+    postTagSourceId = id;
+    postTags = [];
+    if (!window.API || !window.API.getSourcePostTags) {
+      return;
+    }
+    postTagRequest = window.API.getSourcePostTags(id).then(function (data) {
+      postTagRequest = null;
+      if (postTagSourceId !== id) {
+        return;
+      }
+      postTags = (data && data.tags) || [];
+      if (tagInput && document.activeElement === tagInput) {
+        openTagSuggest(tagInput);
+      }
+    }).catch(function () {
+      postTagRequest = null;
+      postTags = [];
+    });
+  }
+
+  /** 중복 판정용 키 — 서버(utils.tag_key)와 같게 대소문자·상속 접미사를 무시한다. */
+  function tagKey(token) {
+    return String(token || "").trim().replace(/\.(iih|ih)$/i, "").toLowerCase();
+  }
+
+  // 상속 접미사 토글 — 접미사 없음(자체) / `.ih`(직계 자식만) / `.iih`(모든 하위).
+  // 유효 태그 판정은 서버(utils.resolve_effective_tags)가 정본이라, 여기서는 접미사만
+  // 붙이고 떼는 일만 한다.
+  var TAG_SCOPE_SUFFIX = { self: "", ih: ".ih", iih: ".iih" };
+  var TAG_SCOPE_LABELS = [["self", "자체"], ["ih", "1단계"], ["iih", "전체"]];
+  var TAG_SCOPE_NOTE = {
+    self: "이 항목에만",
+    ih: "바로 아래 항목에만 물려줌",
+    iih: "모든 하위 항목에 물려줌"
+  };
+  var tagScopeBar = null;
+  var tagScopeValue = "self";
+
+  function tagScopeOf(token) {
+    var text = String(token || "").trim();
+    if (/\.iih$/i.test(text)) {
+      return "iih";
+    }
+    if (/\.ih$/i.test(text)) {
+      return "ih";
+    }
+    return "self";
+  }
+
+  /** 토큰에서 상속 접미사만 뗀 이름 — 표기는 그대로 둔다. */
+  function tagScopeName(token) {
+    return String(token || "").trim().replace(/\.(iih|ih)$/i, "");
+  }
+
+  function tagScopeToken(token, scope) {
+    var name = tagScopeName(token);
+    if (!name) {
+      return "";
+    }
+    return name + (TAG_SCOPE_SUFFIX[scope] || "");
+  }
+
+  function renderTagScope() {
+    if (!tagScopeBar) {
+      return;
+    }
+    Array.prototype.forEach.call(tagScopeBar.querySelectorAll(".tag-scope-btn"), function (button) {
+      var active = button.getAttribute("data-scope") === tagScopeValue;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    var note = tagScopeBar.querySelector(".tag-scope-note");
+    if (note) {
+      note.textContent = TAG_SCOPE_NOTE[tagScopeValue] || "";
+    }
+  }
+
+  function tagScopeBarFor(input) {
+    if (tagScopeBar) {
+      return tagScopeBar;
+    }
+    tagScopeBar = document.createElement("div");
+    tagScopeBar.className = "tag-scope";
+    tagScopeBar.setAttribute("role", "group");
+    tagScopeBar.setAttribute("aria-label", "태그 상속 범위");
+    TAG_SCOPE_LABELS.forEach(function (pair) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "tag-scope-btn";
+      button.setAttribute("data-scope", pair[0]);
+      button.textContent = pair[1];
+      button.addEventListener("pointerdown", function (event) {
+        // 입력 포커스를 지켜야 제안 목록이 닫히지 않는다(blur 가 먼저 온다).
+        event.preventDefault();
+        chooseTagScope(input, pair[0]);
+      });
+      tagScopeBar.appendChild(button);
+    });
+    var note = document.createElement("span");
+    note.className = "tag-scope-note";
+    tagScopeBar.appendChild(note);
+    input.insertAdjacentElement("afterend", tagScopeBar);
+    renderTagScope();
+    return tagScopeBar;
+  }
+
+  /** 토글 선택 — 다음에 고를 태그의 접미사이자, 캐럿이 안에 있는 토큰의 접미사. */
+  function chooseTagScope(input, scope) {
+    if (!TAG_SCOPE_SUFFIX.hasOwnProperty(scope)) {
+      return;
+    }
+    tagScopeValue = scope;
+    renderTagScope();
+    // 편집 중이 아니면 다음 태그에만 적용한다. 모달을 열자마자 누른 경우 캐럿이
+    // 첫 토큰에 있어서, 그대로 두면 이미 넣어 둔 태그를 건드리게 된다.
+    if (document.activeElement !== input) {
+      return;
+    }
+    var token = tagTokenAt(input.value, input.selectionStart);
+    if (!token.text || tagScopeOf(token.text) === scope) {
+      return;
+    }
+    replaceTagToken(input, token, tagScopeToken(token.text, scope), false);
+    syncTagScope(input, true);
+  }
+
+  /** 캐럿이 옮겨간 토큰의 접미사를 토글에 반영한다.
+   *
+   *  타이핑 중(``fromCaret`` 아님)에는 접미사가 보일 때만 반영해, 방금 고른 값을 글자마다
+   *  되돌리지 않는다. 빈 토큰에서는 아무것도 하지 않는다 — 다음 태그의 설정이 남아야 한다.
+   */
+  function syncTagScope(input, fromCaret) {
+    var token = tagTokenAt(input.value, input.selectionStart);
+    if (!token.text) {
+      return;
+    }
+    var scope = tagScopeOf(token.text);
+    if (!fromCaret && scope === "self") {
+      return;
+    }
+    if (scope !== tagScopeValue) {
+      tagScopeValue = scope;
+      renderTagScope();
+    }
+  }
+
+  function loadTagCatalog() {
+    if (tagCatalog || tagCatalogRequest || !window.API || !window.API.getTags) {
+      return;
+    }
+    tagCatalogRequest = window.API.getTags().then(function (list) {
+      tagCatalog = Array.isArray(list) ? list : [];
+      tagCatalogRequest = null;
+      // 첫 포커스 때는 어휘가 아직 없어 목록이 비어 있었다 — 받자마자 다시 띄운다.
+      if (tagInput && document.activeElement === tagInput) {
+        openTagSuggest(tagInput);
+      }
+    }).catch(function () {
+      // 어휘를 못 받아도 입력은 그대로 동작해야 한다. 다음 포커스에 다시 시도한다.
+      tagCatalogRequest = null;
+    });
+  }
+
+  function isTagSeparator(char) {
+    return TAG_TOKEN_SPLIT.test(char);
+  }
+
+  /** 캐럿이 속한 태그 토큰의 범위(쉼표·줄바꿈 기준). */
+  function tagTokenAt(value, caret) {
+    var text = String(value || "");
+    var index = Math.max(0, Math.min(caret == null ? text.length : caret, text.length));
+    var start = index;
+    while (start > 0 && !isTagSeparator(text.charAt(start - 1))) {
+      start -= 1;
+    }
+    var end = index;
+    while (end < text.length && !isTagSeparator(text.charAt(end))) {
+      end += 1;
+    }
+    var raw = text.slice(start, end);
+    var lead = raw.length - raw.replace(/^\s+/, "").length;
+    var trail = raw.length - raw.replace(/\s+$/, "").length;
+    return { start: start + lead, end: end - trail, text: raw.trim() };
+  }
+
+  /** 접두사 일치를 먼저, 부분 일치를 뒤에 — 이미 입력한 태그는 뺀다. */
+  function tagCandidates(query, used) {
+    var needle = String(query || "").toLowerCase();
+    var prefix = [];
+    var inner = [];
+    var seen = {};
+    (tagCatalog || []).forEach(function (entry) {
+      var name = String((entry && entry.name) || "");
+      var key = tagKey(name);
+      if (!key || used[key]) {
+        return;
+      }
+      var at = needle ? key.indexOf(needle) : 0;
+      if (at < 0) {
+        return;
+      }
+      seen[key] = true;
+      (at === 0 ? prefix : inner).push(entry);
+    });
+    var rows = prefix.concat(inner).slice(0, TAG_SUGGEST_LIMIT);
+    if (rows.length < TAG_SUGGEST_LIMIT) {
+      // 남는 자리는 그 소스 게시물의 태그로 채운다 — 손으로 넣은 적 없는 어휘가
+      // 여기서 처음 생긴다. 출처를 배지로 표시해 기존 태그와 섞이지 않게 한다.
+      var extra = [];
+      (postTags || []).forEach(function (entry) {
+        var name = String((entry && entry.name) || "");
+        var key = tagKey(name);
+        if (!key || used[key] || seen[key]) {
+          return;
+        }
+        var at = needle ? key.indexOf(needle) : 0;
+        if (at < 0) {
+          return;
+        }
+        seen[key] = true;
+        extra.push({ name: name, count: entry.count, hint: "", origin: "post" });
+      });
+      rows = rows.concat(extra.slice(0, TAG_SUGGEST_LIMIT - rows.length));
+    }
+    return rows;
+  }
+
+  function tagSuggestionMenu(input) {
+    if (tagMenu) {
+      return tagMenu;
+    }
+    var group = input.closest(".form-group") || input.parentNode;
+    tagMenu = document.createElement("div");
+    tagMenu.className = "tag-suggest";
+    tagMenu.setAttribute("role", "listbox");
+    group.classList.add("tag-field");
+    group.appendChild(tagMenu);
+    return tagMenu;
+  }
+
+  function closeTagSuggest() {
+    if (!tagMenu) {
+      return;
+    }
+    tagMenu.classList.remove("open");
+    tagMenu.innerHTML = "";
+    tagMenuItems = [];
+    tagMenuIndex = -1;
+    tagMenuToken = null;
+  }
+
+  function highlightTagItem() {
+    tagMenuItems.forEach(function (item, index) {
+      var active = index === tagMenuIndex;
+      item.classList.toggle("active", active);
+      item.setAttribute("aria-selected", active ? "true" : "false");
+    });
+  }
+
+  /** 아래 공간이 모자라면 입력 칸 위로 뒤집는다(모달 스크롤 영역에 잘리지 않게). */
+  function placeTagSuggest(input) {
+    if (!tagMenu) {
+      return;
+    }
+    tagMenu.classList.remove("up");
+    tagMenu.style.bottom = "";
+    var container = tagMenu.closest(".modal-content");
+    var limit = container ? container.getBoundingClientRect().bottom : window.innerHeight;
+    if (tagMenu.getBoundingClientRect().bottom <= limit) {
+      return;
+    }
+    // 뒤집을 때는 그룹(라벨 포함)이 아니라 입력 칸 바로 위에 붙인다.
+    var group = tagMenu.parentElement.getBoundingClientRect();
+    var field = input.getBoundingClientRect();
+    tagMenu.classList.add("up");
+    tagMenu.style.bottom = Math.round(group.bottom - field.top + 4) + "px";
+  }
+
+  function tagItemMarkup(entry, needle) {
+    var name = String(entry.name);
+    var html = escapeHtml(name);
+    if (needle) {
+      var cut = name.toLowerCase().indexOf(needle);
+      if (cut >= 0) {
+        html = escapeHtml(name.slice(0, cut)) + "<b>" +
+          escapeHtml(name.slice(cut, cut + needle.length)) + "</b>" +
+          escapeHtml(name.slice(cut + needle.length));
+      }
+    }
+    var hint = entry.hint
+      ? '<span class="tag-suggest-hint">' + escapeHtml(entry.hint) + "</span>"
+      : "";
+    var origin = entry.origin === "post"
+      ? '<span class="tag-suggest-origin">게시물</span>'
+      : "";
+    return '<span class="tag-suggest-name">' + html + "</span>" + hint + origin;
+  }
+
+  /** 토큰 범위를 새 이름으로 바꾸고 커서를 그 뒤에 둔다.
+   *
+   *  ``separate`` 면 마지막 토큰일 때 구분자까지 붙여 다음 태그를 바로 이어 쓸 수 있게
+   *  한다. 상속 범위만 바꿀 때는 토큰 안에서 끝내야 하므로 붙이지 않는다.
+   */
+  function replaceTagToken(input, range, name, separate) {
+    var value = input.value;
+    var tail = value.slice(range.end);
+    var next = value.slice(0, range.start) + name + tail;
+    var caret = range.start + name.length;
+    if (separate && !tail.replace(/\s+$/, "")) {
+      next = value.slice(0, range.start) + name + ", ";
+      caret = next.length;
+    }
+    input.value = next;
+    input.focus();
+    try {
+      input.setSelectionRange(caret, caret);
+    } catch (error) {
+      // setSelectionRange 를 지원하지 않는 입력은 커서만 끝에 둔다.
+    }
+  }
+
+  function applyTagSuggestion(input, name) {
+    if (!name) {
+      return;
+    }
+    var range = tagMenuToken || tagTokenAt(input.value, input.value.length);
+    // 목록에서 고른 이름이 이미 접미사를 가지면 그것을, 아니면 토글 값을 쓴다.
+    var picked = tagScopeValue === "self" ? tagScopeOf(name) : tagScopeValue;
+    replaceTagToken(input, range, tagScopeToken(name, picked), true);
+    closeTagSuggest();
+  }
+
+  function openTagSuggest(input) {
+    loadTagCatalog();
+    var token = tagTokenAt(input.value, input.selectionStart);
+    var used = {};
+    splitTags(input.value).forEach(function (item) {
+      used[tagKey(item)] = true;
+    });
+    delete used[tagKey(token.text)];
+    var items = tagCandidates(token.text, used);
+    tagMenu = tagSuggestionMenu(input);
+    tagMenu.innerHTML = "";
+    tagMenuItems = [];
+    if (!items.length) {
+      closeTagSuggest();
+      return;
+    }
+    tagMenuToken = token;
+    var needle = token.text.toLowerCase();
+    items.forEach(function (entry) {
+      var item = document.createElement("div");
+      item.className = "tag-suggest-item";
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", "false");
+      item.setAttribute("data-value", String(entry.name));
+      item.innerHTML = tagItemMarkup(entry, needle);
+      item.addEventListener("pointerdown", function (event) {
+        // preventDefault 로 입력 포커스를 지킨다(blur 가 먼저 메뉴를 닫지 않게).
+        event.preventDefault();
+        applyTagSuggestion(input, item.getAttribute("data-value"));
+      });
+      tagMenu.appendChild(item);
+      tagMenuItems.push(item);
+    });
+    tagMenuIndex = 0;
+    highlightTagItem();
+    tagMenu.classList.add("open");
+    placeTagSuggest(input);
+  }
+
+  function handleTagKeydown(input, event) {
+    var open = Boolean(tagMenu && tagMenu.classList.contains("open"));
+    if (!open) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        openTagSuggest(input);
+      }
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      var step = event.key === "ArrowDown" ? 1 : -1;
+      tagMenuIndex = (tagMenuIndex + step + tagMenuItems.length) % tagMenuItems.length;
+      highlightTagItem();
+      return;
+    }
+    if (event.key === "Enter" || event.key === "Tab") {
+      var active = tagMenuItems[tagMenuIndex];
+      event.preventDefault();
+      if (active) {
+        applyTagSuggestion(input, active.getAttribute("data-value"));
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();  // 문서 keydown 의 모달 닫기까지 가지 않게
+      closeTagSuggest();
+    }
+  }
+
+  /** 상속 범위 키보드 이동도 토글에 반영한다(타이핑 중에는 접미사가 보일 때만). */
+  var TAG_CARET_KEYS = /^(ArrowLeft|ArrowRight|Home|End)$/;
+
+  function bindTagAutocomplete(input) {
+    if (!input) {
+      return;
+    }
+    tagInput = input;
+    input.setAttribute("autocomplete", "off");
+    tagScopeBarFor(input);
+    input.addEventListener("input", function () {
+      syncTagScope(input, false);
+      openTagSuggest(input);
+    });
+    input.addEventListener("click", function () {
+      syncTagScope(input, true);
+      openTagSuggest(input);
+    });
+    input.addEventListener("focus", function () { openTagSuggest(input); });
+    input.addEventListener("keyup", function (event) {
+      if (TAG_CARET_KEYS.test(event.key)) {
+        syncTagScope(input, true);
+      }
+    });
+    input.addEventListener("blur", function () { closeTagSuggest(); });
+    input.addEventListener("keydown", function (event) { handleTagKeydown(input, event); });
+  }
+
   function init() {
     if (window.UrlSync) {
       window.UrlSync.bind({ url: "entityUrl", site: "entitySite", key: "entityKey" });
     }
     byId("entitySave").addEventListener("click", saveEntity);
     byId("entityCollectAllBtn").addEventListener("click", collectAllNow);
+    bindTagAutocomplete(byId("entityTags"));
     var tabsBar = byId("entityTabs");
     if (tabsBar) {
       tabsBar.addEventListener("click", function (event) {

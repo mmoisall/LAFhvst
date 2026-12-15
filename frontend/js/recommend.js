@@ -12,7 +12,8 @@
     compact: false,
     peek: false,
     peekTimer: null,
-    anchorTimer: null
+    anchorTimer: null,
+    modalMedia: null
   };
 
   var SITE_COLORS = {
@@ -849,6 +850,90 @@
     return null;
   }
 
+  // --- 모달 미디어 넘겨보기 --------------------------------------------------
+  // 여러 장인 게시물은 한 장만 보여주면 나머지를 볼 방법이 없다. 목록은 서버가 파일명으로
+  // 다시 묶어 주고(/api/posts/{id}/media), 도착 전에는 대표 썸네일 한 장만 보인다.
+  function ensureModalMediaNav() {
+    var box = document.querySelector("#recModal .rec-modal-media");
+    if (!box) {
+      return null;
+    }
+    if (!byId("recModalPrev")) {
+      box.insertAdjacentHTML(
+        "beforeend",
+        '<button class="rec-modal-nav is-prev" id="recModalPrev" type="button"' +
+          ' data-modal-media="-1" aria-label="이전 이미지">‹</button>' +
+          '<button class="rec-modal-nav is-next" id="recModalNext" type="button"' +
+          ' data-modal-media="1" aria-label="다음 이미지">›</button>' +
+          '<span class="rec-modal-pos" id="recModalPos" aria-live="polite"></span>'
+      );
+    }
+    return box;
+  }
+
+  function paintModalMedia() {
+    var media = state.modalMedia;
+    var img = byId("recModalImage");
+    if (!media || !img || !media.items.length) {
+      return;
+    }
+    var total = media.items.length;
+    media.index = Math.min(Math.max(media.index, 0), total - 1);
+    var item = media.items[media.index];
+    // 원격에서는 원본(full=1) 대신 축소본을 쓴다 — 대역폭과 E2E 봉투 크기(6MB) 한계.
+    var path = item.url + (mediaNeedsAuth() ? "" : "?full=1");
+    img.classList.remove("is-missing");
+    img.dataset.mediaPath = path;
+    img.alt = item.name || "";
+    if (window.API && window.API.attachImage) {
+      window.API.attachImage(img, path);
+    } else {
+      img.src = path;
+    }
+    bindMissingMedia(byId("recModal"));
+    var box = ensureModalMediaNav();
+    if (box) {
+      box.classList.toggle("has-nav", total > 1);
+    }
+    var pos = byId("recModalPos");
+    if (pos) {
+      pos.textContent = total > 1 ? media.index + 1 + " / " + total : "";
+    }
+  }
+
+  function stepModalMedia(delta) {
+    var media = state.modalMedia;
+    if (!media || media.items.length < 2 || !delta) {
+      return;
+    }
+    media.index = (media.index + delta + media.items.length) % media.items.length;
+    paintModalMedia();
+  }
+
+  function loadModalMedia(post) {
+    if (!state.modalMedia) {
+      return;
+    }
+    var token = {};
+    state.modalMedia.token = token;
+    request("/api/posts/" + encodeURIComponent(post.id) + "/media")
+      .then(function (data) {
+        var items = ((data && data.items) || []).map(function (entry) {
+          return { url: entry.url, name: entry.name || "" };
+        });
+        // 그 사이 다른 게시물을 열었으면 늦게 온 목록은 버린다.
+        if (!items.length || !state.modalMedia || state.modalMedia.token !== token) {
+          return;
+        }
+        state.modalMedia.items = items;
+        state.modalMedia.index = 0;
+        paintModalMedia();
+      })
+      .catch(function () {
+        /* 목록을 못 받으면 대표 썸네일 한 장으로 남는다 */
+      });
+  }
+
   function openModal(postId) {
     var post = findPostById(postId);
     if (!post) {
@@ -856,11 +941,15 @@
     }
     var modalImg = byId("recModalImage");
     modalImg.classList.remove("is-missing");
-    // 원격에서는 원본(full=1) 대신 축소본을 쓴다 — 대역폭과 E2E 봉투 크기(6MB) 한계.
-    modalImg.dataset.mediaPath = post.thumbnail + (mediaNeedsAuth() ? "" : "?full=1");
     modalImg.alt = post.uploader_name || post.post_id;
-    bindMissingMedia(byId("recModal"));
-    hydrateMedia(byId("recModal"));
+    state.modalMedia = {
+      items: [{ url: post.thumbnail, name: post.uploader_name || post.post_id || "" }],
+      index: 0
+    };
+    paintModalMedia();
+    if ((post.media_count || 0) > 1) {
+      loadModalMedia(post);
+    }
 
     var rows = [
       ["업로더", (post.uploader_name || post.uploader || "-") +
@@ -917,6 +1006,11 @@
   function closeModal() {
     byId("recModal").classList.add("hidden");
     byId("recModalImage").src = "";
+    state.modalMedia = null;
+    var box = document.querySelector("#recModal .rec-modal-media");
+    if (box) {
+      box.classList.remove("has-nav");
+    }
   }
 
   // -------------------------------------------------------------------- load
@@ -1416,6 +1510,13 @@
         return;
       }
 
+      var mediaStep = target.closest("[data-modal-media]");
+      if (mediaStep) {
+        event.stopPropagation();
+        stepModalMedia(Number(mediaStep.dataset.modalMedia) || 0);
+        return;
+      }
+
       var card = target.closest(".rec-card, .fresh-item, .hero-spotlight");
       if (card && card.dataset.post) {
         openModal(card.dataset.post);
@@ -1439,6 +1540,15 @@
     document.addEventListener("keydown", function (event) {
       if (event.key === "Escape") {
         closeModal();
+        return;
+      }
+      // 모달이 열려 있으면 좌우 키로 게시물의 미디어를 넘긴다.
+      if (
+        (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+        !byId("recModal").classList.contains("hidden")
+      ) {
+        event.preventDefault();
+        stepModalMedia(event.key === "ArrowLeft" ? -1 : 1);
         return;
       }
       if (event.key === "Enter" || event.key === " ") {

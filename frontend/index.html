@@ -258,6 +258,10 @@
         <span id="dbStatusCounts" class="db-status-counts">폴더 0 · 소스 0</span>
       </div>
 
+      <!-- 태그 facet: 칩을 누르면 그 태그로 좁히고, Shift/Alt+클릭은 제외한다.
+           검색창(부분 일치)과 달리 effective_tags 의 정확 일치만 본다. -->
+      <div id="dbTagFilters" class="db-tag-filters hidden"></div>
+
       <div id="explorerMainView" class="explorer-main-view">
         <div id="batchActionsBar" class="batch-actions-bar hidden">
           <span class="batch-count-wrap">선택 <span id="batchCount">0</span>개</span>
@@ -1605,8 +1609,24 @@
 
   <datalist id="siteOptions"></datalist>
 
-  <div id="imageLightbox" class="image-lightbox hidden" role="dialog" aria-label="이미지 미리보기">
+  <div id="imageLightbox" class="image-lightbox hidden" role="dialog" aria-modal="true" aria-label="이미지 크게 보기">
+    <button class="lb-btn lb-close" type="button" data-lb="close" aria-label="닫기">닫기</button>
+    <button class="lb-nav lb-prev" type="button" data-lb="prev" aria-label="이전 이미지"></button>
     <img alt="" draggable="false">
+    <button class="lb-nav lb-next" type="button" data-lb="next" aria-label="다음 이미지"></button>
+    <div class="lb-bar">
+      <div class="lb-info">
+        <span class="lb-site"></span>
+        <span class="lb-uploader"></span>
+        <span class="lb-when"></span>
+      </div>
+      <div class="lb-tools">
+        <span class="lb-pos"></span>
+        <a class="lb-btn lb-post" href="#" target="_blank" rel="noopener noreferrer" hidden>게시물 열기</a>
+        <button class="lb-btn lb-source" type="button" data-lb="source" hidden>소스 편집</button>
+        <a class="lb-btn lb-save" href="#" download>원본 저장</a>
+      </div>
+    </div>
   </div>
 
   <div id="helpPopover" class="help-popover hidden" role="tooltip"></div>
