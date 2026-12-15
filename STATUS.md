@@ -136,6 +136,44 @@
   - `4442692` (v16) transform 9곳(키프레임 rotate 포함, text-transform 제외) → --tf-lift/shift/none-x/center-y/offset/spin 토큰 + 캐시 v83·sw v22
   - 검증: `node --check` JS 통과, CSS brace 균형(559/559·8/8), 18080 로컬 스모크 — 전 리소스 200 + index ?v=83 x21(구버전 잔여 0) + 신규 토큰 정의/사용 확인 + sw shell-v22. 미커밋 0.
 
+- 2026-12-01 10:27 KST — 개선안 v17 반영 (절감 모드: 검증 1회 묶음). 토큰 이름 충돌(회귀) 수정 + 페이지 캐시 버전 정합.
+  - **발견(회귀)**: `recommend.css`의 `:root`가 `--radius-xs/sm/md/lg/xl/pill`을 style.css와 다른 값(6/8/10/14/18/9999px)으로 재정의. `/recommend`는 `style.css → recommend.css` 순으로 로드되므로 v10 반경 토큰화 이후 이 페이지의 style.css 규칙(버튼·모달·카드 등)이 전부 부풀려진 반경으로 렌더되고 있었다. v10~v16 검증이 `node --check`/brace/200 응답 위주라 놓친 항목.
+  - `(v17)` `recommend.css` 자체 반경 토큰 41참조를 `--rec-radius-*`로 네임스페이스 분리(정의 6 + 사용 35). 값·용도 100% 동일 → recommend 페이지 자체 룩 불변, style.css 규칙은 의도한 스케일로 복귀. dark 기본 테마는 `index.html`이 recommend.css를 로드하지 않으므로 무영향.
+  - `(v17)` 캐시 버전 정합: `recommend.html`·`pair.html`이 각각 `?v=48`·`?v=73`에 멈춰 있어 구버전 CSS/JS가 서빙될 수 있었다 → `?v=84`로 통일(index/캐시 규칙과 동일), `sw.js` `lafhvst-shell-v22`→`v23`.
+  - 검증: `pytest tests -q` **163 passed**, `py_compile` OK, `node --check` 전체 JS 통과, CSS brace 균형(559/559·8/8·189/189), 18080 로컬 정적 스모크 — 11개 리소스 전부 200 + recommend.css `--rec-radius-` 41/`--radius-` 0 + index `?v=84` x21 + sw `shell-v23`. 미커밋 0, 17363·data 미접속.
+
+
+- 2026-12-01 10:41 KST — 개선안 v18 반영 (절감 모드: 검증 1회 묶음). recommend.css 컴포넌트 리터럴 토큰화.
+  - `(v18)` recommend.css `:root` 밖 raw 컬러 13줄·모션 리터럴 8줄 → `--rec-wash-accent/inherited`, `--rec-hero-deep`, `--rec-uploader-deep`, `--rec-badge-new-bg/text/border`, `--rec-text-pure`, `--rec-gauge-end`, `--rec-strip-empty-bg`, `--rec-state-bg`, `--rec-danger-border/soft`, `--rec-dur-140/150/180/240/280`, `--rec-dur-shimmer` (값 100% 현행 유지, 렌더 변화 0). `:root` 밖 raw 컬러 0건(감소: 13→0), `prefers-reduced-motion`의 `0.01ms`만 의도적 리터럴로 잔존.
+  - 캐시 v85·sw shell-v24. 파일 개행 CRLF 정규화(LF 혼입 21줄 → 0).
+  - 검증: `pytest tests -q` **163 passed**, `py_compile` OK, `node --check` 전체 JS 통과, CSS brace 균형(559/559·8/8·189/189), 18080 로컬 스모크 — 7개 리소스 200 + index `?v=85` x21(v84 잔여 0) + recommend.css 신규 토큰 50참조 + sw `shell-v24`.
+
+- 2026-12-01 11:24 KST — 개선안 v19 반영 (절감 모드: 게이트 1회 묶음). recommend.css 수치 리터럴 토큰화 + 스케일 확장.
+  - `(v19)` recommend.css `:root` 밖 px 리터럴 296곳 치환 → 선언 리터럴 301 → 2(`env(safe-area-inset-bottom, 0px)` 폴백). `margin: -1px`(.sr-only 클립용) 1건은 의도적 잔존, `@media` 전제 2곳은 `var()` 미지원이라 리터럴 유지.
+  - style.css `:root`에 확장 스텝 추가(기존 정의 불변, 순수 추가): `--fs-10_5/11_5/12_5/13_5/14_5/19/21/22/24/34`, `--sp-15/26/30/38/96`, `--sz-1/4/11/22/52/56/88/130/224/280/360/980`, `--blur-8/16`, `--radius-20/--radius-4`, `--tf-shift-2/--tf-lift-3`.
+  - **회귀 차단**: `--radius-xs..xl`은 `themes.css`가 paper(2/3/4/5/6px)·terminal(0/2/2/3/4px) 테마에서 재정의한다. recommend.html은 `style.css → recommend.css → themes.css` 순으로 로드해 테마 값이 최종 승리하므로, 리터럴을 `--radius-sm`으로 바꾸면 paper에서 4px→3px로 바뀐다. 초안의 `.wb-util-card code` 치환 1건이 검증 스크립트에 적발되어 테마 불변 신규 토큰 `--radius-4`로 교체. recommend.css 본문은 테마 가변 토큰을 신규 참조하지 않는다(0건).
+  - 검증: **var() 전개 선언값 대조** — 캐스케이드 순서(themes 마지막) 기준 924개 선언 전수 비교, 해석값 diff 0 / 선언 수 동일 / 미정의 토큰 참조 0. `node --check` JS 21파일 실패 0, `pytest tests -q` **163 passed**, CSS brace 균형 559/559·189/189, CRLF 단일(LF 혼입 0). 18080 스모크는 정적 값 대조로 대체해 생략(서버 기동 없음).
+  - 캐시 v86(3페이지 31참조, v85 잔여 0)·sw `shell-v25`.
+
+- 2026-12-01 18:11 KST — 개선안 v20 반영 (절감 모드: 게이트 1회 묶음). pair.html 인라인 스타일 리터럴 토큰화.
+  - `(v20)` `pair.html` 인라인 `<style>` px 리터럴 16 → 0 (14줄). `--sz-420`(max-width), `--sp-40/20/16/12/10/8`, `--bw-thin`, `--fs-20/--fs-lg/--fs-sm`, `--sz-72`(min-height), `--radius-10`. `calc(40px + var(--safe-bottom))`는 `calc(var(--sp-40) + ...)`로 유지.
+  - style.css 추가분: `--sp-40`, `--sz-72`, `--sz-420`, `--fs-20`, `--radius-10` (모두 themes.css 미정의 → 테마 불변, 기존 값 불변).
+  - `border-radius: 10px`는 `--radius-xl`(10px) 대신 `--radius-10` 사용 — `--radius-xl`은 paper(6px)/terminal(4px) 테마에서 재정의되므로 v19와 동일한 회귀를 피한다.
+  - 검증: pair.html 캐스케이드(style → themes) 기준 34개 선언 var() 전개 대조 **diff 0**, 미정의 토큰 0. `node --check` JS 21파일 실패 0, `pytest tests -q` **163 passed**, brace 559/559·189/189·72/72, CRLF 단일.
+  - 캐시 v87(31참조, v86 잔여 0)·sw `shell-v26`. 잔여 raw px는 `themes.css`(테마 정의 원본 151)와 `recommend.css`의 `env()` 폴백 2건·`.sr-only` `-1px` 1건뿐.
+- 2026-12-14 13:41 KST — 요청 반영 (v21). 테마 6종 추가 — 총 12종.
+  - `(v21)` `themes.css` 신규 `[data-theme]` 6블록: `nord`(북유럽 블루그레이)·`dracula`(바이올렛 나이트)·`gruvbox`(레트로 웜)·`ocean`(딥 씨 블루)·`sakura`(벚꽃 핑크·라이트)·`solarized`(솔라라이즈드 라이트). 기존 6블록은 1줄도 변경 없음(diff 684줄 전부 추가).
+  - 신규 블록은 기존 테마 변수 union **104개 전부**를 명시 정의(폴백 의존 0). dark는 26개만 덮어쓰고 style.css `:root`에 의존하는 구조인데, 신규 테마는 이를 따르지 않아 하위 변수 누락 시 일부 컴포넌트만 다크 기본색으로 남는 사고를 원천 차단한다.
+  - `theme.js` `THEMES`에 6항목(id/label/short/metaColor/swatch) 추가 → 설정 셀렉트·스와치 칩·`theme-color` 메타 자동 반영(HTML 수정 불필요, 스와치는 `flex-wrap`이라 12개도 줄바꿈).
+  - 검증: ① 변수 집합 대조 — CSS 12블록 ↔ JS 12 id 일치·중복 0, 신규 6블록 각 104/104 선언·중복 0·`#hex`/괄호 형식 오류 0. ② 명암비(WCAG) — 신규 6종 전부 본문 4.5:1·muted 3:1·액센트 위 텍스트 4.5:1 통과(최저 sakura 액센트 4.60, solarized 5.44). ③ `node --check` JS 21파일 실패 0. ④ `pytest tests -q` **163 passed**. ⑤ brace 559/559·189/189·14/14·72/72, CRLF 단일.
+  - 캐시 v88(3페이지 31참조, v87 잔여 0)·sw `shell-v27`. 17363·`data/` 미접속, 서버 재시작 없음.
+- 2026-12-15 12:42 KST — 브랜치 최신화 (v22). PR 생성을 위한 `main` 병합.
+  - **문제**: 분기점(`b62e5b7`) 이후 `main`이 133커밋 앞서 있었고, 브랜치 tip이 그 사이 `main`이 만든 파일·수정을 모르는 상태였다. 병합 없이 PR을 열면 diff가 209파일·51,175줄 삭제로 계산돼(실제 UI 변경은 9파일·+1,156/−369) 리뷰가 불가능했다.
+  - `git merge main` → 충돌 5파일: `recommend.css`·`index.html`·`pair.html`·`recommend.html`·`sw.js`. `style.css`·`themes.css`·`theme.js`·`STATUS.md`는 자동 병합(우리 추가분 보존).
+  - 해결 정책: **main 쪽 내용을 기준으로 두고, 이 브랜치가 실제로 바꾼 자산만 페이지별 `?v=` +1**. index(style 103→104·themes 84→85·theme.js 84→85), pair(style 94→95·themes 73→74·theme.js 73→74), recommend(style 53→54·recommend.css 51→52·themes 48→49·theme.js 48→49). main의 **페이지별 독립 카운터** 관례를 따랐다 — v17에서 도입한 단일 `?v=88` 통일 방식은 main 관례와 달라 이번 병합에서 폐기.
+  - `sw.js` `lafhvst-shell-v65`→`v66` + 이력 1줄. 프리캐시 목록은 v61 방침대로 쿼리 없는 키라 버전 수정 불필요.
+  - `recommend.css .rec-nav-track`: main이 추가한 `flex-wrap: wrap`·`justify-content: center`를 살리고 v19 토큰화(`gap: var(--sp-4)`·`padding: var(--sp-6)`·`max-width: calc(100vw - var(--sz-16))`·`overflow-x: auto`)를 유지하는 의미 병합.
+  - **남은 부채**: main이 분기 이후 `recommend.css`에 추가한 326줄은 v19 토큰화 대상이 아니어서 raw px가 남는다. v19의 "301→2"는 병합 후 파일 기준으로 성립하지 않는다(다음 증분에서 재토큰화).
 ## 점검이력 (7h)
 - 2026-12-01 19:43 — **트위터 프로필 자동 잠금 재발 방지** (지시: ① 재로그인 시 잠금 자동 복구 ② 영구 잠금 → 시한부(설정값) + 잠금 소스는 쿠키 없이 실행하지 말고 skip). ① **원인 확정**: `gdl_executor` 가 auth 실패 시 `status='잠금'` 만 쓰고 **푸는 경로가 어디에도 없었다**. `models.acquire_*` 는 잠금 상태에서 즉시 None → `collect_with_failover` 가 `--cookies` 없이 gallery-dl 을 실행 → 트위터 소스 전부 AuthRequired 무한 반복(하루 700건대). ② **시한부 잠금**(`core/models.py`): `profiles.locked_until` 컬럼(마이그레이션 forward-only) 추가, `lock_profile_for_auth()` 가 잠금 시각·사유(`last_error_at`/`last_error_kind='auth'`)와 **해제 예정 시각**을 남긴다. 대기시간은 설정 `twitterAuthLockMinutes`(기본 **45분**, 5~240 클램프) — `models.auth_lock_minutes()`. `_maybe_release_auth_lock()` 이 수집 시점에 lazy 로 풀어 '정상' 복귀 + probe 예약(다음 주기에 쿠키로 재시도). `locked_until` 이 없는 잠금은 **수동 잠금**으로 보고 유지한다. 쿨다운(`cooldown_until`, 한도 학습용 usage window·capacity 백오프와 결합)과는 분리했다 — 섞으면 인증 문제가 한도 학습을 오염시킨다. ③ **재로그인 연동**: `browser_manager.release_lock_after_login()` 이 브라우저 창 종료 후 **쿠키 export 가 성공(비어 있지 않음)** 했을 때만 잠금 해제 + `consecutive_errors=0`. 로그인 취소/즉시 닫힘이면 손대지 않고, '중지' 등 사용자가 둔 상태는 건드리지 않는다. 서버는 해제 시 INFO(`scope=profile`) 를 남긴다. ④ **쿠키 없는 실행 차단**: `profile_lock_state()` 로 배정 프로필(또는 그룹 구성원)이 **전부 잠금**이면 `collect_with_failover` 가 gallery-dl 을 실행하지 않고 `skipped/skip_reason=profile_locked`(+`resume_at`) 를 반환한다. 서버는 이를 실패로 기록하지 않고 `WARN auth` 로 한 줄만(중복 병합) 남기고 소스 상태는 `skipped` 로 돌려준다. ⑤ **UI**: 설정에 "Twitter 인증 실패 잠금 재시험 (분)" 입력(기본 45), 프로필 잠금 배지에 "잠금 해제 예정 … (재로그인하면 즉시 해제)" 툴팁. 자산 `?v=83→84`, 셸 캐시 `v26→v27`.
   - 검증(게이트 1회 묶음): `pytest tests relay/tests` **511 passed**(신규 11 — `tests/test_auth_lock.py`: 시한 기록·잠금 중 acquire 차단·시한 만료 자동 해제·수동 잠금 유지·설정값 클램프·재로그인 해제·빈 쿠키 무시·그룹 부분 잠금·잠금 소스 무실행·정상 프로필 실행), `py_compile`(server/main/scheduler/core.models/gdl_executor/browser_manager/database), `node --check`(frontend/js 전체 + sw.js) 통과. 운영 DB 는 **읽기 전용 조회만**(profiles 2, twitter 1, 잠금 0, artist 테이블은 다음 재시작 때 생성). **17363 서버 미재시작**, `data\`·`lafhvst.db` 쓰기 없음.

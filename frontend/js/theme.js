@@ -28,7 +28,19 @@
     { id: "neon", label: "Neon (퍼플 글로우)", short: "Neon", metaColor: "#08060f",
       swatch: { bg: "#08060f", panel: "#120e22", border: "#2c2148", accent: "#a855f7" } },
     { id: "terminal", label: "Terminal (모노 그린)", short: "Terminal", metaColor: "#060906",
-      swatch: { bg: "#060906", panel: "#0a0f0a", border: "#1c2a1c", accent: "#4ade80" } }
+      swatch: { bg: "#060906", panel: "#0a0f0a", border: "#1c2a1c", accent: "#4ade80" } },
+    { id: "nord", label: "Nord (북유럽 블루)", short: "Nord", metaColor: "#2e3440",
+      swatch: { bg: "#2e3440", panel: "#3b4252", border: "#4c566a", accent: "#88c0d0" } },
+    { id: "dracula", label: "Dracula (바이올렛 나이트)", short: "Dracula", metaColor: "#282a36",
+      swatch: { bg: "#282a36", panel: "#343746", border: "#44475a", accent: "#bd93f9" } },
+    { id: "gruvbox", label: "Gruvbox (레트로 웜)", short: "Gruvbox", metaColor: "#282828",
+      swatch: { bg: "#282828", panel: "#32302f", border: "#504945", accent: "#fabd2f" } },
+    { id: "ocean", label: "Ocean (딥 씨 블루)", short: "Ocean", metaColor: "#051b2b",
+      swatch: { bg: "#051b2b", panel: "#0a2a3f", border: "#16405c", accent: "#38bdf8" } },
+    { id: "sakura", label: "Sakura (벚꽃 핑크)", short: "Sakura", metaColor: "#fdf2f8",
+      swatch: { bg: "#fdf2f8", panel: "#ffffff", border: "#f6d3e2", accent: "#db2777" } },
+    { id: "solarized", label: "Solarized (솔라라이즈드 라이트)", short: "Solar", metaColor: "#f2ebd9",
+      swatch: { bg: "#f2ebd9", panel: "#fdf6e3", border: "#e0d9c3", accent: "#0f6fa8" } }
   ];
 
   function findTheme(id) {
