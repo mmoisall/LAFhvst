@@ -178,6 +178,45 @@
   --tf-center-y: translateY(-50%);
   --tf-offset-12: translate(12px, 12px);
   --tf-spin: rotate(360deg);
+  --tf-shift-2: translateX(2px);
+  --tf-lift-3: translateY(-3px);
+  /* v19: 스케일 확장 스텝 — recommend.css 리터럴 흡수 (기존 값 불변, 추가만) */
+  --fs-10_5: 10.5px;
+  --fs-11_5: 11.5px;
+  --fs-12_5: 12.5px;
+  --fs-13_5: 13.5px;
+  --fs-14_5: 14.5px;
+  --fs-19: 19px;
+  --fs-21: 21px;
+  --fs-22: 22px;
+  --fs-24: 24px;
+  --fs-34: 34px;
+  --sp-15: 15px;
+  --sp-26: 26px;
+  --sp-30: 30px;
+  --sp-38: 38px;
+  --sp-96: 96px;
+  --sz-1: 1px;
+  --sz-4: 4px;
+  --sz-11: 11px;
+  --sz-22: 22px;
+  --sz-52: 52px;
+  --sz-56: 56px;
+  --sz-88: 88px;
+  --sz-130: 130px;
+  --sz-224: 224px;
+  --sz-280: 280px;
+  --sz-360: 360px;
+  --sz-980: 980px;
+  --blur-8: 8px;
+  --blur-16: 16px;
+  --radius-20: 20px;
+  --radius-4: 4px;
+  --radius-10: 10px;
+  --sp-40: 40px;
+  --sz-72: 72px;
+  --sz-420: 420px;
+  --fs-20: 20px;
 }
 
 * {

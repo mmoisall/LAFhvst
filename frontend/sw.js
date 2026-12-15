@@ -87,7 +87,12 @@
 //      깨진 칸은 다음 항목으로 메운다(부족하면 상한 내에서 더 받아 다시 그린다).
 // v84: posts.js 신규(글 본문·댓글 뷰어 탭), nav.js ?v=88, router.js ?v=85, app.js ?v=95,
 //      api.js ?v=102, style.css ?v=115 — 프리캐시 목록에도 js/posts.js 를 넣는다.
-var SHELL_CACHE = "lafhvst-shell-v86";
+// v85: 테마 12종(nord·dracula·gruvbox·ocean·sakura·solarized 추가) · CSS 토큰화(원격
+//      ui/style-versions 병합) — themes.css ?v=85, theme.js ?v=85, recommend.css ?v=52.
+// v86: 태그 facet·라이트박스·소스 콘솔 반영 — db.js ?v=118, api.js ?v=103, app.js ?v=96,
+//      style.css ?v=116.
+// v87: posts.js ?v=2 — 상세의 작성자가 `[object Object]` 로 찍히던 것을 고친다.
+var SHELL_CACHE = "lafhvst-shell-v88";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;
