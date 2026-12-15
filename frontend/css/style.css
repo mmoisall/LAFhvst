@@ -3988,6 +3988,11 @@ body.drag-multiple .db-item.drag-source {
   display: none;
 }
 
+/* 게시물이 하나뿐이면 건너뛸 곳이 없다 — 게시물 이동 버튼도 숨긴다. */
+.image-lightbox.is-single-group .lb-group {
+  display: none;
+}
+
 body.lightbox-open {
   overflow: hidden;
 }

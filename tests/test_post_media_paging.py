@@ -171,14 +171,27 @@ def test_post_media_endpoint_returns_single_for_unknown_siblings(
 
 
 def test_media_lightbox_wiring_covers_home_and_recommend():
-    """한 장만 보여주면 나머지 장은 볼 방법이 없다 — 두 화면 모두 목록을 받아 연다."""
+    """한 장만 보여주면 나머지 장은 볼 방법이 없다 — 두 화면 모두 목록을 받아 연다.
+
+    최근 수집은 목록 전체를 게시물 묶음으로 넘기고, 여러 장짜리는 라이트박스가 그 자리에서
+    펼친다(``expand``). 예전처럼 그 게시물만 담아 열면 좌우 버튼이 게시물 안에서만 돌아
+    다음 게시물로 갈 수 없다 — 그 회귀를 막는다.
+    """
     home = _read("js", "home.js")
     assert "getPostMedia" in home
-    assert "media_count || 0) < 2" in home, "단일 미디어 게시물은 예전처럼 바로 연다"
-    assert "MediaLightbox.open(postItems, 0)" in home
-    assert "MediaLightbox.open(items, index || 0)" in home, (
+    assert 'group: "post:" + item.id' in home, "게시물 단위 묶음으로 넘긴다"
+    assert "more: (item.media_count || 0) > 1" in home, (
+        "여러 장짜리는 대표 한 장만 들고 있다가 펼친다"
+    )
+    assert "expand: expandRecentPost" in home, "라이트박스에 펼치기 훅을 넘긴다"
+    assert "MediaLightbox.open(recentLightboxItems(), index || 0" in home, (
         "목록을 못 받으면 대표 1장이 아니라 클릭한 타일에서 열려야 한다"
     )
+
+    db = _read("js", "db.js")
+    assert "function stepLightbox(" in db and "function stepLightboxGroup(" in db
+    assert 'name === "prev-group"' in db and 'name === "next-group"' in db
+    assert "is-single-group" in db
 
     recommend = _read("js", "recommend.js")
     assert "/media" in recommend
@@ -190,6 +203,9 @@ def test_media_lightbox_wiring_covers_home_and_recommend():
 
     css = _read("css", "recommend.css")
     assert ".rec-modal-media.has-nav .rec-modal-nav" in css
+
+    shell = _read("css", "style.css")
+    assert ".image-lightbox.is-single-group .lb-group" in shell
 
 
 def _read(*parts):

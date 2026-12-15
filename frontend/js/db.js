@@ -1117,7 +1117,10 @@
   // ---------------------------------------------------------------- 라이트박스
   // DB 썸네일과 홈 타일이 함께 쓰는 확대 뷰. 한 장이 아니라 **목록 + 현재 위치**를 들고
   // 있어 좌우 넘김·캡션·액션이 된다. 원격(기기 토큰)에서는 원본(full=1)도 blob 으로 받는다.
-  var lbState = { items: [], index: 0, url: "", zoomed: false, bound: false };
+  // group: 같은 게시물의 여러 장을 하나로 묶는 키. 넘길 때 이 안에서는 장을 바꾸고, 경계를
+  // 넘어서면 다음/이전 게시물의 첫 장으로 이어진다(두 동작이 같은 버튼을 두고 다투지 않게).
+  // more: 아직 펼치지 않은 묶음(대표 썸네일 한 장만 들고 있다). expand 로 나머지 장을 받는다.
+  var lbState = { items: [], index: 0, url: "", zoomed: false, bound: false, expand: null };
 
   function lbBox() {
     return byId("imageLightbox");
@@ -1136,8 +1139,37 @@
       uploader: item.uploader || "",
       when: item.when || "",
       postUrl: item.postUrl || "",
-      sourceId: item.sourceId || null
+      sourceId: item.sourceId || null,
+      group: item.group == null ? "" : String(item.group),
+      more: !!item.more,
+      // 펼칠 때 원본 항목을 다시 찾을 수 있게 넘겨준 값을 그대로 들고 있는다.
+      ref: item
     };
+  }
+
+  // 같은 group 키가 이어진 구간을 묶음으로 본다. 키가 없는 목록(DB 썸네일처럼 소스 한 곳의
+  // 이미지만 늘어놓는 경우)은 전체가 한 묶음이 되어 예전과 똑같이 동작한다.
+  function lbGroups() {
+    var groups = [];
+    lbState.items.forEach(function (item, index) {
+      var last = groups[groups.length - 1];
+      if (last && last.key === item.group) {
+        last.end = index;
+        return;
+      }
+      groups.push({ key: item.group, start: index, end: index });
+    });
+    return groups;
+  }
+
+  function lbGroupAt(index) {
+    var groups = lbGroups();
+    for (var i = 0; i < groups.length; i += 1) {
+      if (index >= groups[i].start && index <= groups[i].end) {
+        return { group: groups[i], at: i, count: groups.length };
+      }
+    }
+    return null;
   }
 
   function releaseLightboxUrl() {
@@ -1195,6 +1227,23 @@
     }
   }
 
+  // 위치 표시. 묶음이 여럿이면 "이미지 2 / 5 · 게시물 3 / 18" 로 두 단계를 함께 보여준다.
+  // 묶음이 하나뿐이면(예전과 같은 평면 목록) 전체 위치만 남긴다 — 굳이 "게시물 1 / 1" 을 붙이지 않는다.
+  function lbPosLabel(here, total) {
+    if (!here) {
+      return "";
+    }
+    var image = here.group.end - here.group.start + 1;
+    if (here.count < 2) {
+      return total > 1 ? lbState.index + 1 + " / " + total : "";
+    }
+    var label = "게시물 " + (here.at + 1) + " / " + here.count;
+    if (image > 1) {
+      label = "이미지 " + (lbState.index - here.group.start + 1) + " / " + image + " · " + label;
+    }
+    return label;
+  }
+
   function renderLightbox() {
     var box = lbBox();
     var item = lbState.items[lbState.index];
@@ -1210,11 +1259,14 @@
     lbState.zoomed = false;
     setLightboxImage(item.full);
     var total = lbState.items.length;
+    var here = lbGroupAt(lbState.index);
     box.classList.toggle("is-single", total < 2);
+    // 게시물이 하나뿐이면 넘어갈 곳이 없다 — 게시물 이동 버튼은 숨긴다.
+    box.classList.toggle("is-single-group", !here || here.count < 2);
     setLightboxText(".lb-site", item.site);
     setLightboxText(".lb-uploader", item.uploader);
     setLightboxText(".lb-when", item.when);
-    setLightboxText(".lb-pos", total > 1 ? lbState.index + 1 + " / " + total : "");
+    setLightboxText(".lb-pos", lbPosLabel(here, total));
     setLightboxLink(".lb-post", item.postUrl);
     setLightboxLink(".lb-save", item.full);
     var source = box.querySelector(".lb-source");
@@ -1223,7 +1275,9 @@
     }
   }
 
-  function openLightbox(items, index) {
+  // options.expand(item) → Promise<items[]>: 아직 펼치지 않은 묶음을 그 자리에서 채운다.
+  // 최근수집처럼 게시물마다 이미지 목록을 따로 받아야 하는 화면이 쓴다.
+  function openLightbox(items, index, options) {
     var list = (Array.isArray(items) ? items : [items])
       .map(lbItem)
       .filter(function (item) { return item !== null; });
@@ -1238,6 +1292,7 @@
     }
     lbState.items = list;
     lbState.index = start;
+    lbState.expand = options && typeof options.expand === "function" ? options.expand : null;
     if (!lbState.bound) {
       bindLightbox();
       lbState.bound = true;
@@ -1245,6 +1300,8 @@
     box.classList.remove("hidden");
     document.body.classList.add("lightbox-open");
     renderLightbox();
+    // 연 게시물이 여러 장짜리면 펼친 뒤에 보여준다(대표 한 장만 보여주고 끝내지 않는다).
+    lbExpandCurrent(false);
     var close = box.querySelector("[data-lb='close']");
     if (close && close.focus) {
       try {
@@ -1260,6 +1317,7 @@
     lbState.items = [];
     lbState.index = 0;
     lbState.zoomed = false;
+    lbState.expand = null;
     document.body.classList.remove("lightbox-open");
     if (box) {
       box.classList.add("hidden");
@@ -1273,6 +1331,47 @@
     releaseLightboxUrl();
   }
 
+  // 아직 펼치지 않은 묶음이면 expand 로 나머지 장을 받아 같은 자리에 끼워 넣는다.
+  // landAtEnd 는 뒤로 넘어왔을 때(이전 게시물) 그 묶음의 마지막 장에서 시작하기 위한 것이다.
+  function lbExpandCurrent(landAtEnd) {
+    var item = lbState.items[lbState.index];
+    if (!item || !item.more || !lbState.expand) {
+      return Promise.resolve(false);
+    }
+    var index = lbState.index;
+    var key = item.group;
+    return Promise.resolve(lbState.expand(item)).then(function (raw) {
+      var list = (Array.isArray(raw) ? raw : [])
+        .map(lbItem)
+        .filter(function (entry) { return entry !== null; });
+      // 그 사이 목록이 바뀌었으면(닫았거나 다른 곳으로 넘어갔다) 손대지 않는다.
+      if (lbState.items[index] !== item) {
+        return false;
+      }
+      if (!list.length) {
+        // 못 받았으면 다시 시도하지 않는다 — 그 자리는 한 장짜리 묶음으로 남는다.
+        item.more = false;
+        renderLightbox();
+        return false;
+      }
+      list.forEach(function (entry) {
+        entry.group = key;
+        entry.more = false;
+      });
+      lbState.items = lbState.items
+        .slice(0, index)
+        .concat(list, lbState.items.slice(index + 1));
+      lbState.index = landAtEnd ? index + list.length - 1 : index;
+      renderLightbox();
+      return true;
+    }).catch(function () {
+      item.more = false;
+      renderLightbox();
+      return false;
+    });
+  }
+
+  // 좌우 넘김 = 사진 한 장씩. 게시물 경계를 지나면 다음 게시물의 첫 장으로 이어진다.
   function stepLightbox(delta) {
     var total = lbState.items.length;
     if (total < 2) {
@@ -1281,6 +1380,24 @@
     // 끝에서 한 번 더 넘기면 반대편으로 감는다(18장을 훑을 때 방향을 바꿀 일이 없다).
     lbState.index = (lbState.index + delta + total) % total;
     renderLightbox();
+    lbExpandCurrent(delta < 0);
+  }
+
+  // 게시물 이동 = 묶음 단위. 여러 장짜리 게시물을 통째로 건너뛴다.
+  function stepLightboxGroup(delta) {
+    var total = lbState.items.length;
+    var here = lbGroupAt(lbState.index);
+    if (total < 2 || !here || here.count < 2) {
+      return;
+    }
+    var groups = lbGroups();
+    var target = groups[(here.at + delta + groups.length) % groups.length];
+    if (!target) {
+      return;
+    }
+    lbState.index = delta > 0 ? target.start : target.end;
+    renderLightbox();
+    lbExpandCurrent(delta < 0);
   }
 
   function toggleLightboxZoom(event) {
@@ -1342,6 +1459,12 @@
         } else if (name === "next") {
           event.preventDefault();
           stepLightbox(1);
+        } else if (name === "prev-group") {
+          event.preventDefault();
+          stepLightboxGroup(-1);
+        } else if (name === "next-group") {
+          event.preventDefault();
+          stepLightboxGroup(1);
         } else if (name === "source") {
           openLightboxSource(event);
         }
@@ -1391,10 +1514,25 @@
         closeLightbox();
       } else if (event.key === "ArrowLeft") {
         event.preventDefault();
-        stepLightbox(-1);
+        // Shift 를 누른 채면 게시물 단위로 건너뛴다 — 여러 장짜리를 통째로 지나갈 때 쓴다.
+        if (event.shiftKey) {
+          stepLightboxGroup(-1);
+        } else {
+          stepLightbox(-1);
+        }
       } else if (event.key === "ArrowRight") {
         event.preventDefault();
-        stepLightbox(1);
+        if (event.shiftKey) {
+          stepLightboxGroup(1);
+        } else {
+          stepLightbox(1);
+        }
+      } else if (event.key === "PageUp") {
+        event.preventDefault();
+        stepLightboxGroup(-1);
+      } else if (event.key === "PageDown") {
+        event.preventDefault();
+        stepLightboxGroup(1);
       }
     });
   }

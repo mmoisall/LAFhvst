@@ -1000,6 +1000,11 @@
   }
 
   // 타일 클릭 = 크게 보기. 소스 편집은 라이트박스 하단 버튼으로 한 단계 안쪽에 있다.
+  //
+  // 목록 전체를 게시물 단위 묶음(group)으로 넘긴다. 예전에는 여러 장짜리 게시물을 누르면
+  // 그 게시물의 이미지만 담아 열어서, 좌우 버튼이 같은 게시물 안에서만 돌았다(다음 게시물로
+  // 갈 방법이 없어짐). 지금은 좌우 = 장 넘김(경계를 지나면 다음 게시물로 이어짐),
+  // 게시물 버튼 = 게시물 건너뛰기로 두 동작이 겹치지 않는다.
   function recentLightboxItems() {
     return state.recentItems.map(function (item) {
       return {
@@ -1008,13 +1013,43 @@
         uploader: item.uploader,
         when: fmtWhen(recentWhen(item)),
         postUrl: item.post_url || "",
-        sourceId: item.source_id || null
+        sourceId: item.source_id || null,
+        postId: item.id,
+        group: "post:" + item.id,
+        // 여러 장짜리는 대표 한 장만 들고 있다가 열 때 나머지를 받는다.
+        more: (item.media_count || 0) > 1
       };
     });
   }
 
-  // 여러 장인 게시물은 그 게시물의 이미지를 모아 연다. 타일 한 장만 보여주고 끝내면
-  // 나머지 장은 볼 방법이 없다(게시물 단위 묶음은 서버가 파일명으로 다시 만든다).
+  function recentById(id) {
+    for (var i = 0; i < state.recentItems.length; i += 1) {
+      if (String(state.recentItems[i].id) === String(id)) {
+        return state.recentItems[i];
+      }
+    }
+    return null;
+  }
+
+  function expandRecentPost(entry) {
+    var item = recentById((entry.ref && entry.ref.postId) || entry.postId);
+    if (!item) {
+      return Promise.resolve([]);
+    }
+    return loadPostMedia(item);
+  }
+
+  function openRecentLightbox(index) {
+    if (!window.MediaLightbox || !state.recentItems.length) {
+      return;
+    }
+    window.MediaLightbox.open(recentLightboxItems(), index || 0, {
+      expand: expandRecentPost
+    });
+  }
+
+  // 여러 장인 게시물의 이미지 목록. 라이트박스가 묶음을 펼칠 때 부른다.
+  // 게시물 단위 묶음은 서버가 파일명으로 다시 만든다.
   function loadPostMedia(item) {
     var key = String(item.id);
     if (state.postMedia[key]) {
@@ -1039,27 +1074,6 @@
     }).catch(function () {
       // 실패는 캐시하지 않는다 — 다음 클릭에서 다시 시도한다.
       return [];
-    });
-  }
-
-  function openRecentLightbox(index) {
-    if (!window.MediaLightbox || !state.recentItems.length) {
-      return;
-    }
-    var item = state.recentItems[index];
-    var items = recentLightboxItems();
-    if (!item || (item.media_count || 0) < 2) {
-      window.MediaLightbox.open(items, index || 0);
-      return;
-    }
-    loadPostMedia(item).then(function (postItems) {
-      // 목록을 못 받으면(형제 파일이 전부 사라졌거나 구 서버가 404) 클릭한 타일에서 연다.
-      // 0 으로 열면 세 번째 사진을 눌러도 첫 사진이 뜬다.
-      if (postItems.length > 1) {
-        window.MediaLightbox.open(postItems, 0);
-        return;
-      }
-      window.MediaLightbox.open(items, index || 0);
     });
   }
 
