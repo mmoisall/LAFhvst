@@ -1477,7 +1477,7 @@ def folder_to_dict(session, folder: Folder, counts: dict | None = None) -> dict:
 def _build_directory(source: Source, save_path) -> str:
     return utils.build_download_directory(
         save_path,
-        {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "folder_name": source.folder_name, "name": source.name or source.url, "url": source.url},
+        {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "folder_name": source.folder_name, "name": source.name or source.url, "url": source.url, "config": _load_json(source.config)},
     )
 
 

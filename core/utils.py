@@ -543,6 +543,169 @@ def twitter_directory_name(source: dict) -> str | None:
     return "twitter - " + user_id + " - " + display
 
 
+# 이름이 태그 그 자체인 사이트. 게시물마다 제목이 바뀌어도 키는 고정이므로 폴더에
+# 이름 조각을 붙이지 않는다(`e621 - yuio`). 이름 조각을 붙이면 표시명이 흔들릴 때마다
+# 폴더가 갈라진다(e621 소스가 실제로 5번 갈라졌다).
+TAG_BOARD_SITES = frozenset({"e621", "e926"})
+#: 본문에서 뽑은 이름 후보를 이름으로 쓰기 전에 요구하는 연속 관측 횟수.
+TEXT_TITLE_STABLE_HITS = 3
+
+
+def is_simple_tag(value) -> bool:
+    """검색식이 아닌 단일 태그인지(`yuio` O, `dragon order:score` X)."""
+    text = str(value or "").strip()
+    return bool(text) and not re.search(r"[\s:|]", text)
+
+
+def tag_board_directory_name(source: dict) -> str | None:
+    """태그 보드 사이트의 짧은 폴더 이름(`e621 - yuio`). 해당 없으면 None."""
+    site = sanitize_component(source.get("site") or "", 40)
+    if site.lower() not in TAG_BOARD_SITES:
+        return None
+    key = str(source.get("directory_key") or source.get("key") or "").strip()
+    if not is_simple_tag(key):
+        # `dragon order:score` 같은 검색식은 키가 곧 이름이 아니므로 긴 이름을 쓴다.
+        return None
+    return site + " - " + sanitize_component(key, 40)
+
+
+#: bsky 핸들의 기본 도메인. 폴더에서는 떼어 낸다(`mochiri.bsky.social` -> `mochiri`).
+BLUESKY_HANDLE_SUFFIX = ".bsky.social"
+#: bsky 계정의 영구 ID(`did:plc:<24자>`) 뒤쪽. 폴더 이름으로는 읽을 수 없다.
+_BLUESKY_DID_SUFFIX_RE = re.compile(r"^[a-z0-9]{24}$")
+#: 폴더 이름으로 쓸 수 있는 핸들 모양. 공백·문장부호가 섞인 표시명은 거부한다.
+_BLUESKY_HANDLE_RE = re.compile(r"^[A-Za-z0-9._-]{1,60}$")
+
+
+def bluesky_handle(value) -> str | None:
+    """bluesky 핸들로 읽히는 값만 돌려준다(URL·DID·표시명은 None).
+
+    프로필 URL(`https://bsky.app/profile/<핸들>`)은 핸들 부분을 꺼내 쓰고,
+    `did:plc:<24자>` 는 사람이 읽을 수 없으므로 None 이다.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if "://" in text or "/" in text or text.lower().startswith("bsky.app"):
+        found = re.search(r"(?i)bsky\.app/profile/([^/?#]+)", text)
+        return bluesky_handle(found.group(1)) if found else None
+    if text.lower().startswith("did:"):
+        return None
+    if _BLUESKY_DID_SUFFIX_RE.match(text):
+        return None
+    handle = text
+    if handle.lower().endswith(BLUESKY_HANDLE_SUFFIX):
+        handle = handle[: -len(BLUESKY_HANDLE_SUFFIX)]
+    handle = handle.strip()
+    return handle if _BLUESKY_HANDLE_RE.match(handle) else None
+
+
+def bluesky_display(value) -> str | None:
+    """폴더에 쓸 표시명(`Mochiri`, `ししお`). URL·DID·핸들 모양은 표시명이 아니다."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if "://" in text or "/" in text or text.lower().startswith("did:") or text.lower().startswith("bsky.app"):
+        return None
+    if _BLUESKY_DID_SUFFIX_RE.match(text) or (_BLUESKY_HANDLE_RE.match(text) and "." in text):
+        # 도메인 모양(`mochiri.bsky.social`)은 표시명이 아니라 핸들이다.
+        return None
+    text = " ".join(text.split())
+    return text[:40] or None
+
+
+def bluesky_directory_name(source: dict) -> str | None:
+    """bluesky 의 짧은 폴더 이름. 핸들을 모르면 None.
+
+    표시명과 핸들을 함께 쓴다(`bluesky - Mochiri(mochiri)`). 핸들만 알면 핸들 하나만
+    쓴다(`bluesky - cooliehigh`). 둘 다 `config` 에 한 번 기록되면 이후 이름이 바뀌어도
+    폴더가 흔들리지 않는다.
+    """
+    site = sanitize_component(source.get("site") or "", 40)
+    if site.lower() not in ("bluesky", "bsky"):
+        return None
+    config = source.get("config") if isinstance(source.get("config"), dict) else {}
+    handle = None
+    for raw in (config.get("__bsky_handle"), source.get("key"), source.get("directory_key"), source.get("name")):
+        handle = bluesky_handle(raw)
+        if handle:
+            break
+    if not handle:
+        return None
+    handle_part = sanitize_component(handle, 40)
+    display = bluesky_display(config.get("__bsky_display"))
+    if not display:
+        return "bluesky - " + handle_part
+    display_part = sanitize_component(display, 40)
+    if display_part.lower() == handle_part.lower():
+        # 표시명이 핸들과 같으면 두 번 적지 않는다(`CoolieHigh(cooliehigh)` 대신 `CoolieHigh`).
+        return "bluesky - " + display_part
+    return "bluesky - " + display_part + "(" + handle_part + ")"
+
+
+def bluesky_author_from_directory(directory) -> dict:
+    """최신 메타데이터의 ``author`` 에서 핸들·표시명을 읽는다(없으면 빈 dict).
+
+    gallery-dl 의 bluesky 메타데이터는 ``author: {did, handle, displayName}`` 이다.
+    """
+    meta_dir = os.path.join(str(directory or ""), METADATA_DIRNAME)
+    if not os.path.isdir(meta_dir):
+        return {}
+    try:
+        names = sorted(os.listdir(meta_dir), reverse=True)
+    except OSError:
+        return {}
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(meta_dir, name), "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        author = data.get("author")
+        if not isinstance(author, dict):
+            continue
+        handle = bluesky_handle(author.get("handle") or author.get("did"))
+        display = bluesky_display(author.get("displayName"))
+        if handle or display:
+            return {"handle": handle, "display": display}
+    return {}
+
+
+def capture_bluesky_identity(config: dict, directory) -> bool:
+    """``config`` 에 블루스카이 핸들·표시명을 **한 번만** 기록한다(기록했으면 True).
+
+    폴더 이름이 이 두 값으로 정해지므로, 표시명이 바뀌어도 새 폴더가 생기지 않게
+    최초 관측값을 고정한다.
+    """
+    if not isinstance(config, dict):
+        return False
+    if config.get("__bsky_handle") and config.get("__bsky_display"):
+        return False
+    author = bluesky_author_from_directory(directory)
+    captured = False
+    if author.get("handle") and not config.get("__bsky_handle"):
+        config["__bsky_handle"] = author["handle"]
+        captured = True
+    if author.get("display") and not config.get("__bsky_display"):
+        config["__bsky_display"] = author["display"]
+        captured = True
+    return captured
+
+
+def _long_directory_name(source: dict) -> str:
+    site = sanitize_component(source.get("site") or "unknown", 40)
+    key = sanitize_component(source.get("directory_key") or source.get("key") or "-", 40)
+    name = sanitize_component(source.get("name") or source.get("url") or "item", 50)
+    return site + " - " + key + " - " + name
+
+
+def short_directory_name(source: dict) -> str | None:
+    """이름 조각을 붙이지 않는 폴더 이름(태그 보드·bluesky). 아니면 None."""
+    return tag_board_directory_name(source) or bluesky_directory_name(source)
+
+
 def download_directory_name(source: dict) -> str:
     site = sanitize_component(source.get("site") or "unknown", 40)
     if site.lower() in ("twitter", "x"):
@@ -555,14 +718,23 @@ def download_directory_name(source: dict) -> str:
     pinned = source.get("folder_name")
     if pinned:
         return sanitize_component(pinned)
-    key = sanitize_component(source.get("directory_key") or source.get("key") or "-", 40)
-    name = sanitize_component(source.get("name") or source.get("url") or "item", 50)
-    return site + " - " + key + " - " + name
+    short = short_directory_name(source)
+    if short:
+        return short
+    return _long_directory_name(source)
 
 
 def build_download_directory(base_path: str | None, source: dict) -> str:
     base = base_path or os.getcwd()
-    return os.path.normpath(os.path.join(base, download_directory_name(source)))
+    name = download_directory_name(source)
+    if not source.get("folder_name") and name == short_directory_name(source):
+        # 짧은 이름으로 바꾼 뒤 옛 긴 폴더만 남아 있는 소스가 있다. 그때 짧은 폴더로
+        # 옮겨 버리면 파일이 사라진 것처럼 보이므로, 있는 폴더를 계속 가리킨다.
+        short_dir = os.path.normpath(os.path.join(base, name))
+        long_dir = os.path.normpath(os.path.join(base, _long_directory_name(source)))
+        if short_dir != long_dir and not os.path.isdir(short_dir) and os.path.isdir(long_dir):
+            return long_dir
+    return os.path.normpath(os.path.join(base, name))
 
 
 def newest_file_mtime(directory: str, exclude_suffixes=(".info.json",)) -> datetime | None:
@@ -700,6 +872,11 @@ def _read_info_json(info_path):
 _TITLE_SOURCE_FIELDS = ("user", "author", "uploader", "artist", "creator", "channel", "username")
 _TITLE_NAME_KEYS = ("nick", "display_name", "name", "username", "account")
 _TITLE_TEXT_KEYS = ("title", "gallery_title", "album_title", "description", "content", "caption")
+# 본문 후보에만 적용하는 거부 패턴. e621 설명은 BBCode(`[quote]`, `[b]Title: 무제[/b]`),
+# 트위터 등은 마크다운 링크(`"글":https://…`)를 그대로 쓴다. 이게 이름이 되면 폴더가
+# 통째로 마크업으로 바뀐다(e621 소스 10건이 실제로 그렇게 됐다).
+_TITLE_MARKUP_RE = re.compile(r"\[\w[\w ]*[=\]]|\"[^\"]{1,80}\":https?://|<https?://")
+_TITLE_URL_RE = re.compile(r"(?i)^[a-z][a-z0-9+.-]*://")
 
 
 def _clean_title(value, limit=80):
@@ -716,6 +893,16 @@ def _clean_title(value, limit=80):
     if not text:
         return None
     return text[:limit]
+
+
+def _clean_body_title(value, limit=80):
+    """본문(description·content) 후보 정리. 마크업·URL 은 이름으로 쓰지 않는다."""
+    text = _clean_title(value, limit)
+    if not text:
+        return None
+    if _TITLE_MARKUP_RE.search(text) or _TITLE_URL_RE.match(text):
+        return None
+    return text
 
 
 _DCINSIDE_CATEGORY = "dcinside"
@@ -747,32 +934,85 @@ def _dcinside_author_title(data: dict) -> str | None:
 
 def title_from_info(info_path):
     """info.json 에서 아이템 이름으로 쓸 title 을 뽑는다(작성자 표시명 우선)."""
+    detail = title_detail_from_info(info_path)
+    return detail["title"] if detail else None
+
+
+def title_detail_from_info(info_path) -> dict | None:
+    """title 과 그 근거(``kind``: author·tag·text)를 함께 돌려준다.
+
+    근거를 남기는 이유는 본문에서 뽑은 후보가 게시물마다 바뀌어 이름을 흔들기
+    때문이다(호출자가 연속 관측 횟수를 세어 이름 변경 여부를 정한다).
+    """
     data = _read_info_json(info_path)
     if not isinstance(data, dict):
         return None
+    return _resolve_title(data)
+
+
+def _is_tag_board(data: dict) -> bool:
+    """게시물 제목이 없고 태그만 있는 보드(e621·단부루 계열)인지."""
+    category = str(data.get("category") or "").strip().lower()
+    if category in TAG_BOARD_SITES:
+        return True
+    return isinstance(data.get("tags_artist"), list) or bool(str(data.get("search_tags") or "").strip())
+
+
+def _tag_board_artist_title(data: dict) -> str | None:
+    """태그 보드의 이름은 작가 태그다. 없으면 단일 태그 검색어, 그것도 없으면 None.
+
+    ``description`` 은 투고문이라 이름이 될 수 없고(``_clean_body_title`` 이 거부),
+    ``uploader_name`` 은 업로더이지 작가가 아니다.
+    """
+    tags = [str(tag).strip() for tag in (data.get("tags_artist") or []) if str(tag).strip()]
+    if len(tags) == 1:
+        return _clean_title(tags[0], 60)
+    if tags:
+        # 합동 작품은 작가가 여럿이다. 길이를 넘기면 뒤쪽 작가를 잘라 낸다.
+        while len(tags) > 1 and len(", ".join(tags)) > 60:
+            tags.pop()
+        return _clean_title(", ".join(tags), 60)
+    search = str(data.get("search_tags") or "").strip()
+    if search and is_simple_tag(search):
+        return _clean_title(search, 60)
+    return None
+
+
+def _resolve_title(data: dict) -> dict | None:
     dcinside_author = _dcinside_author_title(data)
     if dcinside_author:
-        return dcinside_author
+        return {"title": dcinside_author, "kind": "author", "field": "user.name"}
+    if _is_tag_board(data):
+        board = _tag_board_artist_title(data)
+        # 태그 보드에서 작가 태그를 못 찾았으면 본문으로 내려가지 않는다. 내려가면
+        # `[quote]` 같은 투고문이 이름이 된다.
+        return {"title": board, "kind": "tag", "field": "tags_artist"} if board else None
     for field in _TITLE_SOURCE_FIELDS:
         value = data.get(field)
         if isinstance(value, dict):
             for key in _TITLE_NAME_KEYS:
                 text = _clean_title(value.get(key))
                 if text:
-                    return text
+                    return {"title": text, "kind": "author", "field": field + "." + key}
         else:
             text = _clean_title(value)
             if text:
-                return text
+                return {"title": text, "kind": "author", "field": field}
     for key in _TITLE_TEXT_KEYS:
-        text = _clean_title(data.get(key))
+        text = _clean_body_title(data.get(key))
         if text:
-            return text
+            return {"title": text, "kind": "text", "field": key}
     return None
 
 
 def item_title_from_directory(directory, limit=12):
     """수집된 `.metadata` JSON 들에서 아이템 이름 후보를 찾는다(루트 info.json 우선, 이후 최신순)."""
+    detail = item_title_detail_from_directory(directory, limit)
+    return detail["title"] if detail else None
+
+
+def item_title_detail_from_directory(directory, limit=12) -> dict | None:
+    """`item_title_from_directory` 와 같되 근거(kind·field)까지 돌려준다."""
     if not directory or not os.path.isdir(directory):
         return None
     meta_root = os.path.join(directory, METADATA_DIRNAME)
@@ -797,10 +1037,28 @@ def item_title_from_directory(directory, limit=12):
         if path not in candidates:
             candidates.append(path)
     for path in candidates:
-        title = title_from_info(path)
-        if title:
-            return title
+        detail = title_detail_from_info(path)
+        if detail:
+            return detail
     return None
+
+
+def bump_text_title_hits(config: dict, title: str) -> int:
+    """본문에서 뽑은 후보가 연속 몇 회 관측됐는지 누적한다(``config`` 를 제자리 갱신).
+
+    이름을 바로 바꾸면 게시물마다 문구가 달라져 폴더가 계속 이동한다. 호출자는
+    이 값이 ``TEXT_TITLE_STABLE_HITS`` 이상일 때만 이름을 쓴다.
+    """
+    hits = int(config.get("__title_candidate_hits") or 0) + 1 if config.get("__title_candidate") == title else 1
+    config["__title_candidate"] = title
+    config["__title_candidate_hits"] = hits
+    return hits
+
+
+def clear_text_title_hits(config: dict) -> None:
+    """안정적인 근거(작가·태그)로 이름이 정해졌으면 본문 후보 카운터를 지운다."""
+    config.pop("__title_candidate", None)
+    config.pop("__title_candidate_hits", None)
 
 
 def list_media_events(directory: str, cluster_minutes: float = 5.0) -> list[datetime]:

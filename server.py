@@ -3779,6 +3779,7 @@ def _apply_collected_title(source_id: int) -> dict | None:
 
     - `title_as_name`: 이름이 아직 title 로 설정된 적 없으면(최초 수집) 적용
     - `name_update_on_collect`: 이후 수집에서도 title 이 바뀌면 이름 갱신
+    - 본문(description 등)에서 나온 후보는 게시물마다 바뀌므로 연속 3회 같을 때만 쓴다
     - 이름이 바뀌면 실제 폴더도 함께 이동하고, 변경 이력을 `config.__name_history` 에 남긴다.
 
     폴더 이동/병합은 파일 전체를 다루는 I/O 이므로 세션(커넥션)을 쥐지 않은 채 수행하고,
@@ -3798,24 +3799,50 @@ def _apply_collected_title(source_id: int) -> dict | None:
     if effective.get("title_as_name") is False:
         return None
     directory = info.get("download_directory")
-    title = utils.item_title_from_directory(directory)
-    if not title:
-        return None
-
     config = dict(info.get("config") or {})
-    current = (info.get("name") or "").strip()
-    first_time = not config.get("__title")
-
-    def _remember(value):
-        if config.get("__title") != value:
-            config["__title"] = value
+    # 블루스카이 폴더 이름은 핸들·표시명으로 정해진다. 최초 관측값을 한 번 기록해 두면
+    # 이후 표시명이 바뀌어도 폴더가 새로 생기지 않는다.
+    if str(info.get("site") or "").lower() in ("bluesky", "bsky"):
+        if utils.capture_bluesky_identity(config, directory):
             session = _session()
             try:
                 models.update_source(session, source_id, {"config": config})
             finally:
                 session.close()
+    detail = utils.item_title_detail_from_directory(directory)
+    if not detail:
+        return None
+    title = detail["title"]
+    kind = detail.get("kind") or "author"
+
+    current = (info.get("name") or "").strip()
+    first_time = not config.get("__title")
+    had_counters = "__title_candidate" in config
+
+    # 본문에서 뽑은 후보는 게시물마다 문구가 달라진다. 그때그때 이름을 바꾸면 폴더가
+    # 계속 이동한다(e621 소스가 일주일에 5번 갈라졌다). 같은 후보가 연속 3회 관측될
+    # 때만 이름으로 쓴다 — 최초 이름 지정은 막지 않는다.
+    text_hits = 0
+    if kind == "text":
+        text_hits = utils.bump_text_title_hits(config, title)
+    else:
+        utils.clear_text_title_hits(config)
+
+    def _remember(value):
+        # 본문 후보 카운터는 이름이 그대로여도 누적해야 하므로 함께 저장한다.
+        if config.get("__title") == value and not (kind == "text" or had_counters):
+            return
+        config["__title"] = value
+        session = _session()
+        try:
+            models.update_source(session, source_id, {"config": config})
+        finally:
+            session.close()
 
     if not (first_time or effective.get("name_update_on_collect") is not False):
+        _remember(title)
+        return None
+    if not first_time and kind == "text" and text_hits < utils.TEXT_TITLE_STABLE_HITS:
         _remember(title)
         return None
     if title == current:
@@ -3825,7 +3852,7 @@ def _apply_collected_title(source_id: int) -> dict | None:
     new_name = title[:80]
     new_dir = utils.build_download_directory(
         save_path,
-        {"site": info.get("site"), "key": info.get("key"), "directory_key": info.get("directory_key") or info.get("key"), "folder_name": info.get("folder_name"), "name": new_name, "url": info.get("url")},
+        {"site": info.get("site"), "key": info.get("key"), "directory_key": info.get("directory_key") or info.get("key"), "folder_name": info.get("folder_name"), "name": new_name, "url": info.get("url"), "config": config},
     )
     move = {"ok": True, "moved": False}
     target_existed = bool(new_dir) and os.path.exists(new_dir)
@@ -3879,6 +3906,8 @@ def _apply_collected_title(source_id: int) -> dict | None:
     )
     config["__name_history"] = history
     config["__title"] = title
+    # 어느 필드에서 이름이 나왔는지 남긴다(작가 태그인지 본문인지 사후에 구분).
+    config["__title_source"] = detail.get("field")
     session = _session()
     try:
         models.update_source(session, source_id, {"name": new_name, "config": config})
