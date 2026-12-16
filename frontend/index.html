@@ -659,7 +659,7 @@
         <section class="settings-card" id="sourceStatusCard">
           <header class="settings-card-head">
             <h2>종료 소스</h2>
-            <p class="field-help">수집이 멈춘 소스(종료·계정 소실)를 여기서 확인하고 상태를 바꿉니다. X 핸들 확인이 3회 연속 실패하면 자동으로 '계정 소실'로 표시하고 확인을 멈춥니다. '정상'으로 두면 다음 주기부터 수집합니다. 행의 '확인'은 소스를 지우지 않고 '확인완료'로 옮깁니다(되돌릴 수 있고, 상태·파일은 그대로입니다). 소스를 실제로 치우려면 확인완료 행의 '휴지통으로'를 누릅니다 — 다운로드한 파일은 지우지 않습니다. 행 아래 흐린 경로는 그 소스의 부모 폴더(다운로드 폴더가 들어 있는 곳)입니다.</p>
+            <p class="field-help">수집이 멈춘 소스(종료·계정 소실)를 여기서 확인하고 상태를 바꿉니다. X 핸들 확인이 3회 연속 실패하면 자동으로 '계정 소실'로 표시하고 확인을 멈춥니다. '정상'으로 두면 다음 주기부터 수집합니다. 행의 '확인'은 소스를 지우지 않고 '확인완료'로 옮깁니다(되돌릴 수 있고, 상태·파일은 그대로입니다). 소스를 실제로 치우려면 확인완료 행의 '휴지통으로'를 누릅니다 — 다운로드한 파일은 지우지 않습니다. 행 아래 흐린 경로는 그 소스의 부모 폴더(다운로드 폴더가 들어 있는 곳)입니다. 확인완료 목록은 아래 '확인완료' 버튼으로 새 탭에서 크게 볼 수도 있습니다.</p>
           </header>
           <div class="watcher-actions">
             <button id="sourceStatusToggleBtn" class="btn" type="button" aria-expanded="false" aria-controls="sourceStatusBody">목록 보기</button>
@@ -677,6 +677,7 @@
           </div>
           <div class="watcher-actions source-status-foot">
             <a class="btn" href="trash" target="_blank" rel="noopener" title="휴지통 관리 페이지를 새 탭에서 엽니다">휴지통</a>
+            <a class="btn" href="confirmed" target="_blank" rel="noopener" title="확인완료한 소스를 새 탭에서 엽니다">확인완료</a>
           </div>
         </section>
 
@@ -1658,7 +1659,7 @@
   <script src="js/update.js?v=84"></script>
   <script src="js/remote.js?v=84"></script>
   <script src="js/install.js?v=84"></script>
-  <script src="js/app.js?v=101"></script>
+  <script src="js/app.js?v=102"></script>
   <script>
     // PWA: 보안 컨텍스트(https/localhost)에서만 등록된다.
     // 릴레이 서브패스(`/h/<host_id>/`)에서는 그 하위에서 등록해 스코프를 맞춘다.

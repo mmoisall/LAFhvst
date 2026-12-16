@@ -913,6 +913,7 @@ _REMOTE_PUBLIC_PATHS = {
     "/posts.html",
     "/recommend",
     "/trash",
+    "/confirmed",
     "/manifest.webmanifest",
     "/sw.js",
     "/favicon.ico",
@@ -1163,7 +1164,7 @@ async def static_cache_control(request: Request, call_next):
     path = request.url.path
     if request.method == "GET" and (
         path.endswith(".html")
-        or path in ("/", "/recommend", "/trash", "/posts")
+        or path in ("/", "/recommend", "/trash", "/posts", "/confirmed")
         or path.startswith(_SHELL_CACHE_PREFIXES)
     ):
         response.headers["Cache-Control"] = "no-cache"
@@ -8251,6 +8252,17 @@ def trash_page() -> FileResponse:
     문서가 낫다. `/api/trash*` 는 그대로 manage 스코프를 요구한다(문서만 공개).
     """
     return FileResponse(os.path.join(FRONTEND_DIR, "trash.html"), media_type="text/html")
+
+
+@app.get("/confirmed")
+def confirmed_page() -> FileResponse:
+    """확인완료 소스 관리 페이지(새 탭용 독립 문서).
+
+    설정 카드의 확인완료 묶음은 접힌 목록이라, 확인을 되돌리거나 휴지통으로 보관하려면
+    화면 폭을 다 쓰는 문서가 낫다. `/api/sources*` 는 그대로 manage 스코프를 요구한다
+    (문서만 공개 — 목록을 내려주는 API 는 인증을 그대로 받는다).
+    """
+    return FileResponse(os.path.join(FRONTEND_DIR, "confirmed.html"), media_type="text/html")
 
 
 @app.get("/posts")

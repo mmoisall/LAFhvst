@@ -111,7 +111,10 @@
 // v98: 내비에서 Posts 를 없애고 홈 '빠른 링크' 맨 앞으로 옮긴다 — 그 폴드는 기본으로
 //      펼쳐 둔다(home.js ?v=103 · nav.js ?v=90).
 // v99: 소스 카드에 수집 조건(키 스펙) 한 줄을 보여 준다(source-card.js ?v=2).
-var SHELL_CACHE = "lafhvst-shell-v99";
+// v101: 확인완료 소스를 휴지통과 같은 방식의 독립 문서(confirmed.html)로 옮긴다.
+//       설정 카드 푸터에 새 탭 링크를 두고, 그 문서의 'DB 위치'는 `./?source=<id>`
+//       딥링크로 DB 탭의 해당 소스를 연다(app.js ?v=102).
+var SHELL_CACHE = "lafhvst-shell-v101";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;
@@ -151,6 +154,7 @@ var SHELL_ASSETS = [
   "index.html",
   "pair.html",
   "posts.html",
+  "confirmed.html",
   "recommend.html",
   "css/style.css",
   "css/themes.css",
@@ -173,6 +177,7 @@ var SHELL_ASSETS = [
   "js/modals.js",
   "js/db.js",
   "js/posts.js",
+  "js/confirmed-page.js",
   "js/console.js",
   "js/artists.js",
   "js/profiles.js",

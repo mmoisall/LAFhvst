@@ -81,7 +81,7 @@ def test_shell_asset_versions_are_bumped():
     """PWA 셸 캐시가 예전 스크립트를 계속 서빙하면 수정이 기기에 도달하지 않는다."""
     html = _read("index.html")
     for token in ("js/api.js?v=103", "js/db.js?v=121", "js/home.js?v=103",
-                  "js/modals.js?v=90", "js/app.js?v=101", "js/nav.js?v=90",
+                  "js/modals.js?v=90", "js/app.js?v=102", "js/nav.js?v=90",
                   "js/router.js?v=86", "js/toast.js?v=1",
                   "js/profiles.js?v=94", "js/console.js?v=4",
                   "js/artists.js?v=1", "js/source-card.js?v=2"):
@@ -95,7 +95,7 @@ def test_shell_asset_versions_are_bumped():
     for token in ("js/api.js?v=102", "js/recommend.js?v=56"):
         assert token in recommend, token
     worker = _read("sw.js")
-    assert 'SHELL_CACHE = "lafhvst-shell-v99"' in worker
+    assert 'SHELL_CACHE = "lafhvst-shell-v101"' in worker
 
 
 @pytest.mark.parametrize(
