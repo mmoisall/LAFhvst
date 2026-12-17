@@ -6,12 +6,13 @@
 """
 
 import asyncio
+import json
 
 from sqlalchemy import select
 
 import server
 from core import database
-from core.models import GdlErrorLog
+from core.models import GdlErrorLog, Source
 
 # 실패 처리를 검증하는 테스트라 재시도 대기(기본 10초)까지 기다릴 이유가 없다.
 FAST_RUN = {"retry_delay": 0, "max_retries": 0}
@@ -29,6 +30,15 @@ def _rows(source_id):
             .scalars()
             .all()
         )
+    finally:
+        session.close()
+
+
+def _source_backoff(source_id):
+    session = database.get_session()
+    try:
+        row = session.get(Source, int(source_id))
+        return (json.loads(row.config or "{}")).get("__backoff") or {}
     finally:
         session.close()
 
@@ -172,4 +182,108 @@ def test_skipped_profile_lock_warns_merge(local_client, tmp_path, monkeypatch):
     assert len(locks) == 1
     assert locks[0].status == "open"
     assert int(locks[0].repeat_count or 1) == 2
+
+
+def test_failure_followed_by_skip_keeps_failure(local_client, tmp_path, monkeypatch):
+    """실패 후 잠금 때문에 건너뛴 시도가 그 실패를 '건너뜀'으로 덮지 않는다.
+
+    FA 처럼 한 시도가 403 챌린지로 실패하고, 그 실패가 프로필을 잠가 다음 시도가
+    즉시 건너뛰는 흐름에서 마지막 결과만 보면 소스가 정상처럼 보였다(원인 증발).
+    """
+    source_id = _make_source(local_client, "fail-log-then-skip")
+    challenge = (
+        "[furaffinity][error] ChallengeError: Cloudflare challenge (403 Forbidden) "
+        "for 'https://www.furaffinity.net/view/56671347/'"
+    )
+    results = [
+        {
+            "ok": False,
+            "cancelled": False,
+            "returncode": 1,
+            "errors": [{"code": None, "message": challenge}],
+            "attempts": 1,
+            "failovers": [],
+            "usage_delta": 0,
+        },
+    ]
+    skipped = {
+        "ok": False,
+        "cancelled": False,
+        "skipped": True,
+        "skip_reason": "profile_locked",
+        "locked": {"resume_at": "2026-12-16T03:50:27", "members": [5]},
+        "errors": [],
+    }
+
+    async def fake_collect(*args, **kwargs):
+        return results.pop(0) if results else skipped
+
+    async def noop_notify(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(server.gdl_executor, "collect_with_failover", fake_collect)
+    monkeypatch.setattr(
+        server.utils, "build_download_directory", lambda *a, **k: str(tmp_path)
+    )
+    monkeypatch.setattr(server.utils, "ensure_dir", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_notify", noop_notify)
+
+    result = asyncio.run(
+        server._collect_source(source_id, {"retry_delay": 0, "max_retries": 2})
+    )
+
+    assert result["status"] == "error"
+    assert result["errors"][0]["message"] == challenge
+    rows = _rows(source_id)
+    causes = [
+        row
+        for row in rows
+        if "ChallengeError" in (row.message or "") and row.level == "ERROR"
+    ]
+    assert len(causes) == 1
+    assert causes[0].status == "open"
+    # 원인이 남았으므로 '건너뜀' 안내는 만들지 않는다.
+    assert not [row for row in rows if (row.message or "").startswith("수집 건너뜀")]
+
+
+def test_skip_after_failure_defers_to_lock_release(local_client, tmp_path, monkeypatch):
+    """실패를 기록하되 다음 시도는 잠금 해제 시각으로 미룬다(잠금 중 헛시도 방지)."""
+    source_id = _make_source(local_client, "fail-log-then-skip-defer")
+    results = [
+        {
+            "ok": False,
+            "cancelled": False,
+            "returncode": 1,
+            "errors": [{"code": None, "message": "[example][error] HttpError: connection reset"}],
+            "attempts": 1,
+            "failovers": [],
+            "usage_delta": 0,
+        },
+    ]
+    skipped = {
+        "ok": False,
+        "cancelled": False,
+        "skipped": True,
+        "skip_reason": "profile_locked",
+        "locked": {"resume_at": "2099-01-01T00:00:00", "members": [5]},
+        "errors": [],
+    }
+
+    async def fake_collect(*args, **kwargs):
+        return results.pop(0) if results else skipped
+
+    async def noop_notify(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(server.gdl_executor, "collect_with_failover", fake_collect)
+    monkeypatch.setattr(
+        server.utils, "build_download_directory", lambda *a, **k: str(tmp_path)
+    )
+    monkeypatch.setattr(server.utils, "ensure_dir", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_notify", noop_notify)
+
+    asyncio.run(server._collect_source(source_id, {"retry_delay": 0, "max_retries": 2}))
+
+    backoff = _source_backoff(source_id)
+    assert backoff.get("next_at", "").startswith("2099-01-01"), backoff
 

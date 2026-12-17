@@ -70,6 +70,8 @@ PERMANENT_ERROR_PATTERNS = (
     "media unavailable",
     "'dmcaed'",
     "tweets are protected",
+    # 올릴 때마다 같은 결과다. 단발 수집이 실패로 남아 미해결 목록에 계속 걸린다.
+    "내려받을 이미지가 없습니다",
 )
 PERMANENT_ERROR_RESOLUTION = "영구 오류 · 재시도 대상 아님"
 

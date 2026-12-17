@@ -383,3 +383,47 @@ def _open_count(source_id):
         )
     finally:
         session.close()
+
+
+# --- resolution: 해결 신호가 없는 시스템 스코프 기록(원격 감사) ---
+
+
+def test_resolution_keeps_warn_out_of_open_list(local_client):
+    """원격 감사 기록은 남기되 미해결 목록에는 쌓지 않는다.
+
+    시스템 스코프에는 '수집 성공으로 자동 해결' 같은 신호가 없어서, WARN 으로 열어 두면
+    거부된 작업 기록이 영원히 미해결로 남는다(2026-12-13 9건).
+    """
+    log_id = error_logger.log(
+        "WARN",
+        "remote",
+        "원격 기기 작업 · POST /api/sources/75/reveal · 403 · LAFhvst(id=4)",
+        scope="remote",
+        resolution="원격 감사 기록 · 거부된 작업",
+    )
+    session = database.get_session()
+    try:
+        row = session.get(GdlErrorLog, log_id)
+        assert row.status == "resolved"
+        assert row.level == "WARN"
+        assert row.scope == "remote"
+        assert row.source_id is None
+        assert row.resolution == "원격 감사 기록 · 거부된 작업"
+        assert row.resolved_at is not None
+    finally:
+        session.close()
+
+
+def test_resolution_none_keeps_warn_open(local_client):
+    """resolution 을 주지 않은 WARN 은 그대로 미해결이다(기존 동작 보존)."""
+    source_id = _make_source(local_client, "log-resolution-none")
+    log_id = error_logger.log(
+        "WARN", "auth", "수집 건너뜀 · 프로필 잠금", source_id=source_id, scope="source"
+    )
+    session = database.get_session()
+    try:
+        row = session.get(GdlErrorLog, log_id)
+        assert row.status == "open"
+        assert row.resolution is None
+    finally:
+        session.close()

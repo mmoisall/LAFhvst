@@ -173,6 +173,7 @@ def log(
     dedupe=True,
     merge_open=False,
     transient=False,
+    resolution=None,
     created_at=None,
     apply_filter=True,
 ) -> int | None:
@@ -185,6 +186,10 @@ def log(
     `transient=True` 는 "조치할 대상이 아닌 경과 안내"(재시도 예고 등)다. WARN 이라도
     미해결 목록에 쌓이지 않도록 해결 상태로 기록하고, 같은 fingerprint 의 이전 행
     (해결 여부 무관)에 repeat_count 만 누적한다.
+
+    `resolution` 은 "해결할 대상이 아닌 기록"(원격 감사 로그 등). 소스 성공 같은 해결
+    신호가 존재하지 않는 시스템 스코프 항목을 위해, 열린 채로 두지 않고 주어진 사유로
+    해결 처리한다. 이력에는 그대로 남는다.
     """
     session = get_session()
     try:
@@ -223,7 +228,7 @@ def log(
                 session.commit()
                 return merged_row.id
         # 영구 오류는 이미 남은 행(해결 포함)에 반복 횟수만 누적한다.
-        if dedupe and (permanent or not _is_error_level(level)):
+        if dedupe and (permanent or resolution or not _is_error_level(level)):
             # 소스별로 찾는다. fingerprint 에 source_id 가 들어가지 않으므로, 필터가 없으면
             # 서로 다른 소스의 같은 메시지(예: 모든 소스의 SUCCESS 1줄)가 한 행으로 합쳐져
             # 한 소스의 이력이 다른 소스 행에 쌓였다(추이 집계가 실제보다 적게 나온다).
@@ -254,7 +259,10 @@ def log(
             scope=scope or "system",
             status=(
                 "open"
-                if _is_error_level(level) and not permanent and not transient
+                if _is_error_level(level)
+                and not permanent
+                and not transient
+                and not resolution
                 else "resolved"
             ),
             fingerprint=fp,
@@ -271,6 +279,9 @@ def log(
         elif permanent:
             entry.resolved_at = now
             entry.resolution = models.PERMANENT_ERROR_RESOLUTION
+        elif resolution:
+            entry.resolved_at = now
+            entry.resolution = str(resolution)
         elif transient:
             entry.resolved_at = now
             entry.resolution = TRANSIENT_RESOLUTION

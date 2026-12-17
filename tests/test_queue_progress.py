@@ -51,6 +51,53 @@ def test_wait_process_streaming_ignores_stderr():
     assert not any("traceback noise" in line for line in lines)
 
 
+def test_wait_process_streaming_ignores_429_in_stdout():
+    """stdout 의 429 는 한도 초과가 아니다.
+
+    `-J` 감사에서 stdout 은 게시물 메타데이터 JSON 이라 `"height": 429` 같은 값이
+    섞인다. 이걸 응답 코드로 읽으면 실행이 중간에 죽고 프로파일에 쿨다운이 붙는다.
+    """
+
+    async def scenario():
+        process = await gdl_executor.start_process(
+            [
+                sys.executable,
+                "-c",
+                "print('          \"height\": 429,'); print('done')",
+            ]
+        )
+        return await gdl_executor.wait_process_streaming(
+            process, rate_limit_probe=gdl_executor.is_rate_limit_text
+        )
+
+    result = asyncio.run(scenario())
+    assert result["rate_limited"] is False
+    assert result["returncode"] == 0
+    assert '"height": 429' in result["stdout"]
+
+
+def test_wait_process_streaming_detects_429_in_stderr():
+    """한도 초과는 로그(stderr)에서 잡는다."""
+
+    async def scenario():
+        process = await gdl_executor.start_process(
+            [
+                sys.executable,
+                "-c",
+                "import sys, time;"
+                " print('[deviantart][error] HTTP 429 Too Many Requests', file=sys.stderr);"
+                " sys.stderr.flush(); time.sleep(30)",
+            ]
+        )
+        return await gdl_executor.wait_process_streaming(
+            process, timeout=25, rate_limit_probe=gdl_executor.is_rate_limit_text
+        )
+
+    result = asyncio.run(scenario())
+    assert result["rate_limited"] is True
+    assert "429" in result["stderr"]
+
+
 def test_expected_item_count_uses_previous_run(local_client):
     source_id = make_source(local_client, name="진행률 소스")
     assert server._expected_item_count(source_id) == 0

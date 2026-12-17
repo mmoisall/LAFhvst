@@ -1047,6 +1047,11 @@ async def wait_process_streaming(
     `on_line` 은 stdout 줄 단위 진행 콜백(다운로드/건너뜀 집계용)이다.
     stderr 는 오류 로그라 집계 대상이 아니다.
 
+    한도 초과 감지는 **로그(stderr) 줄에만** 건다. stdout 은 파일 경로이거나
+    `-J` 더프 JSON 이라, `"height": 429` 같은 메타데이터 값이 응답 코드 429 로
+    오인되어 실행이 중간에 죽고 프로파일에 쿨다운이 붙는다(2026-12-17 deviantart
+    감사: 2.3초 만에 종료, 요청 4건).
+
     `stall_timeout`(초)을 주면 마지막 출력 이후 그만큼 조용할 때 정체로 보고 끊는다.
     벽시계 상한(`timeout`)만으로는 "느리지만 진행 중"과 "연결이 붙은 채 멈춤"이
     구분되지 않아, 신규 0건인 실행이 상한을 다 채울 때까지 매달린다.
@@ -1055,7 +1060,7 @@ async def wait_process_streaming(
     stderr_lines: list[str] = []
     state = {"rate_limited": False, "stalled": False, "last_activity": time.monotonic()}
 
-    async def _read(stream, sink, progress: bool = False):
+    async def _read(stream, sink, progress: bool = False, probe: bool = False):
         if stream is None:
             return
         while True:
@@ -1073,7 +1078,8 @@ async def wait_process_streaming(
                     on_line(text)
                 except Exception:  # 진행 콜백 실패가 수집을 막지 않도록
                     pass
-            if rate_limit_probe and not state["rate_limited"] and rate_limit_probe(text):
+            if probe and rate_limit_probe and not state["rate_limited"] \
+                    and rate_limit_probe(text):
                 state["rate_limited"] = True
                 terminate_process_tree(process)
 
@@ -1089,9 +1095,17 @@ async def wait_process_streaming(
                 terminate_process_tree(process)
                 return
 
-    readers = [asyncio.create_task(_read(process.stdout, stdout_lines, progress=True))]
+    # stderr 가 없으면(병합 모드) 로그가 stdout 으로 오므로 그때만 stdout 을 본다.
+    probe_stdout = process.stderr is None
+    readers = [
+        asyncio.create_task(
+            _read(process.stdout, stdout_lines, progress=True, probe=probe_stdout)
+        )
+    ]
     if process.stderr is not None:
-        readers.append(asyncio.create_task(_read(process.stderr, stderr_lines)))
+        readers.append(
+            asyncio.create_task(_read(process.stderr, stderr_lines, probe=True))
+        )
     watchdog = asyncio.create_task(_watch_stall())
     timed_out = False
     try:

@@ -988,6 +988,9 @@ def _remote_manage_allowed(device: dict) -> bool:
 _REMOTE_AUDIT_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 # 페어링/원격 관리는 각자 더 자세한 기록을 남긴다(중복 방지).
 _REMOTE_AUDIT_SKIP_PREFIXES = ("/api/pair/", "/api/remote/")
+# 거부된 원격 작업은 감사 기록이다. 소스 성공 같은 '해결' 신호가 없는 시스템 스코프라
+# 열린 채로 두면 미해결 오류 패널에 영원히 남는다(2026-12-13 거부 9건이 그랬다).
+_REMOTE_AUDIT_DENIED_RESOLUTION = "원격 감사 기록 · 거부된 작업"
 
 
 def _audit_remote_write(method: str, path: str, status_code: int, device: dict) -> None:
@@ -998,8 +1001,9 @@ def _audit_remote_write(method: str, path: str, status_code: int, device: dict) 
     """
     if method not in _REMOTE_AUDIT_METHODS or path.startswith(_REMOTE_AUDIT_SKIP_PREFIXES):
         return
+    denied = status_code >= 400
     error_logger.log(
-        "INFO" if status_code < 400 else "WARN",
+        "WARN" if denied else "INFO",
         "remote",
         "원격 기기 작업 · %s %s · %d · %s(id=%s)"
         % (method, path[:120], status_code, device.get("name") or "-", device.get("id")),
@@ -1012,6 +1016,7 @@ def _audit_remote_write(method: str, path: str, status_code: int, device: dict) 
             "status": status_code,
         },
         dedupe=False,  # 감사 기록은 병합하면 시각이 사라진다.
+        resolution=_REMOTE_AUDIT_DENIED_RESOLUTION if denied else None,
     )
 
 
@@ -5524,6 +5529,9 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
         max_retries = int(config.get("max_retries") if config.get("max_retries") is not None else 2)
         retries = 0
         engine = {}
+        # 앞선 시도의 실패 결과. 마지막 시도가 잠금 때문에 '건너뜀'으로 끝나도
+        # 원인(403 챌린지 등)을 덮지 않도록 여기에 남겨 둔다.
+        previous_failure = None
         while True:
             engine = await gdl_executor.collect_with_failover(
                 source,
@@ -5563,6 +5571,8 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             # (2026-12-17 tumblr - discount-supervillain·naver - shurueder).
             if engine.get("timed_out") or engine.get("stalled"):
                 break
+            if not engine.get("skipped") and engine.get("errors"):
+                previous_failure = engine
             # 프로파일 할당량(rate_limit) 이슈는 재시도 규칙 예외 → 즉시 종료(쿨다운 학습)
             kind = error_logger.classify_category(engine.get("errors"))
             if kind in ("rate_limit", "short_rate") or retries >= max_retries:
@@ -5584,46 +5594,54 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             await asyncio.sleep(max(0.0, retry_delay))
         engine["retries"] = retries
 
+        locked_resume_at = None
         if engine.get("skipped"):
-            # 쿠키 없이 돌리지 않고 건너뛴 경우: 실패로 기록하지 않는다(로그 폭증 방지).
             locked = engine.get("locked") or {}
-            # 시도 시각/다음 재시도를 남기지 않으면 스케줄러가 30초 틱마다 같은 소스를
-            # 다시 집어 든다(잠금 프로필 = 하루 2,880회 헛시도).
-            await asyncio.to_thread(_db_mark_skipped, source_id, locked.get("resume_at"))
-            await asyncio.to_thread(
-                _db_record_run,
-                source_id,
-                source,
-                models.RUN_STATUS_SKIPPED,
-                started_at,
-                attempts=engine.get("attempts") or 0,
-                profile_id=profile_id,
-                reason=engine.get("skip_reason") or "프로필 잠금",
-            )
-            await asyncio.to_thread(
-                error_logger.log,
-                "WARN",
-                "auth",
-                "수집 건너뜀 · 프로필 잠금 상태입니다(재로그인하면 즉시 해제, 또는 잠금 해제 시각 이후 자동 재시도).",
-                source_id=source_id,
-                profile_id=profile_id,
-                folder_id=source.get("folder_id"),
-                scope="source",
-                context={
+            if previous_failure is not None:
+                # 앞선 시도가 실제로 실패했는데(403 챌린지 등) 이어지는 시도가 잠금 때문에
+                # 건너뛰었다. '건너뜀'으로 덮으면 원인이 사라지고 소스가 정상처럼 보이므로,
+                # 마지막 실패를 실패로 남기고 다음 시도만 잠금 해제 시각으로 미룬다.
+                engine = previous_failure
+                locked_resume_at = locked.get("resume_at")
+            else:
+                # 쿠키 없이 돌리지 않고 건너뛴 경우: 실패로 기록하지 않는다(로그 폭증 방지).
+                # 시도 시각/다음 재시도를 남기지 않으면 스케줄러가 30초 틱마다 같은 소스를
+                # 다시 집어 든다(잠금 프로필 = 하루 2,880회 헛시도).
+                await asyncio.to_thread(_db_mark_skipped, source_id, locked.get("resume_at"))
+                await asyncio.to_thread(
+                    _db_record_run,
+                    source_id,
+                    source,
+                    models.RUN_STATUS_SKIPPED,
+                    started_at,
+                    attempts=engine.get("attempts") or 0,
+                    profile_id=profile_id,
+                    reason=engine.get("skip_reason") or "프로필 잠금",
+                )
+                await asyncio.to_thread(
+                    error_logger.log,
+                    "WARN",
+                    "auth",
+                    "수집 건너뜀 · 프로필 잠금 상태입니다(재로그인하면 즉시 해제, 또는 잠금 해제 시각 이후 자동 재시도).",
+                    source_id=source_id,
+                    profile_id=profile_id,
+                    folder_id=source.get("folder_id"),
+                    scope="source",
+                    context={
+                        "skip_reason": engine.get("skip_reason"),
+                        "resume_at": locked.get("resume_at"),
+                        "members": locked.get("members"),
+                    },
+                    merge_open=True,
+                )
+                return {
+                    "id": source_id,
+                    "name": source.get("name"),
+                    "status": "skipped",
                     "skip_reason": engine.get("skip_reason"),
                     "resume_at": locked.get("resume_at"),
-                    "members": locked.get("members"),
-                },
-                merge_open=True,
-            )
-            return {
-                "id": source_id,
-                "name": source.get("name"),
-                "status": "skipped",
-                "skip_reason": engine.get("skip_reason"),
-                "resume_at": locked.get("resume_at"),
-                "directory": directory,
-            }
+                    "directory": directory,
+                }
 
         if engine.get("cancelled"):
             await asyncio.to_thread(
@@ -5827,6 +5845,10 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             reason=error_logger.summarize_errors(engine.get("errors")),
         )
         await asyncio.to_thread(_db_note_backoff, source_id, failure_category)
+        if locked_resume_at:
+            # 마지막 시도는 잠금 때문에 건너뛰었으므로, 다음 시도는 백오프가 아니라 잠금
+            # 해제 시각에 맞춘다(잠금 중 재시도는 헛시도만 쌓는다).
+            await asyncio.to_thread(_db_mark_skipped, source_id, locked_resume_at)
         # 원인별 ERROR 행은 mark_source_failure 가 이미 남겼다. 같은 실패를 ERROR 로
         # 한 번 더 쌓으면 오류 패널 숫자가 2배가 되므로, 실행 요약은 INFO(경과)로 남긴다.
         await asyncio.to_thread(
