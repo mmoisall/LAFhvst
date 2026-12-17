@@ -9,6 +9,7 @@
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -67,6 +68,83 @@ def test_streaming_keeps_running_while_output_flows():
     assert result["stalled"] is False
     assert result["returncode"] == 0
     assert result["stdout"].count("# item") == 6
+
+
+def test_streaming_keeps_silent_but_busy_process_alive(monkeypatch):
+    """출력은 없어도 요청이 나가는 프로세스는 정체가 아니다.
+
+    gallery-dl 은 신규 글이 없으면 아무 줄도 찍지 않으므로, 출력 침묵만으로
+    정체를 판정하면 20분 넘는 정상 실행이 잘린다(2026-12-17 furaffinity).
+    """
+
+    ticks = {"n": 0}
+
+    def fake_io(pid=None):
+        ticks["n"] += 1024
+        return ticks["n"]
+
+    monkeypatch.setattr(gdl_executor, "process_tree_io_total", fake_io)
+
+    async def scenario():
+        process = await gdl_executor.start_process(_quiet_then_silent(30))
+        return await gdl_executor.wait_process_streaming(
+            process, timeout=3, stall_timeout=1.0
+        )
+
+    result = asyncio.run(scenario())
+    assert result["stalled"] is False
+    assert result["timeout"] is True
+    assert ticks["n"] > 0
+
+
+def test_streaming_stalls_when_io_stops_growing(monkeypatch):
+    """출력도 없고 I/O 누적도 그대로면 정체로 끊는다."""
+
+    monkeypatch.setattr(gdl_executor, "process_tree_io_total", lambda pid=None: 4096)
+    started = time.monotonic()
+
+    async def scenario():
+        process = await gdl_executor.start_process(_quiet_then_silent(30))
+        return await gdl_executor.wait_process_streaming(process, stall_timeout=1.0)
+
+    result = asyncio.run(scenario())
+    assert result["stalled"] is True
+    assert time.monotonic() - started < 15
+
+
+def test_process_io_total_reads_counters():
+    assert gdl_executor.process_io_total(None) is None
+    assert gdl_executor.process_io_total(999999) is None
+    own = gdl_executor.process_io_total(os.getpid())
+    if own is not None:  # 판독기를 못 만드는 플랫폼에서는 세지 않는다
+        assert own > 0
+
+
+def test_process_tree_io_total_sees_child_work(tmp_path):
+    """자식이 일해도 트리 합계로 활동이 보인다(venv 런처는 I/O 0)."""
+    target = tmp_path / "payload.bin"
+    script = (
+        "import time\n"
+        "time.sleep(1.0)\n"
+        "open(r'%s', 'wb').write(b'x' * 200000)\n"
+        "time.sleep(2.5)\n" % target
+    )
+    process = subprocess.Popen([sys.executable, "-c", script])
+    try:
+        before = gdl_executor.process_tree_io_total(process.pid)
+        assert before is not None
+        grown = False
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            time.sleep(0.3)
+            now = gdl_executor.process_tree_io_total(process.pid)
+            if now is not None and now > before:
+                grown = True
+                break
+        assert grown, "자식이 파일을 썼는데도 활동이 늘지 않았다"
+    finally:
+        process.kill()
+        process.wait()
 
 
 def test_child_env_makes_progress_streaming():

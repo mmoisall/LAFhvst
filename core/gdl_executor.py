@@ -1033,6 +1033,160 @@ def _clearance_message(prefix: str, result: dict | None) -> str:
 
 
 
+# 정체 판정에서 "출력 없음"만 보면 정상 실행을 끊는다. gallery-dl 은 신규 글이
+# 없으면 목록·게시물을 훑기만 하고 아무 줄도 찍지 않는다. 실측(2026-12-17):
+# furaffinity - knifedragon 정상 실행 38분, lightspirit 69분이 조용했고,
+# 20분 침묵을 정체로 본 감시가 furaffinity 4건·naverwebtoon 3건을 잘랐다.
+# 요청이 나가는 동안에는 커널 I/O 카운터가 늘어나므로 그 증가를 활동으로 친다.
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_io_reader = None
+
+
+def _make_io_reader():
+    """프로세스 I/O 누적 바이트 판독기를 만든다."""
+    import ctypes
+
+    if os.name == "nt":
+        from ctypes import wintypes
+
+        class _IO_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_ulonglong),
+                ("WriteOperationCount", ctypes.c_ulonglong),
+                ("OtherOperationCount", ctypes.c_ulonglong),
+                ("ReadTransferCount", ctypes.c_ulonglong),
+                ("WriteTransferCount", ctypes.c_ulonglong),
+                ("OtherTransferCount", ctypes.c_ulonglong),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.GetProcessIoCounters.restype = wintypes.BOOL
+        kernel32.GetProcessIoCounters.argtypes = (
+            wintypes.HANDLE,
+            ctypes.POINTER(_IO_COUNTERS),
+        )
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+        def read_total(pid: int):
+            handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return None
+            try:
+                counters = _IO_COUNTERS()
+                if not kernel32.GetProcessIoCounters(handle, ctypes.byref(counters)):
+                    return None
+                return (
+                    counters.ReadTransferCount
+                    + counters.WriteTransferCount
+                    + counters.OtherTransferCount
+                )
+            finally:
+                kernel32.CloseHandle(handle)
+
+        return read_total
+
+    def read_total(pid: int):
+        with open("/proc/%d/io" % pid, "r", encoding="ascii") as fh:
+            return sum(
+                int(line.split(":", 1)[1])
+                for line in fh
+                if line.startswith(("rchar:", "wchar:"))
+            )
+
+    return read_total
+
+
+def process_io_total(pid) -> int | None:
+    """프로세스가 지금까지 주고받은 바이트 누적. 읽을 수 없으면 None."""
+    global _io_reader
+    if not pid:
+        return None
+    if _io_reader is None:
+        try:
+            _io_reader = _make_io_reader() or False
+        except Exception:
+            _io_reader = False
+    if not _io_reader:
+        return None
+    try:
+        return _io_reader(int(pid))
+    except Exception:
+        return None
+
+
+def _child_pids(pid: int) -> list[int]:
+    """직계 자식 프로세스 목록. 읽을 수 없으면 빈 목록."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            class _PROCESSENTRY32(ctypes.Structure):
+                _fields_ = [
+                    ("dwSize", wintypes.DWORD),
+                    ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+                    ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", ctypes.c_long),
+                    ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", ctypes.c_char * 260),
+                ]
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+            if snapshot == -1:
+                return []
+            try:
+                entry = _PROCESSENTRY32()
+                entry.dwSize = ctypes.sizeof(_PROCESSENTRY32)
+                found = []
+                ok = kernel32.Process32First(snapshot, ctypes.byref(entry))
+                while ok:
+                    if entry.th32ParentProcessID == pid:
+                        found.append(int(entry.th32ProcessID))
+                    ok = kernel32.Process32Next(snapshot, ctypes.byref(entry))
+                return found
+            finally:
+                kernel32.CloseHandle(snapshot)
+
+        found = []
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                with open("/proc/%s/stat" % name, "r", encoding="ascii") as fh:
+                    fields = fh.read().rsplit(")", 1)[1].split()
+            except OSError:
+                continue
+            if len(fields) > 1 and fields[1] == str(pid):
+                found.append(int(name))
+        return found
+    except Exception:
+        return []
+
+
+def process_tree_io_total(pid, depth: int = 4) -> int | None:
+    """pid 와 그 자손이 주고받은 바이트 합계. 읽을 수 없으면 None.
+
+    Windows 의 가상환경 `python.exe` 는 실제 인터프리터를 자식으로 띄우는
+    런처라, 런처 pid 만 보면 I/O 가 0 으로 남는다(2026-12-17 실측: 런처 증가 0,
+    자식 333KB). 그래서 트리 합계로 활동을 본다.
+    """
+    total = process_io_total(pid)
+    if total is None or depth <= 0:
+        return total
+    for child in _child_pids(int(pid)):
+        sub = process_tree_io_total(child, depth - 1)
+        if sub:
+            total += sub
+    return total
+
+
 async def wait_process_streaming(
     process,
     timeout: int | None = None,
@@ -1052,9 +1206,11 @@ async def wait_process_streaming(
     오인되어 실행이 중간에 죽고 프로파일에 쿨다운이 붙는다(2026-12-17 deviantart
     감사: 2.3초 만에 종료, 요청 4건).
 
-    `stall_timeout`(초)을 주면 마지막 출력 이후 그만큼 조용할 때 정체로 보고 끊는다.
+    `stall_timeout`(초)을 주면 마지막 활동 이후 그만큼 조용할 때 정체로 보고 끊는다.
     벽시계 상한(`timeout`)만으로는 "느리지만 진행 중"과 "연결이 붙은 채 멈춤"이
     구분되지 않아, 신규 0건인 실행이 상한을 다 채울 때까지 매달린다.
+    활동 신호는 출력 줄과 **프로세스 I/O 누적 증가** 둘이다. 출력만 보면 신규 글이
+    없어 조용한 정상 실행을 끊는다(위 `process_io_total` 주석 참조).
     """
     stdout_lines: list[str] = []
     stderr_lines: list[str] = []
@@ -1088,8 +1244,13 @@ async def wait_process_streaming(
         if limit <= 0:
             return
         interval = max(1.0, min(30.0, limit / 4.0))
+        io_before = process_tree_io_total(process.pid)
         while True:
             await asyncio.sleep(interval)
+            io_now = process_tree_io_total(process.pid)
+            if io_now is not None and io_before is not None and io_now > io_before:
+                state["last_activity"] = time.monotonic()
+            io_before = io_now
             if time.monotonic() - state["last_activity"] >= limit:
                 state["stalled"] = True
                 terminate_process_tree(process)
