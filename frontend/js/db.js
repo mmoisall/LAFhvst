@@ -3561,8 +3561,17 @@
         return;
       }
       window.API.altPrune(item.id, "both").then(function (result) {
-        var removed = (result.reports || []).reduce(function (a, r) { return a + (r.removed || 0); }, 0);
-        showToast("대체경로 정리: " + removed + "개 제거", "success");
+        var reports = result.reports || [];
+        var removed = reports.reduce(function (a, r) { return a + (r.removed || 0); }, 0);
+        /* 다른 아이템과 함께 쓰는 폴더는 지우지 않고 건너뛴다(그쪽 파일이 사라지면 안 된다). */
+        var skipped = reports.reduce(function (a, r) {
+          return a + ((r.skipped_targets || []).length);
+        }, 0);
+        showToast(
+          "대체경로 정리: " + removed + "개 제거" +
+            (skipped ? " · 공유 폴더 " + skipped + "곳 건너뜀" : ""),
+          "success"
+        );
       }).catch(function (error) {
         showToast(error.message || "정리 실패", "error");
       });

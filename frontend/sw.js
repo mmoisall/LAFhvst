@@ -114,7 +114,9 @@
 // v101: 확인완료 소스를 휴지통과 같은 방식의 독립 문서(confirmed.html)로 옮긴다.
 //       설정 카드 푸터에 새 탭 링크를 두고, 그 문서의 'DB 위치'는 `./?source=<id>`
 //       딥링크로 DB 탭의 해당 소스를 연다(app.js ?v=102).
-var SHELL_CACHE = "lafhvst-shell-v102";
+// v103: 대체경로 정리가 다른 아이템과 함께 쓰는 폴더를 건너뛴다 — cmb 평탄화 이름도
+//       원본으로 인정해, 정리 후 재동기화가 같은 파일을 다시 만들지 않는다(db.js ?v=122).
+var SHELL_CACHE = "lafhvst-shell-v103";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;

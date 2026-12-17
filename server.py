@@ -2960,6 +2960,36 @@ def _alt_root_dir(kind) -> str:
     return str(SETTINGS.get(key) or "").strip()
 
 
+def _alt_shared_targets(kind) -> set[str]:
+    """여러 아이템이 함께 쓰는 대체경로 대상 폴더.
+
+    상대 경로(``dup``)나 이름이 같은 ``default``, 같은 폴더로 받는 두 소스는 대상이
+    겹친다. prune 은 "원본에 없는 파일"을 지우므로 그런 폴더에서 돌리면 다른 아이템이
+    넣은 파일까지 사라진다. 미리 모아 두고 prune 이 건너뛰게 한다.
+    """
+    root = _alt_root_dir(kind)
+    counts: dict[str, int] = {}
+    session = _session()
+    try:
+        items = [("source", item) for item in models.list_all_sources(session)]
+        for row in models.all_folders_flat(session):
+            folder = models.get_folder(session, row["id"])
+            if folder is not None:
+                items.append(("folder", folder))
+        for item_type, item in items:
+            base = _alt_base_dir(item_type, item)
+            if not base:
+                continue
+            for path in alt_paths.resolve_targets(
+                item.get("config") or {}, base, kind, root
+            ):
+                norm = os.path.normpath(path)
+                counts[norm] = counts.get(norm, 0) + 1
+    finally:
+        session.close()
+    return {path for path, count in counts.items() if count > 1}
+
+
 def _alt_status_for(item_type, item_id) -> dict:
     session = _session()
     try:
@@ -3070,12 +3100,20 @@ async def alt_prune_source(
     finally:
         session.close()
     kinds = ["alt", "cmb"] if kind == "both" else [kind]
-    reports = [
-        await asyncio.to_thread(
-            alt_paths.prune, base, config, k, root_dir=_alt_root_dir(k)
+    reports = []
+    for k in kinds:
+        # 다른 아이템과 겹치는 폴더는 그 아이템 파일을 지우지 않도록 건너뛴다.
+        shared = await asyncio.to_thread(_alt_shared_targets, k)
+        reports.append(
+            await asyncio.to_thread(
+                alt_paths.prune,
+                base,
+                config,
+                k,
+                root_dir=_alt_root_dir(k),
+                skip_targets=shared,
+            )
         )
-        for k in kinds
-    ]
     return {"ok": True, "reports": reports}
 
 

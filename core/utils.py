@@ -164,6 +164,9 @@ THUMBS_DIRNAME = ".laf_gallery_thumbs"
 # 있던 시절의 값이라, 그때 만들어진 폴더가 남아 있어도 원본으로 세지 않도록 함께 둔다.
 THUMBS_DIRNAMES = frozenset({THUMBS_DIRNAME, "laf_gallery_thumbs"})
 EXCLUDED_DIRNAMES = frozenset({METADATA_DIRNAME}) | THUMBS_DIRNAMES
+# OS 가 폴더마다 만드는 메타데이터 파일. 이미지가 아니라 목록에도 안 뜨지만 대체경로
+# 복사는 이미지 여부를 보지 않으므로 여기서 따로 막는다. 소문자로 비교한다.
+EXCLUDED_FILENAMES = frozenset({"thumbs.db", "desktop.ini"})
 
 
 def list_image_files(directory: str, limit: int | None = None) -> list[dict]:

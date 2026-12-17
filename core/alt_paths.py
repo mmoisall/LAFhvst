@@ -107,10 +107,21 @@ def _link_or_copy(src, dst, mode):
 
 
 def _iter_files(root):
+    """대체경로로 넘길 원본 파일 목록.
+
+    점으로 시작하는 폴더·파일은 건너뛴다. 원본 폴더에는 ``.git``·``.trash`` 같은 숨김
+    폴더나 ``.DS_Store`` 가 흔히 섞여 있는데, 이걸 그대로 복사하면 하위 구조를 평탄화
+    하는 cmb 에서 ``.git/config`` 가 ``config`` 로 올라와 목록을 어지럽힌다. 설정이
+    쓰는 ``.metadata``·썸네일 폴더는 EXCLUDED_DIRNAMES 가 따로 막는다.
+    """
     for base, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in utils.EXCLUDED_DIRNAMES]
+        dirs[:] = [
+            d for d in dirs if d not in utils.EXCLUDED_DIRNAMES and not d.startswith(".")
+        ]
         for name in files:
             lowered = name.lower()
+            if name.startswith(".") or lowered in utils.EXCLUDED_FILENAMES:
+                continue
             if lowered.endswith(".part") or lowered.endswith(".json.tmp"):
                 continue
             if lowered.endswith(".json") or lowered.endswith(".yaml") or lowered.endswith(".yml"):
@@ -215,22 +226,52 @@ def sync(base_dir, config, kind, force=False, root_dir=""):
     return report
 
 
-def prune(base_dir, config, kind, root_dir=""):
-    """원본에 없는 대체경로 파일을 제거한다(수동 트리거 전용)."""
+def _cmb_target_names(source_files):
+    """sync 가 cmb 대상 최상위에 만들 수 있는 파일 이름 전체.
+
+    평탄화 충돌은 ``<상위폴더>__이름``, 그래도 겹치면 ``<상위폴더>__1__이름`` 처럼
+    번호가 붙는다. 원본 파일 이름만 모아 두면 이렇게 이름이 바뀐 파일을 "원본에
+    없다"고 오판해 매번 지웠다가 다시 만든다(하드링크가 끊기고 다시 복사된다).
+    """
+    by_name = {}
+    for _path, rel in source_files:
+        name = os.path.basename(rel)
+        parent = os.path.basename(os.path.dirname(rel)) or "root"
+        by_name.setdefault(name, []).append(utils.sanitize_component(parent, 40))
+    owned = set(by_name)
+    for name, prefixes in by_name.items():
+        # 번호 상한: 같은 이름을 가진 원본 파일 수를 넘을 수 없다.
+        limit = len(prefixes)
+        for prefix in prefixes:
+            owned.add(prefix + "__" + name)
+            for number in range(1, limit):
+                owned.add("%s__%d__%s" % (prefix, number, name))
+    return owned
+
+
+def prune(base_dir, config, kind, root_dir="", skip_targets=None):
+    """원본에 없는 대체경로 파일을 제거한다(수동 트리거 전용).
+
+    ``skip_targets`` 는 다른 아이템과 함께 쓰는 폴더다. 상대 경로(``dup``)나 이름이
+    같은 ``default`` 는 아이템마다 같은 폴더로 모이므로, 그런 폴더에서 "원본에 없는
+    파일"을 지우면 다른 아이템이 넣은 파일까지 사라진다. 건드리지 않고 보고만 한다.
+    """
     config = config or {}
     targets = resolve_targets(config, base_dir, kind, root_dir)
-    report = {"kind": kind, "removed": 0, "errors": []}
+    skip = {os.path.normpath(str(path)) for path in (skip_targets or [])}
+    report = {"kind": kind, "removed": 0, "skipped_targets": [], "errors": []}
     if not os.path.isdir(base_dir):
         report["errors"].append("원본 폴더가 없습니다.")
         return report
-    source_names = set()
+    source_files = list(_iter_files(base_dir))
     if kind == "cmb":
-        for _path, rel in _iter_files(base_dir):
-            source_names.add(os.path.basename(rel))
+        source_names = _cmb_target_names(source_files)
     else:
-        for _path, rel in _iter_files(base_dir):
-            source_names.add(rel.lower())
+        source_names = {rel.lower() for _path, rel in source_files}
     for target in targets:
+        if os.path.normpath(target) in skip:
+            report["skipped_targets"].append(target)
+            continue
         if not os.path.isdir(target):
             continue
         for path, rel in _iter_files(target):
