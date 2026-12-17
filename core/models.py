@@ -2040,9 +2040,23 @@ def update_source(session, source_id, payload: dict) -> dict | None:
 
 
 def delete_source(session, source_id) -> bool:
+    """소스를 지우고, 그 소유 이력의 소유만 끊는다(행은 남긴다).
+
+    SQLite 는 AUTOINCREMENT 없이 rowid 를 ``max(id)+1`` 로 다시 준다. 그래서 삭제한
+    소스의 ``run_history`` 행이 ``source_id`` 를 단 채 남으면, 나중에 같은 번호를 받은
+    **다른** 소스가 그 실행 이력을 물려받는다(12-14 에 삭제한 소스의 157개 기록이
+    새로 만든 소스 #275 에 그대로 붙었다). ``post_index`` 가 ``ON DELETE SET NULL``
+    로 소유를 끊는 것과 같은 규칙을 이력에도 적용한다 — ``site``/``name`` 스냅샷이
+    남으므로 타임라인·추이는 그대로 보인다.
+    """
     source = session.get(Source, source_id)
     if source is None:
         return False
+    session.execute(
+        update(RunHistory)
+        .where(RunHistory.source_id == int(source_id))
+        .values(source_id=None)
+    )
     session.delete(source)
     session.commit()
     return True

@@ -5661,6 +5661,9 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
                 source,
                 models.RUN_STATUS_CANCELLED,
                 started_at,
+                # 취소해도 그때까지 받은 파일은 디스크에 있다. 0 으로 적으면 실행별
+                # 신규 합계가 실제 파일 수와 어긋난다(전에는 29개가 0 으로 남았다).
+                new_files=int(engine.get("usage_delta") or 0),
                 attempts=engine.get("attempts") or 0,
                 profile_id=profile_id,
                 reason="사용자 정지",
@@ -5840,6 +5843,9 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             source,
             models.RUN_STATUS_ERROR,
             started_at,
+            # 실패해도 도중에 받은 파일은 남는다. 0 으로 적으면 그 실행이 아무것도
+            # 받지 않은 것처럼 보인다(차단으로 끊긴 디시 실행이 그랬다).
+            new_files=int(engine.get("usage_delta") or 0),
             attempts=engine.get("attempts") or 0,
             profile_id=(engine.get("profile") or {}).get("id") or profile_id,
             reason=error_logger.summarize_errors(engine.get("errors")),

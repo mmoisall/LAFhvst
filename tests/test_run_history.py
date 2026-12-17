@@ -96,6 +96,63 @@ def test_trend_prefers_history_once_a_run_exists():
         session.close()
 
 
+def test_deleting_a_source_detaches_its_run_history():
+    """삭제한 소스의 이력이 같은 번호를 받은 새 소스에 붙으면 안 된다.
+
+    SQLite 는 AUTOINCREMENT 없이 rowid 를 ``max(id)+1`` 로 다시 준다. 12-14 에 소스
+    #275 를 지우고 같은 번호로 다시 만들자, 삭제 전 실행(157개 기록)이 새 소스 이력으로
+    보였다. 이력 행은 남기되 소유만 끊는다(타임라인·추이는 ``name``/``site`` 스냅샷).
+    """
+    session = _session()
+    try:
+        _clear(session)
+        source = models.Source(
+            name="삭제될 소스",
+            site="twitter",
+            key="gone",
+            url="https://example.invalid/gone",
+        )
+        session.add(source)
+        session.commit()
+        source_id = source.id
+        models.record_run(
+            session,
+            source_id,
+            name="삭제될 소스",
+            site="twitter",
+            new_files=5,
+            started_at=datetime.now(),
+        )
+        models.record_run(
+            session,
+            source_id,
+            name="삭제될 소스",
+            site="twitter",
+            new_files=3,
+            started_at=datetime.now(),
+        )
+        assert len(models.list_runs(session, limit=10, source_id=source_id)) == 2
+
+        assert models.delete_source(session, source_id) is True
+
+        # 같은 번호를 다시 받은 소스(있다면)는 이 이력을 보지 못한다.
+        assert models.list_runs(session, limit=10, source_id=source_id) == []
+        detached = (
+            session.execute(
+                models.select(models.RunHistory).where(
+                    models.RunHistory.source_id.is_(None)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(detached) == 2, "이력 행은 남아야 한다(추이·타임라인의 근거)"
+        assert {row.new_files for row in detached} == {3, 5}
+        assert {row.name for row in detached} == {"삭제될 소스"}
+    finally:
+        session.close()
+
+
 def test_home_activity_merges_runs_and_missing_posts(local_client):
     session = _session()
     try:

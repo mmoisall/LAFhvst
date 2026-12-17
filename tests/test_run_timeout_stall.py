@@ -165,6 +165,66 @@ STALL_ENGINE = {
 }
 
 
+CANCEL_ENGINE = {
+    "ok": False,
+    "cancelled": True,
+    "returncode": None,
+    "errors": [],
+    "rate_limited": False,
+    "profile": None,
+    "attempts": 1,
+    "failovers": [],
+    "usage_delta": 4,
+}
+
+
+def test_cancelled_run_records_the_files_it_already_took(
+    local_client, tmp_path, monkeypatch
+):
+    """정지해도 그때까지 받은 파일은 이미 디스크에 있다.
+
+    전에는 취소 실행이 ``new_files`` 를 아예 쓰지 않아(0) 실행별 신규 합계가 실제
+    파일 수와 어긋났다. 취소는 실패가 아니므로 상태는 cancelled 그대로 둔다.
+    """
+    source_id = _make_source(local_client, "cancel-history")
+    _patch_run(monkeypatch, tmp_path, CANCEL_ENGINE)
+
+    result = asyncio.run(server._collect_source(source_id, FAST_RUN))
+
+    assert result["status"] == "cancelled"
+    runs = _runs(source_id)
+    assert runs and runs[0]["status"] == models.RUN_STATUS_CANCELLED
+    assert runs[0]["new_files"] == 4
+
+
+def test_failed_run_records_the_files_it_already_took(
+    local_client, tmp_path, monkeypatch
+):
+    """실패로 끝난 실행도 도중에 받은 파일은 남는다(0 으로 덮지 않는다)."""
+    source_id = _make_source(local_client, "error-history")
+    _patch_run(
+        monkeypatch,
+        tmp_path,
+        {
+            "ok": False,
+            "cancelled": False,
+            "returncode": 1,
+            "errors": [{"code": "429", "message": "429 Too Many Requests"}],
+            "rate_limited": True,
+            "profile": None,
+            "attempts": 1,
+            "failovers": [],
+            "usage_delta": 2,
+        },
+    )
+
+    asyncio.run(server._collect_source(source_id, FAST_RUN))
+
+    runs = _runs(source_id)
+    assert runs and runs[0]["status"] == models.RUN_STATUS_ERROR
+    assert runs[0]["new_files"] == 2
+
+
 def test_wall_clock_timeout_is_not_retried(local_client, tmp_path, monkeypatch):
     """상한 초과는 재시도하지 않는다(전에는 회차마다 상한을 새로 줘 6시간을 태웠다)."""
     source_id = _make_source(local_client, "timeout-no-retry")
