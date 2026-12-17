@@ -826,6 +826,14 @@
               <input type="number" id="itemTimeoutInput" value="30" min="0" step="1">
             </label>
             <label class="setting-row">
+              <span class="label-help">수집 상한 (분)<span class="help-icon" role="button" tabindex="0" data-help="수집 1회가 이 시간을 넘기면 끊습니다. 응답이 끊기지 않는 연결 하나에 런 전체가 매달리는 것을 막습니다. 끊긴 실행은 실패가 아니라 '미완료'로 기록되고 재시도하지 않습니다. 0 이면 무제한.">?</span></span>
+              <input type="number" id="itemRunTimeoutInput" value="120" min="0" step="1">
+            </label>
+            <label class="setting-row">
+              <span class="label-help">정체 상한 (분)<span class="help-icon" role="button" tabindex="0" data-help="마지막 출력 이후 이만큼 조용하면 '멈춘 것'으로 보고 끊습니다. 수집 상한만으로는 느린 수집과 죽은 연결이 구분되지 않습니다. 0 이면 끕니다.">?</span></span>
+              <input type="number" id="itemStallTimeoutInput" value="20" min="0" step="1">
+            </label>
+            <label class="setting-row">
               <span class="label-help">limit-rate<span class="help-icon" role="button" tabindex="0" data-help="최대 다운로드 속도(예: 500k, 2.5M). 비우면 제한 없음.">?</span></span>
               <input type="text" id="itemLimitRateInput" placeholder="500k">
             </label>
@@ -1659,7 +1667,7 @@
   <script src="js/update.js?v=84"></script>
   <script src="js/remote.js?v=84"></script>
   <script src="js/install.js?v=84"></script>
-  <script src="js/app.js?v=102"></script>
+  <script src="js/app.js?v=103"></script>
   <script>
     // PWA: 보안 컨텍스트(https/localhost)에서만 등록된다.
     // 릴레이 서브패스(`/h/<host_id>/`)에서는 그 하위에서 등록해 스코프를 맞춘다.

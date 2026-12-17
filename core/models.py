@@ -1128,9 +1128,11 @@ def item_gdl_defaults() -> dict:
     result["retries"] = _num("itemRetries")
     result["timeout"] = _num("itemTimeout")
     # 벽시계 상한(분). http-timeout 은 소켓 단위라 응답이 끊기지 않는 연결 하나에
-    # 런 전체가 매달릴 수 있다(2026-12-12 93분 정지). 0/빈값이면 무제한.
+    # 런 전체가 매달릴 수 있다(2026-12-12 93분 정지). 미설정이면 120, 0 이하를
+    # 명시하면 무제한. (예전에는 0 을 줘도 120 으로 덮어써 주석과 동작이 달랐다.)
     run_timeout = _num("itemRunTimeoutMinutes")
-    result["run_timeout"] = run_timeout if run_timeout and run_timeout > 0 else 120.0
+    run_timeout = 120.0 if run_timeout is None else run_timeout
+    result["run_timeout"] = run_timeout if run_timeout > 0 else None
     # 출력이 이만큼 끊기면 '정체'로 보고 중단한다(분). 벽시계 상한만으로는 느린 수집과
     # 멈춘 연결을 구분하지 못해, 신규 0건인 실행이 상한만큼(재시도 포함 6시간) 매달렸다
     # (2026-12-17 tumblr - discount-supervillain, naver - shurueder).

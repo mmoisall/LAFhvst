@@ -8,6 +8,7 @@
 
 import asyncio
 import json
+import os
 import sys
 import time
 
@@ -249,3 +250,38 @@ def test_stall_timeout_default_and_off_switch(local_client):
 
     models.update_app_settings({"itemStallTimeoutMinutes": 0})
     assert models.item_gdl_defaults()["stall_timeout"] is None
+
+
+def test_run_timeout_zero_means_unlimited(local_client):
+    """0 은 '무제한'이다(예전에는 0 을 줘도 120 으로 덮어써 주석과 동작이 달랐다)."""
+    try:
+        models.update_app_settings({"itemRunTimeoutMinutes": None})
+        assert models.item_gdl_defaults()["run_timeout"] == 120.0
+
+        models.update_app_settings({"itemRunTimeoutMinutes": 0})
+        assert models.item_gdl_defaults()["run_timeout"] is None
+
+        models.update_app_settings({"itemRunTimeoutMinutes": 45})
+        assert models.item_gdl_defaults()["run_timeout"] == 45.0
+    finally:
+        models.update_app_settings(
+            {"itemRunTimeoutMinutes": 120, "itemStallTimeoutMinutes": None}
+        )
+
+
+def test_settings_screen_exposes_both_caps():
+    """상한 두 개는 설정 화면에서 바꿀 수 있어야 한다(저장 경로까지 함께)."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "frontend", "index.html"), encoding="utf-8") as fh:
+        html = fh.read()
+    assert 'id="itemRunTimeoutInput"' in html
+    assert 'id="itemStallTimeoutInput"' in html
+
+    with open(
+        os.path.join(root, "frontend", "js", "app.js"), encoding="utf-8"
+    ) as fh:
+        script = fh.read()
+    assert 'itemRunTimeoutMinutes: minutes("itemRunTimeoutInput"' in script
+    assert 'itemStallTimeoutMinutes: minutes("itemStallTimeoutInput"' in script
+    # 0 이 '무제한/끔'이므로 `|| 기본값` 으로 뭉뚱그리면 값이 사라진다.
+    assert "function minutes(id, fallback)" in script

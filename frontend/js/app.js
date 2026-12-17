@@ -166,6 +166,8 @@
       setVal("itemSleepReqMaxInput", settings.itemSleepRequestMax);
       setVal("itemRetriesInput", settings.itemRetries);
       setVal("itemTimeoutInput", settings.itemTimeout);
+      setVal("itemRunTimeoutInput", settings.itemRunTimeoutMinutes);
+      setVal("itemStallTimeoutInput", settings.itemStallTimeoutMinutes);
       setVal("itemLimitRateInput", settings.itemLimitRate);
       var itemYaml = document.getElementById("itemMetadataYamlToggle");
       if (itemYaml) {
@@ -351,6 +353,13 @@
     var offsetBuffer = document.getElementById("offsetBufferInput");
     var maxConcurrency = document.getElementById("maxConcurrencyInput");
     var schedulerEnabled = document.getElementById("schedulerEnabledToggle");
+    // 상한 값은 0 이 '무제한/끔'이라는 뜻이라 `|| 기본값` 으로 뭉뚱그리면 0 이 사라진다.
+    // 비어 있을 때만 기본값을 쓴다.
+    function minutes(id, fallback) {
+      var el = document.getElementById(id);
+      var value = el ? parseFloat(el.value) : NaN;
+      return isNaN(value) ? fallback : Math.max(0, value);
+    }
     var argsRaw = document.getElementById("itemConfigArgs")
       ? document.getElementById("itemConfigArgs").value : "";
     var argsList = argsRaw.split(/[\n,]/).map(function (token) {
@@ -373,6 +382,8 @@
       itemSleepRequestMax: parseFloat((document.getElementById("itemSleepReqMaxInput") || {}).value) || 8,
       itemRetries: parseInt((document.getElementById("itemRetriesInput") || {}).value, 10) || 0,
       itemTimeout: parseFloat((document.getElementById("itemTimeoutInput") || {}).value) || 30,
+      itemRunTimeoutMinutes: minutes("itemRunTimeoutInput", 120),
+      itemStallTimeoutMinutes: minutes("itemStallTimeoutInput", 20),
       itemLimitRate: (document.getElementById("itemLimitRateInput") || {}).value || "",
       itemMetadataYaml: document.getElementById("itemMetadataYamlToggle")
         ? document.getElementById("itemMetadataYamlToggle").checked : false,
