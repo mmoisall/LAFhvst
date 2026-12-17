@@ -834,6 +834,20 @@ async def start_process(command: list[str], cwd: str | None = None, env: dict | 
     )
 
 
+def child_env(extra: dict | None = None) -> dict:
+    """자식 프로세스 환경.
+
+    stdout 이 파이프면 파이썬은 블록 버퍼링(8KB)이라 진행 줄이 한참 뒤에 몰려
+    도착하거나 프로세스가 끝날 때까지 나오지 않는다. 그러면 진행률도, 마지막
+    출력 이후 경과로 판정하는 정체 감지도 쓸 수 없다.
+    """
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
+    if extra:
+        env.update(extra)
+    return env
+
+
 async def wait_process(process, timeout: int | None = None) -> dict:
     try:
         if timeout:
@@ -1020,7 +1034,11 @@ def _clearance_message(prefix: str, result: dict | None) -> str:
 
 
 async def wait_process_streaming(
-    process, timeout: int | None = None, rate_limit_probe=None, on_line=None
+    process,
+    timeout: int | None = None,
+    rate_limit_probe=None,
+    on_line=None,
+    stall_timeout: float | None = None,
 ) -> dict:
     """stdout/stderr를 한 줄씩 읽으며 진행 중 한도 초과(Code 88)를 조기 감지한다.
 
@@ -1028,10 +1046,14 @@ async def wait_process_streaming(
     수집된 출력으로 gallery-dl 결과를 파싱한다.
     `on_line` 은 stdout 줄 단위 진행 콜백(다운로드/건너뜀 집계용)이다.
     stderr 는 오류 로그라 집계 대상이 아니다.
+
+    `stall_timeout`(초)을 주면 마지막 출력 이후 그만큼 조용할 때 정체로 보고 끊는다.
+    벽시계 상한(`timeout`)만으로는 "느리지만 진행 중"과 "연결이 붙은 채 멈춤"이
+    구분되지 않아, 신규 0건인 실행이 상한을 다 채울 때까지 매달린다.
     """
     stdout_lines: list[str] = []
     stderr_lines: list[str] = []
-    state = {"rate_limited": False}
+    state = {"rate_limited": False, "stalled": False, "last_activity": time.monotonic()}
 
     async def _read(stream, sink, progress: bool = False):
         if stream is None:
@@ -1043,6 +1065,7 @@ async def wait_process_streaming(
                 break
             if not raw:
                 break
+            state["last_activity"] = time.monotonic()
             text = raw.decode("utf-8", "replace")
             sink.append(text)
             if progress and on_line is not None:
@@ -1054,9 +1077,22 @@ async def wait_process_streaming(
                 state["rate_limited"] = True
                 terminate_process_tree(process)
 
+    async def _watch_stall():
+        limit = float(stall_timeout or 0)
+        if limit <= 0:
+            return
+        interval = max(1.0, min(30.0, limit / 4.0))
+        while True:
+            await asyncio.sleep(interval)
+            if time.monotonic() - state["last_activity"] >= limit:
+                state["stalled"] = True
+                terminate_process_tree(process)
+                return
+
     readers = [asyncio.create_task(_read(process.stdout, stdout_lines, progress=True))]
     if process.stderr is not None:
         readers.append(asyncio.create_task(_read(process.stderr, stderr_lines)))
+    watchdog = asyncio.create_task(_watch_stall())
     timed_out = False
     try:
         if timeout:
@@ -1066,10 +1102,13 @@ async def wait_process_streaming(
     except asyncio.TimeoutError:
         timed_out = True
         terminate_process_tree(process)
+    finally:
+        watchdog.cancel()
     await process.wait()
     return {
         "returncode": process.returncode,
         "timeout": timed_out,
+        "stalled": bool(state["stalled"]),
         "rate_limited": state["rate_limited"],
         "stdout": "".join(stdout_lines),
         "stderr": "".join(stderr_lines),
@@ -1661,6 +1700,7 @@ async def collect_with_failover(
     on_line=None,
     log_info=None,
     run_timeout: float | None = None,
+    stall_timeout: float | None = None,
     max_pages: int | None = None,
 ) -> dict:
     """단일 소스 수집을 프로파일 로테이션과 유기적 한도 학습 루프로 감싼다.
@@ -1669,6 +1709,7 @@ async def collect_with_failover(
     - 학습된 처리량 기반 선제적 페이싱(--sleep-request).
     - Code 88/429: 신뢰도 기반 EMA 한도 하향 + 관측 기반 쿨다운 + 즉시 우회.
     - 성공: 처리량/회복 시간/한도를 유기적으로 갱신.
+    - `run_timeout`/`stall_timeout` 으로 끊긴 실행은 실패가 아니라 미완료로 알린다.
     """
     await asyncio.to_thread(utils.ensure_dir, directory)
     before_count = await asyncio.to_thread(utils.count_directory_files, directory, False)
@@ -1676,6 +1717,9 @@ async def collect_with_failover(
     attempts = 0
     last_errors: list[dict] = []
     last_result: dict = {}
+    # 시도가 스트리밍 단계까지 못 가고 끝날 수 있다(프로필 잠금 등). 그때도
+    # 반환 dict 의 usage_delta 를 읽을 수 있도록 여기서 초기화한다.
+    usage_delta = 0
     group = await asyncio.to_thread(_db_group, group_id) if group_id else None
     clearance_checked = False
     challenge_refreshed = False
@@ -1790,7 +1834,7 @@ async def collect_with_failover(
             )
             started_at = _now()
             started_monotonic = time.monotonic()
-            process = await start_process(command)
+            process = await start_process(command, env=child_env())
             if cancel_token is not None:
                 cancel_token.bind(process)
             if on_started is not None:
@@ -1801,6 +1845,7 @@ async def collect_with_failover(
                     timeout=run_timeout,
                     rate_limit_probe=is_rate_limit_text,
                     on_line=on_line,
+                    stall_timeout=stall_timeout,
                 )
             finally:
                 if cancel_token is not None:
@@ -1925,13 +1970,28 @@ async def collect_with_failover(
             if held is not None:
                 held.release()
 
+    timed_out = bool(last_result.get("timeout"))
+    stalled = bool(last_result.get("stalled"))
+    # 상한·정체로 끊긴 실행은 실패가 아니라 '미완료'다. 다만 차단·인증 오류가 함께
+    # 남았다면 그게 실제 원인이므로 실패로 기록되게 둔다(incomplete 를 세우지 않는다).
+    incomplete = False
     if not last_errors:
-        if last_result.get("timeout"):
+        if timed_out:
+            incomplete = True
             last_errors = [
                 {
                     "code": None,
                     "message": "벽시계 제한 시간 초과로 수집을 중단했습니다(%.0f분)."
                     % max(1.0, float(run_timeout or 0) / 60.0),
+                }
+            ]
+        elif stalled:
+            incomplete = True
+            last_errors = [
+                {
+                    "code": None,
+                    "message": "출력이 %.0f분간 없어 수집을 중단했습니다(정체)."
+                    % max(1.0, float(stall_timeout or 0) / 60.0),
                 }
             ]
         else:
@@ -1948,7 +2008,10 @@ async def collect_with_failover(
         "profile": failovers[-1] if failovers else None,
         "attempts": attempts,
         "failovers": failovers,
-        "usage_delta": 0,
+        "timed_out": timed_out,
+        "stalled": stalled,
+        "incomplete": incomplete,
+        "usage_delta": int(usage_delta or 0),
     }
 
 

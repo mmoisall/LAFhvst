@@ -1131,6 +1131,13 @@ def item_gdl_defaults() -> dict:
     # 런 전체가 매달릴 수 있다(2026-12-12 93분 정지). 0/빈값이면 무제한.
     run_timeout = _num("itemRunTimeoutMinutes")
     result["run_timeout"] = run_timeout if run_timeout and run_timeout > 0 else 120.0
+    # 출력이 이만큼 끊기면 '정체'로 보고 중단한다(분). 벽시계 상한만으로는 느린 수집과
+    # 멈춘 연결을 구분하지 못해, 신규 0건인 실행이 상한만큼(재시도 포함 6시간) 매달렸다
+    # (2026-12-17 tumblr - discount-supervillain, naver - shurueder).
+    # 미설정이면 20분, 0 이하를 명시하면 끈다.
+    stall = _num("itemStallTimeoutMinutes")
+    stall = 20.0 if stall is None else stall
+    result["stall_timeout"] = stall if stall > 0 else None
     result["limit_rate"] = stored.get("itemLimitRate") or None
     if stored.get("itemDateBasis"):
         result["date_basis"] = str(stored.get("itemDateBasis"))
@@ -2256,6 +2263,24 @@ def mark_run_cancelled(session, source_id, when=None) -> dict | None:
 
     취소 분기가 `run_status` 를 그대로 두면 UI 는 앱을 재시작할 때까지 그 소스를
     "수집 중"으로 표시한다(`reset_running_status` 가 기동 시에만 고친다).
+    """
+    source = session.get(Source, source_id)
+    if source is None:
+        return None
+    source.last_attempt_at = when or _now()
+    if source.run_status == "running":
+        source.run_status = "idle"
+    session.commit()
+    session.refresh(source)
+    return source_to_dict(session, source)
+
+
+def mark_run_incomplete(session, source_id, when=None) -> dict | None:
+    """상한·정체로 끊긴 런을 종료 상태로 정리한다(실패로 적지 않는다).
+
+    `run_status` 를 남기면 UI 가 재시작 전까지 "수집 중"으로 표시하고,
+    실패로 적으면 오류 패널·백오프·알림이 사이트 고장과 똑같이 붙는다.
+    시도 시각만 갱신해 다음 주기가 정상 간격으로 다시 잡게 한다.
     """
     source = session.get(Source, source_id)
     if source is None:
@@ -5095,6 +5120,9 @@ RUN_STATUS_OK = "ok"
 RUN_STATUS_ERROR = "error"
 RUN_STATUS_CANCELLED = "cancelled"
 RUN_STATUS_SKIPPED = "skipped"
+# 실행은 끝났지만 수집이 닫히지 않은 경우(벽시계 상한 초과·정체 중단). 사이트나
+# 인증 문제가 아니므로 실패와 구분한다. 받은 파일은 그대로 남고 다음 주기가 이어받는다.
+RUN_STATUS_INCOMPLETE = "incomplete"
 
 
 def run_to_dict(row: RunHistory) -> dict:

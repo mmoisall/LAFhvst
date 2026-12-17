@@ -348,7 +348,7 @@ def _patch_process(monkeypatch, results):
 
         return _Process()
 
-    async def fake_wait(process, timeout=None, rate_limit_probe=None, on_line=None):
+    async def fake_wait(process, timeout=None, rate_limit_probe=None, on_line=None, stall_timeout=None):
         if calls["results"]:
             return calls["results"].pop(0)
         return {"returncode": 0, "stdout": "", "stderr": "", "timeout": False}

@@ -145,6 +145,9 @@ DEFAULT_SETTINGS = {
     # 수집 1회의 벽시계 상한(분). http-timeout 은 소켓 단위라 응답이 끊기지 않는
     # 연결 하나에 런 전체가 매달릴 수 있다. 0 이면 무제한.
     "itemRunTimeoutMinutes": 120,
+    # 마지막 출력 이후 이만큼(분) 조용하면 정체로 보고 중단한다. 미설정이면 20,
+    # 0 이하면 끈다(core/models.item_gdl_defaults 와 같은 해석).
+    "itemStallTimeoutMinutes": 20,
     "itemLimitRate": "",
     "itemDateBasis": "filter",
     "itemMetadataYaml": False,
@@ -2552,6 +2555,7 @@ _RUN_FEED = {
     models.RUN_STATUS_ERROR: ("수집 실패", "danger"),
     models.RUN_STATUS_CANCELLED: ("정지", "warn"),
     models.RUN_STATUS_SKIPPED: ("건너뜀", "warn"),
+    models.RUN_STATUS_INCOMPLETE: ("중단", "warn"),
 }
 
 
@@ -4888,6 +4892,15 @@ def _db_mark_cancelled(source_id):
         session.close()
 
 
+def _db_mark_incomplete(source_id):
+    """상한·정체로 끊긴 런의 run_status 를 종료 상태로 되돌린다(실패 아님)."""
+    session = get_session()
+    try:
+        return models.mark_run_incomplete(session, source_id)
+    finally:
+        session.close()
+
+
 def _db_record_run(source_id, source, status, started_at, *, new_files=0, attempts=0,
                    profile_id=None, reason=""):
     """실행 1회를 ``run_history`` 에 남긴다(타임라인·추이의 원천).
@@ -5371,6 +5384,7 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
         retries_val = config.get("retries", gdl_defaults.get("retries"))
         timeout_val = config.get("timeout", gdl_defaults.get("timeout"))
         run_timeout_val = config.get("run_timeout", gdl_defaults.get("run_timeout"))
+        stall_timeout_val = config.get("stall_timeout", gdl_defaults.get("stall_timeout"))
         limit_rate_val = config.get("limit_rate", gdl_defaults.get("limit_rate"))
         # 디시 수집 범위(페이지 상한). None = 증분(날짜 기준을 지날 때까지),
         # 0 = 상한 없이 목록 끝까지(전체 수집). config.max_pages 로 직접 지정할 수도 있다.
@@ -5497,9 +5511,19 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
                     if run_timeout_val and float(run_timeout_val) > 0
                     else None
                 ),
+                stall_timeout=(
+                    float(stall_timeout_val) * 60.0
+                    if stall_timeout_val and float(stall_timeout_val) > 0
+                    else None
+                ),
                 max_pages=dc_max_pages,
             )
             if engine.get("ok") or engine.get("cancelled"):
+                break
+            # 벽시계 상한·정체로 끊긴 실행은 그대로 다시 걸어도 같은 자리에서 멈춘다.
+            # 회차마다 상한을 새로 주므로 3회면 6시간을 태우고도 신규 0건이었다
+            # (2026-12-17 tumblr - discount-supervillain·naver - shurueder).
+            if engine.get("timed_out") or engine.get("stalled"):
                 break
             # 프로파일 할당량(rate_limit) 이슈는 재시도 규칙 예외 → 즉시 종료(쿨다운 학습)
             kind = error_logger.classify_category(engine.get("errors"))
@@ -5706,6 +5730,50 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
                 "attempts": engine.get("attempts"),
                 "found_new": found,
                 "ai_state": (learned or {}).get("ai_state"),
+            }
+
+        if engine.get("incomplete"):
+            # 사이트·인증 문제가 아니라 상한(벽시계·정체)으로 실행이 끝난 경우.
+            # 실패로 적으면 오류 패널·백오프·알림이 진짜 고장과 똑같이 붙는다.
+            # 받은 파일은 이미 디스크에 있고 다음 주기가 정상 간격으로 이어받는다.
+            incomplete_reason = error_logger.summarize_errors(engine.get("errors"))
+            await asyncio.to_thread(_db_mark_incomplete, source_id)
+            await asyncio.to_thread(
+                _db_record_run,
+                source_id,
+                source,
+                models.RUN_STATUS_INCOMPLETE,
+                started_at,
+                new_files=int(engine.get("usage_delta") or 0),
+                attempts=engine.get("attempts") or 0,
+                profile_id=(engine.get("profile") or {}).get("id") or profile_id,
+                reason=incomplete_reason,
+            )
+            await asyncio.to_thread(
+                error_logger.log,
+                "WARN",
+                "run",
+                "수집 중단(미완료) · " + incomplete_reason,
+                source_id=source_id,
+                profile_id=profile_id,
+                folder_id=source.get("folder_id"),
+                scope="source",
+                context={
+                    "timed_out": bool(engine.get("timed_out")),
+                    "stalled": bool(engine.get("stalled")),
+                    "usage_delta": int(engine.get("usage_delta") or 0),
+                    "items_processed": progress["processed"],
+                    "directory": directory,
+                },
+                merge_open=True,
+            )
+            return {
+                "id": source_id,
+                "name": source.get("name"),
+                "status": "incomplete",
+                "directory": directory,
+                "reason": incomplete_reason,
+                "errors": engine.get("errors"),
             }
 
         await asyncio.to_thread(_db_mark_failure, source_id, engine.get("errors"))

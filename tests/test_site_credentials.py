@@ -188,7 +188,7 @@ def test_collect_passes_profile_proxy(monkeypatch, tmp_path):
 
     executed = []
 
-    async def fake_start_process(command):
+    async def fake_start_process(command, cwd=None, env=None):
         executed.append(command)
 
         class _Process:
@@ -196,7 +196,7 @@ def test_collect_passes_profile_proxy(monkeypatch, tmp_path):
 
         return _Process()
 
-    async def fake_wait(process, timeout=None, rate_limit_probe=None, on_line=None):
+    async def fake_wait(process, timeout=None, rate_limit_probe=None, on_line=None, stall_timeout=None):
         return {"returncode": 0, "stdout": "", "stderr": "", "timeout": False}
 
     monkeypatch.setattr(gdl_executor, "start_process", fake_start_process)
@@ -232,7 +232,7 @@ def test_collect_passes_relay_proxy_for_gelbooru(monkeypatch, tmp_path):
     assert relay_url, "릴레이 기동 실패(포트 바인드)"
     executed = []
 
-    async def fake_start_process(command):
+    async def fake_start_process(command, cwd=None, env=None):
         executed.append(command)
 
         class _Process:
@@ -240,7 +240,7 @@ def test_collect_passes_relay_proxy_for_gelbooru(monkeypatch, tmp_path):
 
         return _Process()
 
-    async def fake_wait(process, timeout=None, rate_limit_probe=None, on_line=None):
+    async def fake_wait(process, timeout=None, rate_limit_probe=None, on_line=None, stall_timeout=None):
         return {"returncode": 0, "stdout": "", "stderr": "", "timeout": False}
 
     monkeypatch.setattr(gdl_executor, "start_process", fake_start_process)

@@ -225,7 +225,7 @@ def test_collect_skips_locked_profile_without_running_gallery_dl(monkeypatch, tm
     _lock(profile_id, minutes=30)
     executed = []
 
-    async def fake_start_process(command):
+    async def fake_start_process(command, cwd=None, env=None):
         executed.append(command)
         raise AssertionError("잠금 상태에서는 gallery-dl 을 실행하면 안 됩니다.")
 
@@ -252,7 +252,7 @@ def test_collect_skips_locked_profile_without_running_gallery_dl(monkeypatch, tm
 def test_collect_runs_normally_when_profile_is_usable(monkeypatch, tmp_path, profile_id):
     executed = []
 
-    async def fake_start_process(command):
+    async def fake_start_process(command, cwd=None, env=None):
         executed.append(command)
 
         class _Process:
@@ -260,7 +260,7 @@ def test_collect_runs_normally_when_profile_is_usable(monkeypatch, tmp_path, pro
 
         return _Process()
 
-    async def fake_wait(process, timeout=None, rate_limit_probe=None, on_line=None):
+    async def fake_wait(process, timeout=None, rate_limit_probe=None, on_line=None, stall_timeout=None):
         return {"returncode": 0, "stdout": "", "stderr": "", "timeout": False}
 
     monkeypatch.setattr(gdl_executor, "start_process", fake_start_process)

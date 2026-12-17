@@ -564,10 +564,10 @@ def test_probe_truncated_run_counts_as_shared_limit_evidence(monkeypatch, tmp_pa
             # 첫 실행만 프로파일을 준다: 두 번째 루프는 프로파일 없이 끝난다.
             return payload if calls["n"] == 1 else None
 
-        async def fake_start_process(command):
+        async def fake_start_process(command, cwd=None, env=None):
             return object()
 
-        async def fake_wait(process, timeout=None, rate_limit_probe=None, on_line=None):
+        async def fake_wait(process, timeout=None, rate_limit_probe=None, on_line=None, stall_timeout=None):
             return {
                 "returncode": 0,
                 "stdout": "",
