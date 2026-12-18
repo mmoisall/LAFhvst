@@ -88,36 +88,30 @@ def _src(source):
     return board, prefix
 
 
-def main() -> int:
-    argv = sys.argv[1:]
-    apply_changes = "--apply" in argv
-    refresh = "--refresh" in argv
-    do_index = "--index" in argv
-    limit = int(_arg(argv, "--limit", 0) or 0)
-    try:
-        low, high = [float(part) for part in str(_arg(argv, "--interval", "2.0,3.0")).split(",")]
-    except ValueError:
-        print("--interval 은 `최소,최대` 형식입니다(예: --interval 2.0,3.0).")
-        return 2
-    pace = (min(low, high), max(low, high))
+def collect_numbers(
+    source_id,
+    numbers,
+    *,
+    pace=(2.0, 3.0),
+    refresh=False,
+    limit=0,
+    apply_changes=True,
+    do_index=False,
+) -> dict:
+    """번호 목록을 훑어 이미지·본문·댓글을 남긴다. 돌려주는 dict 는 실행 요약이다.
 
-    source_id = _arg(argv, "--source-id")
-    if not source_id:
-        print("--source-id 가 필요합니다(예: --source-id 275).")
-        return 2
-    source_id = int(source_id)
-    numbers = _numbers(argv)
-
+    다른 도구(외부 아카이브 대조 등)가 목록을 만들어 넘기는 경로라 인자 파싱과 분리한다.
+    설정 문제(소스·폴더·갤러리)는 RuntimeError 로 알린다.
+    """
+    numbers = [str(number) for number in numbers if str(number).strip()]
     init_db()
     session = get_session()
     try:
         source = models.get_source(session, source_id)
         if source is None:
-            print("소스 %s 를 찾지 못했습니다." % source_id)
-            return 2
+            raise RuntimeError("소스 %s 를 찾지 못했습니다." % source_id)
         if not dcinside.is_dcinside(source.get("site")):
-            print("디시인사이드 소스가 아닙니다: %s" % source.get("site"))
-            return 2
+            raise RuntimeError("디시인사이드 소스가 아닙니다: %s" % source.get("site"))
         directory = source.get("download_directory") or ""
         board, prefix = _src(source)
         want_comments = dcinside.comments_enabled(source)
@@ -130,11 +124,9 @@ def main() -> int:
         session.close()
 
     if not directory or not os.path.isdir(directory):
-        print("수집 폴더를 찾지 못했습니다: %s" % directory)
-        return 2
+        raise RuntimeError("수집 폴더를 찾지 못했습니다: %s" % directory)
     if not board:
-        print("갤러리를 알아내지 못했습니다(소스 key·url 확인 필요).")
-        return 2
+        raise RuntimeError("갤러리를 알아내지 못했습니다(소스 key·url 확인 필요).")
 
     cookie_path = None
     if profile:
@@ -164,7 +156,16 @@ def main() -> int:
     )
     if not apply_changes:
         print("dry-run: --apply 로 실행하세요. 첫 5건: %s" % pending[:5])
-        return 0
+        return {
+            "total": len(numbers),
+            "pending": len(pending),
+            "written": 0,
+            "downloaded": 0,
+            "comments": 0,
+            "skipped": 0,
+            "failed": [],
+            "applied": False,
+        }
 
     session_obj = dcinside.build_session(cookie_path, None)
     written = 0
@@ -263,6 +264,43 @@ def main() -> int:
         finally:
             session.close()
         print("색인 갱신: %s" % (stats,))
+    return {
+        "total": len(numbers),
+        "pending": len(pending),
+        "written": written,
+        "downloaded": downloaded,
+        "comments": comments_saved,
+        "skipped": skipped,
+        "failed": failed,
+        "applied": True,
+    }
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    apply_changes = "--apply" in argv
+    source_id = _arg(argv, "--source-id")
+    if not source_id:
+        print("--source-id 가 필요합니다(예: --source-id 275).")
+        return 2
+    try:
+        low, high = [float(part) for part in str(_arg(argv, "--interval", "2.0,3.0")).split(",")]
+    except ValueError:
+        print("--interval 은 `최소,최대` 형식입니다(예: --interval 2.0,3.0).")
+        return 2
+    try:
+        collect_numbers(
+            int(source_id),
+            _numbers(argv),
+            pace=(min(low, high), max(low, high)),
+            refresh="--refresh" in argv,
+            limit=int(_arg(argv, "--limit", 0) or 0),
+            apply_changes=apply_changes,
+            do_index="--index" in argv,
+        )
+    except RuntimeError as exc:
+        print(exc)
+        return 2
     return 0
 
 
