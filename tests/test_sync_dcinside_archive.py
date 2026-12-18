@@ -110,6 +110,30 @@ def test_main_dry_run_reports_and_does_not_collect(tmp_path, monkeypatch):
     assert called == []
 
 
+def test_main_default_recommend_threshold_is_ten(tmp_path, monkeypatch):
+    directory = tmp_path / "dcinside"
+    directory.mkdir()
+    path = _archive(
+        tmp_path,
+        [
+            ("furry", 21, "\uc5b4\uc2a4\ub984\ube5b", "", "2020", "\uc77c\ubc18", 9, None),
+            ("furry", 22, "\uc5b4\uc2a4\ub984\ube5b", "", "2020", "\uc77c\ubc18", 10, None),
+        ],
+    )
+    calls = []
+    monkeypatch.setattr(sync, "_source", lambda source_id: (SOURCE, str(directory), "furry"))
+    monkeypatch.setattr(
+        collector, "collect_numbers", lambda source_id, numbers, **kw: calls.append(numbers)
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["tool", "--source-id", "275", "--archive-db", path, "--apply"],
+    )
+    assert sync.main() == 0
+    assert calls == [["22"]]
+
+
 def test_main_apply_hands_missing_numbers_to_collector(tmp_path, monkeypatch):
     directory = tmp_path / "dcinside"
     directory.mkdir()

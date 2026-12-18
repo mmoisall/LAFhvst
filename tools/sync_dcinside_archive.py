@@ -15,7 +15,7 @@
   잠금이 길어지지 않도록 busy timeout 을 준다.
 - 작성자·갤러리는 소스(키·config)에서 읽는다. `--nick`/`--user-id` 로 덮어쓸 수 있다.
   소스의 `filter_author` 가 비어 있으면 `--nick` 또는 `--user-id` 가 필요하다.
-- 대상은 **아카이브에 있는 이 작성자의 글 중 추천 ≥ 기준**(기본 6)이다. 말머리는 보지 않는다.
+- 대상은 **아카이브에 있는 이 작성자의 글 중 추천 ≥ 기준**(기본 10)이다. 말머리는 보지 않는다.
 - 수집 폴더에 이미 있는 번호(글 기록 또는 1번 이미지)는 요청조차 보내지 않는다.
 - `--apply` 가 없으면 몇 건이 빠졌는지만 보고 끝난다.
 """
@@ -75,7 +75,7 @@ def author_values(source, nicks=(), uids=()) -> tuple[list[str], list[str]]:
     return nick_list, uid_list
 
 
-def candidates(db_path, board, nicks, uids, min_recommend=6) -> list[dict]:
+def candidates(db_path, board, nicks, uids, min_recommend=10) -> list[dict]:
     """아카이브 DB 에서 이 작성자의 글 목록(추천 기준 이상)을 읽는다."""
     if not nicks and not uids:
         raise RuntimeError("작성자를 특정할 값이 없습니다(--nick 또는 --user-id).")
@@ -169,7 +169,7 @@ def _run(argv, apply_changes: bool) -> int:
         print("--source-id 와 --archive-db 가 필요합니다.")
         return 2
     try:
-        min_recommend = int(_arg(argv, "--min-recommend", 6) or 0)
+        min_recommend = int(_arg(argv, "--min-recommend", 10) or 0)
         low, high = [float(part) for part in str(_arg(argv, "--interval", "2.0,3.0")).split(",")]
     except ValueError:
         print("--min-recommend / --interval 형식이 잘못됐습니다.")
