@@ -37,6 +37,9 @@ DEFAULT_WEIGHTS = {
     "reply": 1.0,
     "quote": 1.0,
     "view": 0.001,
+    # 텀블러 `note_count` 는 좋아요+리블로그의 **합계**다. 좋아요 칸에 넣으면 두 번
+    # 세는 셈이라 따로 둔다(1.0 이면 "반응 1건"으로 같은 무게).
+    "note": 1.0,
 }
 
 # 인기 랭킹 종합 점수. 반응수(사이트 내 백분위) 외에
@@ -70,13 +73,57 @@ _TITLE_KEYS_BY_SITE = {
 _TAG_KEYS = ("tags", "tag_list", "tag", "tag_string")
 _URL_KEYS = ("post_url", "webpage_url", "url")
 
+# 사이트마다 지표 이름이 다르다. 한 표에 모아 두고 앞 후보가 이긴다.
+# - twitter: favorite_count·retweet_count·reply_count·quote_count·bookmark_count·view_count
+# - dcinside: score(추천)·views·comments
+# - instagram: likes / furaffinity: favorites·views
+# - e621: fav_count(즐겨찾기). 투표 `score` 는 dict 라 뒤로 밀었다.
+# - bluesky: likeCount·repostCount·replyCount·quoteCount·bookmarkCount (camelCase)
+# - pixiv: total_bookmarks·total_view·total_comments
+# - mastodon(baraag): favourites_count·reblogs_count·replies_count·quotes_count
+# - tumblr: note_count → notes (좋아요+리블로그 합계라 별도 칸)
+# - artstation: likes_count·views_count·comments_count
 _METRIC_KEYS = {
-    "likes": ("favorite_count", "like_count", "likes", "favorites", "score"),
-    "retweets": ("retweet_count", "reblogs", "reblog_count", "shares"),
-    "replies": ("reply_count", "comment_count", "comments", "replies"),
-    "quotes": ("quote_count",),
-    "bookmarks": ("bookmark_count", "bookmarked_count", "bookmarks"),
-    "views": ("view_count", "views", "play_count"),
+    "likes": (
+        "favorite_count",
+        "like_count",
+        "likes",
+        "likes_count",
+        "favorites",
+        "fav_count",
+        "likeCount",
+        "favourites_count",
+        "score",
+    ),
+    "retweets": (
+        "retweet_count",
+        "reblogs",
+        "reblog_count",
+        "shares",
+        "reposts",
+        "repostCount",
+        "reblogs_count",
+    ),
+    "replies": (
+        "reply_count",
+        "comment_count",
+        "comments",
+        "replies",
+        "replyCount",
+        "replies_count",
+        "comments_count",
+        "total_comments",
+    ),
+    "quotes": ("quote_count", "quoteCount", "quotes_count"),
+    "bookmarks": (
+        "bookmark_count",
+        "bookmarked_count",
+        "bookmarks",
+        "bookmarkCount",
+        "total_bookmarks",
+    ),
+    "views": ("view_count", "views", "play_count", "total_view", "views_count"),
+    "notes": ("note_count",),
 }
 
 _METRIC_ALIASES = {
@@ -92,6 +139,8 @@ _METRIC_ALIASES = {
     "quotes": ("quotes", "quote"),
     "view": ("views", "view"),
     "views": ("views", "view"),
+    "note": ("notes", "note"),
+    "notes": ("notes", "note"),
 }
 
 _DATE_KEYS = (
@@ -145,6 +194,55 @@ def _as_int(value):
             return int(float(value))
         except (TypeError, ValueError):
             return None
+
+
+# 지표가 딕셔너리로 오는 칸에서 개수를 꺼내는 키 순서.
+_COUNT_DICT_KEYS = ("total", "count", "up", "score", "value")
+
+
+def _as_metric(value):
+    """지표 값 → int. 딕셔너리 칸을 풀어 쓴다.
+
+    e621 메타데이터의 ``score`` 는 ``{"up": 80, "down": -1, "total": 79}`` 다. 그대로
+    ``int()`` 하면 실패해 그 게시물의 좋아요가 0 으로 남았다.
+
+    목록은 개수 지표가 아니므로 None 을 돌려 **다음 후보 키로 넘어가게** 한다
+    (furaffinity 의 ``comments`` 는 댓글 딕셔너리 목록이고, 길이를 쓰면 의미가 달라진다).
+    """
+    if isinstance(value, dict):
+        for key in _COUNT_DICT_KEYS:
+            if key in value:
+                resolved = _as_int(value.get(key))
+                if resolved is not None:
+                    return resolved
+        return None
+    if isinstance(value, (list, tuple, set)):
+        return None
+    if isinstance(value, bool):
+        return None
+    return _as_int(value)
+
+
+def metrics_from_info(info):
+    """gallery-dl 메타데이터 → ``(지표 dict, 지표가 하나라도 있는지)``.
+
+    색인과 백필(``tools/backfill_engagement.py``)이 같은 규칙을 쓰도록 한 곳에 둔다.
+    """
+    counts = {field: 0 for field in _METRIC_KEYS}
+    found = False
+    if not isinstance(info, dict):
+        return counts, found
+    for field, keys in _METRIC_KEYS.items():
+        for key in keys:
+            if key not in info:
+                continue
+            value = _as_metric(info.get(key))
+            if value is None:
+                continue
+            counts[field] = value
+            found = True
+            break
+    return counts, found
 
 
 def _as_text(value):
@@ -411,11 +509,7 @@ def _post_from_media(path, rel, name, info, source):
         uploader_key = info_key or uploader_key
         uploader_name = info_name or uploader_name
         post_url = _as_text(_pick(info, _URL_KEYS)) or None
-        for field, keys in _METRIC_KEYS.items():
-            value = _as_int(_pick(info, keys))
-            if value is not None:
-                counts[field] = value
-                has_engagement = True
+        counts, has_engagement = metrics_from_info(info)
 
     if not post_id or not posted:
         parsed = parse_filename(name)
@@ -803,6 +897,7 @@ def weights_from_settings(settings):
         "reply": "recommendWeightReply",
         "quote": "recommendWeightQuote",
         "view": "recommendWeightView",
+        "note": "recommendWeightNote",
     }
     for field, key in mapping.items():
         value = (settings or {}).get(key)
@@ -896,6 +991,7 @@ def _row_to_dict(row, score=None, engagement=None, folder_name=None, rank_score=
         "quotes": row.quotes or 0,
         "bookmarks": row.bookmarks or 0,
         "views": row.views or 0,
+        "notes": row.notes or 0,
         "engagement": round(float(engagement or 0.0), 2),
         "has_engagement": bool(row.has_engagement),
         "sensitive": bool(row.sensitive),

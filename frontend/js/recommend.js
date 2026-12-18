@@ -98,7 +98,8 @@
     var replies = Number(post.replies) || 0;
     var quotes = Number(post.quotes) || 0;
     var views = Number(post.views) || 0;
-    return Math.round((likes * 1 + rts * 2 + bms * 2 + replies * 1 + quotes * 1 + views * 0.001) * 100) / 100;
+    var notes = Number(post.notes) || 0;
+    return Math.round((likes * 1 + rts * 2 + bms * 2 + replies * 1 + quotes * 1 + views * 0.001 + notes * 1) * 100) / 100;
   }
 
   function normalizePost(post) {
@@ -341,7 +342,10 @@
       if (post.bookmarks) {
         chips.push('<span class="rec-chip">★ ' + compact(post.bookmarks) + "</span>");
       }
-      if (post.views && chips.length < 3) {
+      if (post.notes) {
+        chips.push('<span class="rec-chip">노트 ' + compact(post.notes) + "</span>");
+      }
+      if (post.views && chips.length < 4) {
         chips.push('<span class="rec-chip">조회 ' + compact(post.views) + "</span>");
       }
       if (!chips.length) {
@@ -455,6 +459,9 @@
     }
     if (heroPost.bookmarks) {
       statsPills.push('<span class="rec-chip">★ ' + compact(heroPost.bookmarks) + "</span>");
+    }
+    if (heroPost.notes) {
+      statsPills.push('<span class="rec-chip">노트 ' + compact(heroPost.notes) + "</span>");
     }
     if (heroPost.views) {
       statsPills.push('<span class="rec-chip">조회 ' + compact(heroPost.views) + "</span>");
@@ -981,6 +988,7 @@
       ["미디어 수", (post.media_count || 1) + "개 파일"],
       ["좋아요 / RT", post.has_engagement ? ("♥ " + compact(post.likes) + " · RT " + compact(post.retweets)) : "미수집"],
       ["북마크 / 조회", post.has_engagement ? ("★ " + compact(post.bookmarks) + " · 조회 " + compact(post.views)) : "미수집"],
+      ["노트(텀블러)", post.notes ? compact(post.notes) + "개 (좋아요+리블로그 합계)" : "-"],
       ["가중 반응 점수", post.has_engagement
         ? (compact(post.engagement) + " pt" + (post.score != null ? " (백분위 " + Math.round(post.score * 100) + "%)" : ""))
         : "-"],

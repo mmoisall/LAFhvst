@@ -252,6 +252,8 @@ _MIGRATIONS = {
     "post_index": {
         "rating": "VARCHAR(16)",
         "collected_at": "DATETIME",
+        # 텀블러 note_count 전용. 좋아요+리블로그 합계라 likes 와 섞지 않는다.
+        "notes": "INTEGER DEFAULT 0",
     },
 }
 

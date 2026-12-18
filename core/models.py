@@ -5579,6 +5579,11 @@ class PostIndex(Base):
     quotes: Mapped[int] = mapped_column(Integer, default=0)
     bookmarks: Mapped[int] = mapped_column(Integer, default=0)
     views: Mapped[int] = mapped_column(Integer, default=0)
+    notes: Mapped[int] = mapped_column(Integer, default=0)
+    """텀블러 노트 수(좋아요+리블로그 합계).
+
+    좋아요 칸에 넣으면 리블로그를 두 번 세게 되므로 따로 둔다. 다른 사이트는 0 이다.
+    """
     has_engagement: Mapped[bool] = mapped_column(Boolean, default=False)
     sensitive: Mapped[bool] = mapped_column(Boolean, default=False)
     rating: Mapped[str | None] = mapped_column(String(16), nullable=True)

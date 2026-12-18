@@ -171,6 +171,8 @@ DEFAULT_SETTINGS = {
     "recommendWeightReply": 1.0,
     "recommendWeightQuote": 1.0,
     "recommendWeightView": 0.001,
+    # 텀블러 note_count(좋아요+리블로그 합계). 다른 지표와 눈금이 달라 따로 둔다.
+    "recommendWeightNote": 1.0,
     "remoteEnabled": False,
     "remoteAllowDestructive": False,
     "remoteRelayUrl": "",
