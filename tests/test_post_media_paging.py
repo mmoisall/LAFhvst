@@ -128,6 +128,22 @@ def _source_directory(tmp_path, monkeypatch, names, post_id="777"):
         session.close()
 
 
+def test_thumbnail_endpoint_refuses_video_representative(local_client, tmp_path, monkeypatch):
+    """동영상이 대표 미디어인 글은 썸네일이 없다.
+
+    그리드 타일은 <img> 로 받는다. 원본 mp4(또는 video/mp4)를 내려보내면 엑박이 남으므로
+    404 로 비워 화면의 빈 타일 처리를 타게 한다(디시 동영상 첨부 글에서 실제로 생긴다).
+    """
+    names = [
+        "2021-10-07 223146 - who - dcinside - 1248005-1(김코우그리는법).mp4",
+    ]
+    _source_id, post_id = _source_directory(tmp_path, monkeypatch, names, post_id="1248005")
+
+    assert local_client.get("/api/posts/%d/thumbnail" % post_id).status_code == 404
+    # 미디어 자체는 뷰어가 재생해야 하므로 그대로 200 이다.
+    assert local_client.get("/api/posts/%d/media/0?full=1" % post_id).status_code == 200
+
+
 def test_post_media_endpoint_lists_siblings(local_client, tmp_path, monkeypatch):
     names = [
         "2026-01-01 000000 - who - twitter - 777-1(a).jpg",
