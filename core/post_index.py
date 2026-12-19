@@ -613,7 +613,7 @@ def iter_source_posts(directory, source):
 
 # 게시물 미디어 묶음(넘겨보기) 캐시. 클릭 한 번이 디렉터리 전체 파일명을 파싱하므로
 # 짧게 재사용한다. 상한을 넘으면 통째로 비운다 — 다시 만드는 비용이 크지 않다.
-_MEDIA_GROUP_CACHE: dict[str, tuple[float, dict, dict]] = {}
+_MEDIA_GROUP_CACHE: dict[tuple, tuple[float, dict, dict]] = {}
 _MEDIA_GROUP_LOCK = threading.Lock()
 _MEDIA_GROUP_TTL = 30.0
 _MEDIA_GROUP_LIMIT = 48
@@ -633,7 +633,7 @@ def _media_stem(name):
     return stem[: tail.start()], int(tail.group("num"))
 
 
-def media_rels_of_post(directory, post_id, representative=None):
+def media_rels_of_post(directory, post_id, representative=None, *, include_video=False):
     """게시물 하나의 미디어 rel 목록(넘겨보기용).
 
     색인은 대표 파일(``media_rel``) 하나만 DB 에 남기므로 형제는 조회 시점에 파일명에서
@@ -644,13 +644,15 @@ def media_rels_of_post(directory, post_id, representative=None):
     - 하나도 없으면 대표 파일과 같은 접두어를 가진 파일로 묶는다(픽시브 레거시 포맷은
       게시물 ID 가 괄호 안에만 있어 파일명 파싱이 제목을 ID 로 준다).
     - 번호(``-{n}``)가 같은 파일은 같은 미디어를 두 이름으로 다시 받은 것이라 하나만 남긴다.
-    - 파일이 하나도 안 잡히면(감사로 ``[DELETED]`` 이동, 동영상) 대표 파일만 돌려준다.
+    - 파일이 하나도 안 잡히면(감사로 ``[DELETED]`` 이동) 대표 파일만 돌려준다.
+    - ``include_video`` 는 글 뷰어 전용이다. 갤러리 넘겨보기는 이미지로만 그리므로 기본값에서는
+      동영상을 빼 둔다(라이트박스가 재생할 수 없는 파일을 받게 되기 때문).
 
     반환 순서는 게시물 안의 번호 순이다.
     """
     if not directory or not os.path.isdir(directory):
         return [representative] if representative else []
-    groups = _media_group_cache(directory)
+    groups = _media_group_cache(directory, include_video=include_video)
     if groups is None:
         return [representative] if representative else []
     by_id, by_prefix = groups
@@ -671,21 +673,24 @@ def media_rels_of_post(directory, post_id, representative=None):
     return unique
 
 
-def _media_group_cache(directory):
+def _media_group_cache(directory, *, include_video=False):
     """디렉터리의 파일을 게시물 ID·접두어로 묶어 둔다(짧은 TTL 캐시).
 
     한 번의 클릭이 디렉터리 전체 파일명을 파싱하므로, 같은 폴더에서 여러 장을 넘겨볼 때
-    다시 파싱하지 않도록 묶음 자체를 캐시한다. 스캔은 ``utils.list_image_files`` 의
-    TTL 캐시(10초)를 그대로 쓰므로 새 파일은 그 주기로 반영된다.
+    다시 파싱하지 않도록 묶음 자체를 캐시한다. 스캔은 ``utils.list_image_files``·
+    ``utils.list_media_files`` 의 TTL 캐시(10초)를 그대로 쓰므로 새 파일은 그 주기로 반영된다.
+    두 목록은 필터가 달라 캐시도 따로 둔다(이미지 전용 / 이미지+동영상).
     """
+    key = (directory, bool(include_video))
     now = time.time()
     with _MEDIA_GROUP_LOCK:
-        cached = _MEDIA_GROUP_CACHE.get(directory)
+        cached = _MEDIA_GROUP_CACHE.get(key)
     if cached and (now - cached[0]) < _MEDIA_GROUP_TTL:
         return cached[1], cached[2]
     by_id: dict[str, list[dict]] = {}
     by_prefix: dict[str, list[dict]] = {}
-    for entry in utils.list_image_files(directory):
+    scan = utils.list_media_files if include_video else utils.list_image_files
+    for entry in scan(directory):
         name = entry["name"]
         prefix, num = _media_stem(name)
         member = {
@@ -700,7 +705,7 @@ def _media_group_cache(directory):
     with _MEDIA_GROUP_LOCK:
         if len(_MEDIA_GROUP_CACHE) >= _MEDIA_GROUP_LIMIT:
             _MEDIA_GROUP_CACHE.clear()
-        _MEDIA_GROUP_CACHE[directory] = (now, by_id, by_prefix)
+        _MEDIA_GROUP_CACHE[key] = (now, by_id, by_prefix)
     return by_id, by_prefix
 
 

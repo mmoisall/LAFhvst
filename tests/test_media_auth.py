@@ -80,7 +80,7 @@ def test_shell_loads_api_client_before_pages():
 def test_shell_asset_versions_are_bumped():
     """PWA 셸 캐시가 예전 스크립트를 계속 서빙하면 수정이 기기에 도달하지 않는다."""
     html = _read("index.html")
-    for token in ("js/api.js?v=103", "js/db.js?v=122", "js/home.js?v=103",
+    for token in ("js/api.js?v=104", "js/db.js?v=122", "js/home.js?v=105",
                   "js/modals.js?v=90", "js/app.js?v=103", "js/nav.js?v=90",
                   "js/router.js?v=86", "js/toast.js?v=1",
                   "js/profiles.js?v=94", "js/console.js?v=4",
@@ -88,14 +88,14 @@ def test_shell_asset_versions_are_bumped():
         assert token in html, token
     # 글 뷰어는 독립 문서라 그쪽이 자기 버전 토큰을 들고 있다.
     posts = _read("posts.html")
-    for token in ("js/api.js?v=103", "js/toast.js?v=1", "js/db.js?v=122",
-                  "js/posts.js?v=4"):
+    for token in ("js/api.js?v=104", "js/toast.js?v=1", "js/db.js?v=122",
+                  "js/posts.js?v=5"):
         assert token in posts, token
     recommend = _read("recommend.html")
-    for token in ("js/api.js?v=102", "js/recommend.js?v=56"):
+    for token in ("js/api.js?v=104", "js/recommend.js?v=56"):
         assert token in recommend, token
     worker = _read("sw.js")
-    assert 'SHELL_CACHE = "lafhvst-shell-v103"' in worker
+    assert 'SHELL_CACHE = "lafhvst-shell-v106"' in worker
 
 
 @pytest.mark.parametrize(

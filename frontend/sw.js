@@ -116,7 +116,11 @@
 //       딥링크로 DB 탭의 해당 소스를 연다(app.js ?v=102).
 // v103: 대체경로 정리가 다른 아이템과 함께 쓰는 폴더를 건너뛴다 — cmb 평탄화 이름도
 //       원본으로 인정해, 정리 후 재동기화가 같은 파일을 다시 만들지 않는다(db.js ?v=122).
-var SHELL_CACHE = "lafhvst-shell-v103";
+// v105: 최근 수집 정렬을 버튼 하나로 접는다 — 라벨은 게시순/수집순 두 글자이고,
+//       메타는 건수만 센다(home.js ?v=105 · style.css ?v=123).
+// v106: 글 뷰어가 동영상 첨부를 <video> 로 재생한다(api.js ?v=104 · posts.js ?v=5 ·
+//       style.css ?v=124). 이미지 격자와 라이트박스는 그대로다.
+var SHELL_CACHE = "lafhvst-shell-v106";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;

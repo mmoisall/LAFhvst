@@ -137,13 +137,24 @@ IMAGE_EXTENSIONS = {
 }
 
 _IMAGE_CACHE: dict[str, tuple[float, list[dict]]] = {}
+# 첨부 목록(여러 장 넘겨보기)은 이미지와 동영상을 함께 센다. 두 목록은 서로 다른 필터라
+# 캐시를 공유하지 않는다 — 이미지 전용 호출부(갤러리 타일·썸네일)는 계속 이미지만 받는다.
+_MEDIA_CACHE: dict[str, tuple[float, list[dict]]] = {}
 _HAS_IMAGE_CACHE: dict[str, tuple[float, bool]] = {}
 _IMAGE_CACHE_LOCK = threading.Lock()
 _IMAGE_CACHE_TTL = 10.0
 
+VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v"}
+
 
 def is_image_file(name: str) -> bool:
     return os.path.splitext(str(name or ""))[1].lower() in IMAGE_EXTENSIONS
+
+
+def is_media_file(name: str) -> bool:
+    """이미지이거나 동영상인가 — 게시물 첨부 판정용."""
+    extension = os.path.splitext(str(name or ""))[1].lower()
+    return extension in IMAGE_EXTENSIONS or extension in VIDEO_EXTENSIONS
 
 
 def is_loopback(host) -> bool:
@@ -183,6 +194,34 @@ def list_image_files(directory: str, limit: int | None = None) -> list[dict]:
     if cached and (now - cached[0]) < _IMAGE_CACHE_TTL:
         items = cached[1]
         return items[:limit] if limit else list(items)
+    entries = _scan_media(directory, is_image_file)
+    with _IMAGE_CACHE_LOCK:
+        _IMAGE_CACHE[directory] = (now, entries)
+    return entries[:limit] if limit else list(entries)
+
+
+def list_media_files(directory: str, limit: int | None = None) -> list[dict]:
+    """디렉터리(재귀)의 이미지·동영상 파일을 mtime 내림차순으로 반환.
+
+    게시물 첨부는 이미지와 동영상이 섞인다. 이미지만 세면 동영상 첨부 글은 미디어가 통째로
+    사라지고(디시 첨부는 `<video>` 로만 오는 글이 있다), 이미지+동영상 글은 동영상만 빠진다.
+    """
+    if not directory or not os.path.isdir(directory):
+        return []
+    now = time.time()
+    with _IMAGE_CACHE_LOCK:
+        cached = _MEDIA_CACHE.get(directory)
+    if cached and (now - cached[0]) < _IMAGE_CACHE_TTL:
+        items = cached[1]
+        return items[:limit] if limit else list(items)
+    entries = _scan_media(directory, is_media_file)
+    with _IMAGE_CACHE_LOCK:
+        _MEDIA_CACHE[directory] = (now, entries)
+    return entries[:limit] if limit else list(entries)
+
+
+def _scan_media(directory: str, accept) -> list[dict]:
+    """`accept(name)` 를 통과한 파일을 mtime 내림차순으로 훑는다."""
     entries: list[dict] = []
     for root, dirs, files in os.walk(directory):
         dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRNAMES]
@@ -190,7 +229,7 @@ def list_image_files(directory: str, limit: int | None = None) -> list[dict]:
             lowered = name.lower()
             if lowered.endswith(".part") or lowered.endswith(".json.tmp"):
                 continue
-            if not is_image_file(name):
+            if not accept(name):
                 continue
             path = os.path.join(root, name)
             try:
@@ -199,9 +238,7 @@ def list_image_files(directory: str, limit: int | None = None) -> list[dict]:
                 continue
             entries.append({"path": path, "mtime": mtime, "name": name})
     entries.sort(key=lambda item: item["mtime"], reverse=True)
-    with _IMAGE_CACHE_LOCK:
-        _IMAGE_CACHE[directory] = (now, entries)
-    return entries[:limit] if limit else list(entries)
+    return entries
 
 
 def directory_has_image(directory: str) -> bool:

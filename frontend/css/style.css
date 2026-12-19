@@ -6229,6 +6229,17 @@ body.remote-mode #serverModeBtn {
   cursor: zoom-in;
 }
 
+/* 동영상 첨부는 이미지 격자에 섞지 않고 한 줄을 다 쓴다 — 120px 칸에서는 재생 컨트롤이
+   겹쳐 눌리지 않고, 확대 뷰(라이트박스)는 이미지만 넘기므로 cursor 도 바꾸지 않는다. */
+.post-detail-video {
+  grid-column: 1 / -1;
+  width: 100%;
+  max-height: 320px;
+  border-radius: var(--radius-lg);
+  border: var(--bw-thin) solid var(--border);
+  background: #000;
+}
+
 .post-detail-body {
   font-size: var(--fs-md);
   line-height: var(--lh-normal);

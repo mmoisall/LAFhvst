@@ -6,6 +6,8 @@
   // 목록은 게시일 최신순이고 검색어는 제목·본문·작성자·댓글을 훑는다.
 
   var PAGE = 50;
+  // 디시 첨부는 이미지와 동영상이 섞인다. 동영상을 <img> 로 그리면 엑박이 된다.
+  var VIDEO_EXT = /\.(mp4|webm|mov|m4v)$/i;
 
   var state = {
     sourceId: "",
@@ -180,6 +182,11 @@
       return "";
     }
     return '<div class="post-detail-media">' + media.map(function (item) {
+      // 확대 뷰는 이미지만 넘긴다 — 동영상은 자체 컨트롤로 재생한다.
+      if (VIDEO_EXT.test(String(item.name || item.url || ""))) {
+        return '<video class="post-detail-video" controls preload="metadata" ' +
+          'data-media-path="' + esc(item.url) + '" aria-label="' + esc(item.name) + '"></video>';
+      }
       return '<img class="post-detail-thumb" alt="' + esc(item.name) + '" ' +
         'data-media-path="' + esc(item.url) + '" ' +
         'data-media-name="' + esc(item.name) + '" loading="lazy">';

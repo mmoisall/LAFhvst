@@ -272,7 +272,8 @@ def post_media(target: dict, post_id) -> list[dict]:
     directory = target.get("directory")
     if not directory or not post_id:
         return []
-    entries = post_index.media_rels_of_post(directory, str(post_id))
+    # 뷰어는 동영상도 재생한다 — 갤러리 넘겨보기와 달리 여기서는 함께 묶는다.
+    entries = post_index.media_rels_of_post(directory, str(post_id), include_video=True)
     cleaned = []
     for index, entry in enumerate(entries):
         if not isinstance(entry, dict):

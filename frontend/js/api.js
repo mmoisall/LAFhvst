@@ -321,7 +321,9 @@
 
   function attachImages(root) {
     var container = root || document;
-    var imgs = container.querySelectorAll("img[data-media-path]");
+    // 동영상도 같은 경로(`data-media-path`)로 온다. `attachImage` 는 `.src` 만 채우므로
+    // <img>·<video> 어느 쪽이든 그대로 쓸 수 있다 — 두 번 그리지 않도록 선택자만 넓힌다.
+    var imgs = container.querySelectorAll("img[data-media-path], video[data-media-path]");
     Array.prototype.forEach.call(imgs, function (img) {
       attachImage(img);
     });
