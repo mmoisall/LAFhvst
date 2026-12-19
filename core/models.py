@@ -5609,6 +5609,8 @@ class PostMissing(Base):
     - ``gone``: 2회 연속 누락 또는 게시물 단건 확인에서 404/삭제 확인.
     - ``restored``: 다시 목록에 나타남(행은 이력으로 남긴다).
     - ``ignored``: 사용자가 무시(알림·집계 제외).
+    - ``unverifiable``: 게시물 URL 이 없거나 핸들이 아니어서 단건 확인을 부를 수 없다.
+      의심 건으로 쌓지 않고 집계·피드에서도 뺀다(``post_audit.STATE_UNVERIFIABLE``).
 
     ``site``+``post_id`` 는 전역 유일이다(``post_index`` 와 같은 게시물 식별자).
     """

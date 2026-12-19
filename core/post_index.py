@@ -402,14 +402,23 @@ def _load_info(path):
     return None
 
 
+def _is_twitter_handle(value) -> bool:
+    """X 핸들 형식인지(1~15자, 영문·숫자·밑줄, 숫자만으로는 안 된다)."""
+    text = str(value or "")
+    if not re.fullmatch(r"[A-Za-z0-9_]{1,15}", text):
+        return False
+    return not text.isdigit()
+
+
 def _post_url(site, author, post_id):
     raw_author = _as_text(author)
     clean_author = _clean_uploader_name(raw_author)
     clean_post = _clean_uploader_name(post_id) if _is_url(post_id) else _as_text(post_id)
     site_key = (site or "").lower()
-    # X의 숫자 author는 내부 user_id다. x.com/<id>/status/<post>는 프로필이
-    # 아니므로 게시물 단독 URL(/i/web/status/<post>)로 보낸다.
-    if site_key == "twitter" and (not clean_author or clean_author.isdigit()):
+    # X 링크는 핸들로만 게시물 URL 이 열린다. 표시명(`하루`, `afiwks 🔞`)이나 내부
+    # 숫자 id 를 핸들 자리에 넣으면 감사 단건 확인이 열 수 없는 URL 이 남는다
+    # (`/i/web/status` 폴백은 프로필 없이 열린다). 숫자만으로 된 핸들은 없다.
+    if site_key == "twitter" and not _is_twitter_handle(clean_author):
         if not clean_post:
             return None
         return "https://x.com/i/web/status/%s" % clean_post
@@ -425,6 +434,19 @@ def _post_url(site, author, post_id):
 def post_url(site, author, post_id):
     """게시물 상세 URL. 과거 재조회 감사(post_audit)의 verify 단계가 쓴다."""
     return _post_url(site, author, post_id)
+
+
+def url_author(site, source_key, uploader_name="", uploader_key=""):
+    """게시물 URL 에 넣을 작성자 값.
+
+    X 는 핸들로만 게시물 URL 이 열린다. 표시명(`하루`, `afiwks 🔞`)을 핸들 자리에
+    넣으면 감사 단건 확인이 열 수 없는 URL 이 남아 의심 건이 영원히 확정되지 않는다.
+    소스 키의 핸들을 먼저 쓰고, 없으면 내부 숫자 id(`/i/web/status` 폴백)를 쓴다.
+    """
+    if (site or "").strip().lower() == "twitter":
+        handle, user_id = site_url.split_twitter_key(source_key or "")
+        return handle or user_id or uploader_key or uploader_name
+    return uploader_name or uploader_key
 
 
 def _clean_post_url(url, site=None, author=None, post_id=None):
@@ -537,7 +559,12 @@ def _post_from_media(path, rel, name, info, source):
     if not post_id:
         post_id = os.path.splitext(name)[0]
 
-    post_url = _clean_post_url(post_url, site, uploader_name or uploader_key, post_id)
+    post_url = _clean_post_url(
+        post_url,
+        site,
+        url_author(site, (source or {}).get("key"), uploader_name, uploader_key),
+        post_id,
+    )
 
     # 태그로 등급을 알 수 있으면 색인 시점에 채운다(부루 rating:*·R-18·nsfw 등).
     # 근거가 없으면 None 으로 두고, API 확인값은 _apply 가 덮지 않고 보존한다.

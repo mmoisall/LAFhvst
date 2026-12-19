@@ -1375,3 +1375,183 @@ def test_diff_id_floor_ignored_when_listing_reached_end():
     out = post_audit.diff_posts(local, remote, head=False, lower_unbounded=True)
 
     assert [item["post_id"] for item in out["missing"]] == ["900"]
+
+
+def test_listing_untrusted_needs_both_ratio_and_count():
+    """목록이 짧게 오면 누락이 한꺼번에 잡힌다. 건수와 비율을 함께 본다."""
+    assert post_audit.listing_untrusted(3, 4000) is False
+    assert post_audit.listing_untrusted(4000, 4100) is True
+    assert post_audit.listing_untrusted(60, 400) is False
+    # 비교 대상이 없는데 누락이 문턱을 넘으면 목록이 깨진 것이다.
+    assert post_audit.listing_untrusted(60, 0) is True
+
+
+def test_upsert_marks_unverifiable_instead_of_suspect():
+    """URL 이 없거나 열 수 없으면 의심 건으로 쌓지 않는다(판정 수단이 없다)."""
+    site = "audit-test-site-uv"
+    _clear_missing(site)
+    candidate = [{"post_id": "42", "post_url": "", "posted_at": datetime(2026, 1, 1)}]
+    try:
+        result = post_audit._upsert_missing(site, None, candidate, mark_gone=False)
+        assert result["new_suspect"] == 0
+        assert result["unverifiable"] == 1
+        row = _missing_rows(site)[0]
+        assert row.state == post_audit.STATE_UNVERIFIABLE
+        assert row.reason.startswith(post_audit.UNVERIFIABLE_PREFIX)
+
+        # 다시 관측해도 suspect 로 올라가지 않고, 현황·목록에서도 빠진다.
+        post_audit._upsert_missing(site, None, candidate, mark_gone=False)
+        assert _missing_rows(site)[0].state == post_audit.STATE_UNVERIFIABLE
+        payload = post_audit.snapshot(limit=200)
+        assert all(item["post_id"] != "42" for item in payload["items"])
+        assert payload["counts"].get(post_audit.STATE_UNVERIFIABLE, 0) == 0
+    finally:
+        _clear_missing(site)
+
+
+def test_upsert_promotes_unverifiable_back_when_url_is_usable():
+    site = "audit-test-site-uv2"
+    _clear_missing(site)
+    try:
+        post_audit._upsert_missing(
+            site,
+            None,
+            [{"post_id": "43", "post_url": "", "posted_at": datetime(2026, 1, 1)}],
+            mark_gone=False,
+        )
+        fixed = {
+            "post_id": "43",
+            "post_url": "https://example.invalid/43",
+            "posted_at": datetime(2026, 1, 1),
+        }
+        result = post_audit._upsert_missing(site, None, [fixed], mark_gone=False)
+        assert result["new_suspect"] == 1
+        row = _missing_rows(site)[0]
+        assert row.state == post_audit.STATE_SUSPECT
+        assert row.reason == "목록 누락"
+    finally:
+        _clear_missing(site)
+
+
+def test_local_posts_rebuilds_url_that_verify_cannot_open():
+    """표시명이 핸들 자리에 들어간 예전 URL 은 소스 핸들로 다시 만든다."""
+    site = "audit-test-site-uv3"
+    _clear_missing(site)
+    session = _session()
+    try:
+        source = models.create_source(
+            session,
+            {
+                "name": "uv3",
+                "url": "https://example.invalid/uv3",
+                "site": "twitter",
+                "key": "bnm6517(1451356918904098849)",
+                "cyc_option": 1,
+            },
+        )
+        source_id = int(source["id"])
+        session.add(
+            models.PostIndex(
+                source_id=source_id,
+                site="twitter",
+                uploader_key="1451356918904098849",
+                uploader_name="하루",
+                post_id="1234567890",
+                post_url="https://x.com/하루/status/1234567890",
+                posted_at=datetime(2026, 1, 1),
+                media_rel="m.jpg",
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+    try:
+        rows = post_audit._local_posts(
+            source_id, "twitter", "bnm6517(1451356918904098849)"
+        )
+        assert rows[0]["post_url"] == "https://x.com/bnm6517/status/1234567890"
+    finally:
+        session = _session()
+        try:
+            session.query(models.PostIndex).filter(
+                models.PostIndex.source_id == source_id
+            ).delete()
+            row = session.get(models.Source, source_id)
+            if row is not None:
+                session.delete(row)
+            session.commit()
+        finally:
+            session.close()
+        _clear_missing(site)
+
+
+def test_run_source_discards_listing_that_lost_most_posts(monkeypatch):
+    """목록이 짧게 와서 색인 대부분이 누락으로 잡히면 그 패스는 반영하지 않는다."""
+    import asyncio
+
+    site = "audit-untrusted-site"
+    _clear_missing(site)
+    session = _session()
+    try:
+        source = models.create_source(
+            session,
+            {
+                "name": "untrusted",
+                "url": "https://example.invalid/x",
+                "site": site,
+                "key": "x",
+                "cyc_option": 1,
+            },
+        )
+        source_id = int(source["id"])
+        base = datetime(2026, 1, 1)
+        for index in range(60):
+            session.add(
+                models.PostIndex(
+                    source_id=source_id,
+                    site=site,
+                    uploader_key="x",
+                    post_id=str(700 + index),
+                    post_url="https://example.invalid/post/%d" % (700 + index),
+                    posted_at=base + timedelta(minutes=index),
+                    media_rel="m.jpg",
+                )
+            )
+        session.commit()
+    finally:
+        session.close()
+
+    listing = [[2, {"tweet_id": "700", "date": "2026-01-01 00:00:00"}]]
+
+    async def fake_list(url, **kwargs):
+        return {"ok": True, "requests": 1, "payload": listing, "errors": []}
+
+    monkeypatch.setattr(
+        post_audit, "_acquire_profile", lambda source: {"id": 1, "context_dir": None}
+    )
+    monkeypatch.setattr(
+        post_audit, "_profile_budget", lambda profile_id, settings=None: {"allowed": 200}
+    )
+    monkeypatch.setattr(post_audit, "_command_options", lambda profile, site: [])
+    monkeypatch.setattr(post_audit, "_pacing", lambda profile: None)
+    monkeypatch.setattr(post_audit, "_record_usage", lambda *args: None)
+    monkeypatch.setattr(gdl_executor, "list_source_posts", fake_list)
+
+    try:
+        result = asyncio.run(post_audit.run_source(source_id, trigger="test"))
+        assert result["untrusted"] is True, result
+        assert result["new_suspect"] == 0
+        assert _missing_rows(site) == []
+    finally:
+        _clear_missing(site)
+        session = _session()
+        try:
+            session.query(models.PostIndex).filter(
+                models.PostIndex.source_id == source_id
+            ).delete()
+            row = session.get(models.Source, source_id)
+            if row is not None:
+                session.delete(row)
+            session.commit()
+        finally:
+            session.close()

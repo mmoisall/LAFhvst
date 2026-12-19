@@ -88,6 +88,15 @@ STATE_SUSPECT = "suspect"
 STATE_GONE = "gone"
 STATE_RESTORED = "restored"
 STATE_IGNORED = "ignored"
+#: 판정 수단이 없어 의심 건으로 쌓지 않는 상태. ``post_url`` 이 없거나 열 수 없는
+#: URL 이면 단건 확인이 실패해 ``suspect`` 에서 영원히 빠져나오지 못한다.
+STATE_UNVERIFIABLE = "unverifiable"
+
+#: 한 패스의 누락이 이 비율을 넘고 건수도 ``LISTING_UNTRUSTED_MIN`` 이상이면 목록
+#: 조회가 깨진 것으로 본다. 실측: 한 소스의 색인 4,156건 중 4,023건(97%)이 1분 안에
+#: 몰려 잡혔다. 게시물이 그만큼 사라진 것이 아니라 목록이 짧게 온 것이다.
+LISTING_UNTRUSTED_RATIO = 0.5
+LISTING_UNTRUSTED_MIN = 50
 
 #: 같은 초에 이만큼 몰려 잡히면 게시물 판정이 아니라 **목록 신뢰 실패**로 본다.
 #: 실측: 소스 하나의 색인 4,156건 중 4,023건이 같은 초에 누락으로 잡혔다.
@@ -101,6 +110,9 @@ CLEANUP_LABELS = {
     "url_not_fetchable": "URL에 공백·비ASCII",
     "burst": "한 번에 몰려 잡힘",
 }
+
+#: 검증 수단이 없어 의심 건으로 쌓지 않은 행의 ``reason`` 접두사.
+UNVERIFIABLE_PREFIX = "검증 불가: "
 
 
 def _now() -> datetime:
@@ -414,6 +426,23 @@ def diff_posts(
     }
 
 
+def listing_untrusted(missing: int, local: int) -> bool:
+    """이번 패스의 누락을 판정으로 인정할 수 있는지.
+
+    목록 조회가 깨지면 gallery-dl 이 빈 목록이나 짧은 목록을 돌려주고, ``diff_posts``
+    는 그 소스의 색인 대부분을 누락으로 판정한다(실측: 4,156건 중 4,023건). 게시물이
+    그만큼 한꺼번에 사라지는 일은 드물고, 설령 그렇더라도 로컬 파일은 남아 다음 패스에서
+    다시 잡히므로, 한 패스를 버리는 쪽이 오탐을 쌓는 것보다 낫다.
+    """
+    missing_count = max(0, int(missing))
+    total = max(0, int(local))
+    if missing_count < LISTING_UNTRUSTED_MIN:
+        return False
+    if total <= 0:
+        return True
+    return missing_count / total >= LISTING_UNTRUSTED_RATIO
+
+
 # -------------------------------------------------------------------- archiving
 def deleted_root(root_path: str | None) -> str | None:
     """격리 루트(``[DELETED]``) 경로. 저장소 루트를 모르면 ``None``.
@@ -545,7 +574,24 @@ def _load_source(source_id: int) -> dict | None:
         session.close()
 
 
-def _local_posts(source_id: int, site: str) -> list[dict]:
+def _verify_url(row, site: str, source_key: str | None = None) -> str | None:
+    """단건 확인에 쓸 게시물 URL.
+
+    색인 시점에 URL 규칙이 없던 행(예: e621)은 여기서 만들고, 표시명이 핸들 자리에
+    들어가 열 수 없는 URL 이 저장된 행도 핸들로 다시 만든다. 그러지 않으면 그 게시물은
+    감사에서 영원히 "확인 불가"로 남는다.
+    """
+    stored = str(row.post_url or "")
+    if stored and not _has_odd_chars(stored):
+        return stored
+    author = post_index.url_author(
+        row.site or site, source_key, row.uploader_name, row.uploader_key
+    )
+    rebuilt = post_index.post_url(row.site or site, author, row.post_id)
+    return rebuilt or (stored or None)
+
+
+def _local_posts(source_id: int, site: str, source_key: str | None = None) -> list[dict]:
     session = get_session()
     try:
         rows = (
@@ -565,10 +611,7 @@ def _local_posts(source_id: int, site: str) -> list[dict]:
             {
                 "post_id": row.post_id,
                 "posted_at": _naive(row.posted_at),
-                # 색인 시점에 URL 규칙이 없던 행(예: e621)은 여기서 만들어 준다.
-                # verify 는 이 URL 로 단건 확인하므로 없으면 2회 관측을 기다려야 한다.
-                "post_url": row.post_url
-                or post_index.post_url(row.site or site, row.uploader_key, row.post_id),
+                "post_url": _verify_url(row, site, source_key),
                 "media_rel": row.media_rel,
                 "site": row.site,
             }
@@ -661,13 +704,20 @@ def _upsert_missing(site, source_id, candidates, *, mark_gone) -> dict:
     ``mark_gone`` 이 True 면 1회 누락으로도 ``gone`` 으로 올린다(verify 확인).
     """
     now = _now()
-    result = {"new_suspect": 0, "promoted": 0, "gone_ids": [], "restored": 0}
+    result = {
+        "new_suspect": 0,
+        "promoted": 0,
+        "gone_ids": [],
+        "restored": 0,
+        "unverifiable": 0,
+    }
     session = get_session()
     try:
         for item in candidates:
             post_id = str(item.get("post_id") or "")
             if not post_id:
                 continue
+            noise = None if mark_gone else missing_noise_reason(item)
             row = session.execute(
                 select(models.PostMissing)
                 .where(models.PostMissing.site == site)
@@ -682,9 +732,17 @@ def _upsert_missing(site, source_id, candidates, *, mark_gone) -> dict:
                     posted_at=item.get("posted_at"),
                     media_rel=item.get("media_rel"),
                     # verify 가 이미 확인했으면 첫 관측에 바로 gone 으로 넣는다.
-                    state=STATE_GONE if mark_gone else STATE_SUSPECT,
+                    state=(
+                        STATE_GONE
+                        if mark_gone
+                        else (STATE_UNVERIFIABLE if noise else STATE_SUSPECT)
+                    ),
                     checks=1,
-                    reason="목록 누락",
+                    reason=(
+                        UNVERIFIABLE_PREFIX + CLEANUP_LABELS.get(noise, noise)
+                        if noise
+                        else "목록 누락"
+                    ),
                     first_seen_at=now,
                     last_checked_at=now,
                     gone_at=now if mark_gone else None,
@@ -692,12 +750,28 @@ def _upsert_missing(site, source_id, candidates, *, mark_gone) -> dict:
                 session.add(row)
                 if mark_gone:
                     result["promoted"] += 1
+                elif noise:
+                    result["unverifiable"] += 1
                 else:
                     result["new_suspect"] += 1
                 continue
             if row.state in (STATE_IGNORED, STATE_GONE):
                 row.last_checked_at = now
                 continue
+            # 판정 수단이 없는 행은 의심 건으로 올리지 않는다. 예전 규칙이 남긴 행도
+            # 여기서 함께 정리된다(URL 을 고칠 수 없으면 확인 자체가 불가능하다).
+            if noise:
+                if row.state != STATE_UNVERIFIABLE:
+                    result["unverifiable"] += 1
+                row.state = STATE_UNVERIFIABLE
+                row.reason = UNVERIFIABLE_PREFIX + CLEANUP_LABELS.get(noise, noise)
+                row.last_checked_at = now
+                continue
+            if row.state == STATE_UNVERIFIABLE:
+                # URL 을 고칠 수 있게 되었으면 다시 판정 대상으로 돌려 놓는다.
+                row.state = STATE_SUSPECT
+                row.reason = "목록 누락"
+                result["new_suspect"] += 1
             row.checks = int(row.checks or 0) + 1
             row.last_checked_at = now
             row.source_id = source_id or row.source_id
@@ -1157,11 +1231,11 @@ async def run_source(source_id: int, *, trigger: str = "scheduler") -> dict:
     # 비교 대상(로컬 색인)부터 확인한다. 색인이 비어 있으면 원격 목록을 받아도
     # 판정할 게 없으므로 요청을 쓰기 전에 걸러야 한다 — 40개 소스가 매 틱 후보
     # 앞자리를 차지하며 예산만 태우는 것을 막는다.
-    local = await asyncio.to_thread(_local_posts, int(source_id), site)
+    local = await asyncio.to_thread(_local_posts, int(source_id), site, source.get("key"))
     if not local and not state.get("audit_indexed_at"):
         # 색인 행이 0 인 소스는 첫 감사에서 한 번만 디스크를 훑는다.
         await asyncio.to_thread(_bootstrap_index, source)
-        local = await asyncio.to_thread(_local_posts, int(source_id), site)
+        local = await asyncio.to_thread(_local_posts, int(source_id), site, source.get("key"))
         await asyncio.to_thread(
             _set_source_audit, int(source_id), audit_indexed_at=_now()
         )
@@ -1280,7 +1354,7 @@ async def run_source(source_id: int, *, trigger: str = "scheduler") -> dict:
             "requests": requests,
         }
 
-    local = await asyncio.to_thread(_local_posts, int(source_id), site)
+    local = await asyncio.to_thread(_local_posts, int(source_id), site, source.get("key"))
     # 받은 개수가 요청보다 적으면 목록 끝까지 본 것이다 → 아래쪽 경계를 연다.
     diffed = diff_posts(
         local,
@@ -1288,13 +1362,34 @@ async def run_source(source_id: int, *, trigger: str = "scheduler") -> dict:
         head=(plan["pass"] == "head"),
         lower_unbounded=len(remote) < count,
     )
-    updated = await asyncio.to_thread(
-        _upsert_missing,
-        site,
-        source.get("id"),
-        diffed["missing"],
-        mark_gone=False,
-    )
+    # 목록이 짧게 오면 그 소스의 색인 대부분이 한꺼번에 누락으로 잡힌다(실측 97%).
+    # 개별 판정으로 쓸 수 없으므로 이번 패스의 누락은 버리고 복귀만 반영한다.
+    untrusted = listing_untrusted(len(diffed["missing"]), len(local))
+    if untrusted:
+        updated = {
+            "new_suspect": 0,
+            "promoted": 0,
+            "gone_ids": [],
+            "restored": 0,
+            "unverifiable": 0,
+        }
+        error_logger.log(
+            "WARN",
+            "audit",
+            "감사 목록 신뢰 실패(%s %s): 로컬 %d건 중 %d건 누락 — 이번 패스는 반영하지 않음"
+            % (source.get("name"), post_range, len(local), len(diffed["missing"])),
+            scope="system",
+            source_id=int(source_id),
+            transient=True,
+        )
+    else:
+        updated = await asyncio.to_thread(
+            _upsert_missing,
+            site,
+            source.get("id"),
+            diffed["missing"],
+            mark_gone=False,
+        )
     restored = await asyncio.to_thread(
         _mark_restored,
         site,
@@ -1352,8 +1447,10 @@ async def run_source(source_id: int, *, trigger: str = "scheduler") -> dict:
         "missing": len(diffed["missing"]),
         "restored": len(restored),
         "new_suspect": updated["new_suspect"],
+        "unverifiable": updated["unverifiable"],
         "promoted": updated["promoted"] + len(verified_gone),
         "archived": len(gone_rows),
+        "untrusted": untrusted,
         "trigger": trigger,
         "seconds": round(elapsed, 1),
     }
@@ -1386,11 +1483,14 @@ def snapshot(*, source_id=None, state=None, limit=200) -> dict:
     session = get_session()
     try:
         rows = session.execute(select(models.PostMissing)).scalars().all()
+        # 무시·검증 불가는 판정 대상이 아니다. 집계·소스별 요약에서 빼야 배지가
+        # 진짜 소실 건수를 보여 준다.
+        hidden = (STATE_IGNORED, STATE_UNVERIFIABLE)
         counts: dict[str, int] = {}
         per_source: dict[int, dict] = {}
         for row in rows:
             key = (row.state or STATE_SUSPECT).strip().lower()
-            if row.state != STATE_IGNORED:
+            if row.state not in hidden:
                 counts[key] = counts.get(key, 0) + 1
             sid = row.source_id
             if sid is None or key not in ("suspect", "gone"):
@@ -1408,6 +1508,9 @@ def snapshot(*, source_id=None, state=None, limit=200) -> dict:
             statement = statement.where(models.PostMissing.source_id == int(source_id))
         if state:
             statement = statement.where(models.PostMissing.state == state)
+        else:
+            # 기본 목록은 판정 대상만 보여 준다. 무시·검증 불가 행은 state= 로 조회한다.
+            statement = statement.where(models.PostMissing.state.not_in(hidden))
         listed = session.execute(statement.limit(max(1, min(1000, int(limit))))).scalars().all()
         budgets = []
         for profile in session.execute(select(models.Profile)).scalars().all():
