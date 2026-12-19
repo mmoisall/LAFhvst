@@ -145,7 +145,8 @@ def test_apply_saves_image_and_post_record(monkeypatch, download_dir):
     media = [name for name in os.listdir(download_dir) if name.endswith(".jpg")]
     assert len(media) == 1
     assert "2854375-1" in media[0]
-    assert os.path.isfile(
+    # 미디어별 JSON 은 만들지 않는다. 글 기록 1파일이 그 값을 대신한다.
+    assert not os.path.isfile(
         os.path.join(download_dir, ".metadata", media[0] + ".json")
     )
 

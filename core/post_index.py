@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import and_, case, func, or_
 
-from . import site_url, utils
+from . import dcinside, site_url, utils
 from .models import PostIndex, select
 
 MEDIA_EXTENSIONS = set(utils.IMAGE_EXTENSIONS) | {
@@ -505,6 +505,30 @@ def engagement_getter(weights):
     return get
 
 
+def _record_info(record) -> dict | None:
+    """디시 글 기록(`.metadata/posts`) → 색인이 읽는 메타 형태.
+
+    디시는 미디어별 `.metadata/<파일명>.json` 을 쓰지 않는다. 지표·주소·작성자를 글 기록
+    한 파일에서 얻는다. 본문(`body`)은 넣지 않는다 — 색인 제목은 `title` 이고, 글 전문은
+    뷰어(`post_view`)가 읽는다.
+    """
+    if not isinstance(record, dict):
+        return None
+    author = record.get("author") if isinstance(record.get("author"), dict) else {}
+    return {
+        "category": record.get("category") or "dcinside",
+        "id": record.get("id"),
+        "board": record.get("board"),
+        "title": record.get("title"),
+        "user": author,
+        "date": record.get("date"),
+        "post_url": record.get("post_url"),
+        "views": record.get("views"),
+        "score": record.get("recommend"),
+        "comments": record.get("comment_total"),
+    }
+
+
 def _post_from_media(path, rel, name, info, source):
     site = (source.get("site") or "").strip().lower()
     uploader_key = _clean_uploader_name(source.get("key"))
@@ -596,7 +620,7 @@ def _post_from_media(path, rel, name, info, source):
         "rating": rating,
         "media_rel": rel,
         # 한 게시물의 모든 미디어(다중 이미지). 색인은 media_rel(첫 파일)만 저장하지만
-        # 감사(post_audit)는 소실 게시물의 파일을 전부 [DELETED] 로 옮겨야 한다.
+        # 감사(post_audit)는 소실 게시물의 파일을 전부 [RESCUED] 로 옮겨야 한다.
         "media_rels": [rel],
         "origin": origin,
     }
@@ -606,6 +630,11 @@ def iter_source_posts(directory, source):
     """소스 디렉터리를 한 번 훑어 게시물 dict 목록을 만든다(게시물 단위 병합)."""
     if not directory or not os.path.isdir(directory):
         return []
+    records = (
+        dcinside.post_records(directory)
+        if (source.get("site") or "").strip().lower() == "dcinside"
+        else {}
+    )
     posts = {}
     for root, dirs, files in os.walk(directory):
         dirs[:] = [name for name in dirs if name not in utils.EXCLUDED_DIRNAMES]
@@ -618,6 +647,9 @@ def iter_source_posts(directory, source):
             path = os.path.join(root, name)
             rel = os.path.relpath(path, directory)
             info = _load_info(utils._find_info_path(directory, path))
+            if info is None and records:
+                # 미디어별 JSON 이 없는 디시 글은 글 기록에서 지표·주소를 얻는다.
+                info = _record_info(records.get(str(parse_filename(name).get("post_id") or "")))
             entry = _post_from_media(path, rel, name, info, source)
             key = entry["post_id"]
             existing = posts.get(key)
@@ -680,7 +712,7 @@ def media_rels_of_post(directory, post_id, representative=None, *, include_video
     - 하나도 없으면 대표 파일과 같은 접두어를 가진 파일로 묶는다(픽시브 레거시 포맷은
       게시물 ID 가 괄호 안에만 있어 파일명 파싱이 제목을 ID 로 준다).
     - 번호(``-{n}``)가 같은 파일은 같은 미디어를 두 이름으로 다시 받은 것이라 하나만 남긴다.
-    - 파일이 하나도 안 잡히면(감사로 ``[DELETED]`` 이동) 대표 파일만 돌려준다.
+    - 파일이 하나도 안 잡히면(감사로 ``[RESCUED]`` 이동) 대표 파일만 돌려준다.
     - ``include_video`` 는 글 뷰어 전용이다. 갤러리 넘겨보기는 이미지로만 그리므로 기본값에서는
       동영상을 빼 둔다(라이트박스가 재생할 수 없는 파일을 받게 되기 때문).
 

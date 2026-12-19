@@ -24,7 +24,8 @@
 - 아카이브에 그 번호의 디렉터리가 없으면 실패가 아니라 '없음'으로 센다(그쪽도 못 받은 글).
 - 이미 있는 파일은 **크기**로 알아본다. 같은 글의 다른 첨부는 크기가 겹칠 일이 없고,
   내려받지 않고 판정할 수 있는 유일한 값이다(저장 이름·메타데이터는 수집 경로마다 다르다).
-- 저장 이름·메타데이터는 수집기와 같은 규칙(`dcinside.build_filename`·`metadata_for`)을 쓴다.
+- 저장 이름은 수집기와 같은 규칙(`dcinside.build_filename`)을 쓴다. 미디어별 메타데이터는
+  쓰지 않는다(글 기록이 이미 있고, 수집기도 같은 규칙이다).
 - 동영상(.mp4/.webm)도 같은 경로로 받는다. 2021~2024년 이 작가의 동영상 3건이 이렇게 빠져 있었다.
 """
 
@@ -288,7 +289,6 @@ def import_numbers(
         directory = source.get("download_directory") or ""
         target = dcinside.parse_target(source) or {}
         board = target.get("board") or source.get("key") or ""
-        prefix = target.get("prefix") or ""
     finally:
         session.close()
     if not directory or not os.path.isdir(directory):
@@ -341,7 +341,6 @@ def import_numbers(
             continue
         attachments = media_files(entries)
         post, detail = _post_and_detail(record)
-        total = max(len(attachments), max([entry["num"] for entry in local], default=0))
         missing = missing_files(attachments, local, force=force)
         if not apply_changes:
             if missing:
@@ -373,11 +372,6 @@ def import_numbers(
             except OSError as exc:
                 summary["failed"].append((number, "저장 실패: %s" % exc))
                 continue
-            dcinside._write_metadata(
-                directory,
-                filename,
-                dcinside.metadata_for(post, detail, board, prefix, next_num, total, entry["name"]),
-            )
             next_num += 1
             saved_here += 1
             summary["saved"] += 1

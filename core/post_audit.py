@@ -540,13 +540,21 @@ def archive_sources_for(source_dir: str, abs_path: str) -> list[str]:
     return rels
 
 
-def _post_files(source_dir: str, posts) -> dict:
+def _post_files(source_dir: str, posts, site: str = "") -> dict:
     """게시물 ID → 격리할 상대경로 목록(미디어 + 사이드카).
 
     ``post_index.scan_source`` 를 그대로 쓴다(색인과 같은 규칙으로 파일을 묶어야
     격리본이 색인 결과와 어긋나지 않는다). 감사는 소실 건이 있을 때만 이 스캔을
     돌리므로 비용은 소스당 1회다.
+
+    디시는 미디어별 사이드카가 없고 글 기록 1파일만 있다. 미디어를 옮길 때 그 글의
+    기록도 함께 옮겨야 나중에 무엇이 사라졌는지 대조할 수 있다.
     """
+    records = (
+        dcinside.post_record_paths(source_dir)
+        if (site or "").strip().lower() == "dcinside"
+        else {}
+    )
     mapping: dict[str, list[str]] = {}
     for post in posts or []:
         post_id = str(post.get("post_id") or "")
@@ -560,6 +568,9 @@ def _post_files(source_dir: str, posts) -> dict:
             rels = archive_sources_for(
                 source_dir, os.path.join(source_dir, post["media_rel"])
             )
+        record_path = records.get(post_id)
+        if record_path:
+            rels.append(os.path.relpath(record_path, source_dir))
         if rels:
             mapping[post_id] = rels
     return mapping
@@ -1107,7 +1118,7 @@ def _archive_gone(source: dict, gone_rows: list[dict]) -> list[dict]:
     if not gone_rows or not source_dir or not os.path.isdir(source_dir):
         return []
     posts = post_index.scan_source(source)
-    files = _post_files(source_dir, posts)
+    files = _post_files(source_dir, posts, source.get("site") or "")
     save_path = source.get("save_path") or os.path.dirname(os.path.abspath(source_dir))
     root_path = source.get("root_name") or ""
     updates = []

@@ -223,9 +223,11 @@ def test_dry_run_lists_targets_without_touching_files(monkeypatch, tmp_path):
     assert [name for name in os.listdir(directory) if name.endswith(".png")] == []
 
 
-def test_apply_writes_media_and_metadata(monkeypatch, tmp_path):
+def test_apply_writes_media_without_media_metadata(monkeypatch, tmp_path):
     directory = str(tmp_path)
-    _record(directory, "891272")
+    record_path = _record(directory, "891272")
+    with open(record_path, encoding="utf-8") as handle:
+        record_before = handle.read()
     client = FakeClient({"891272": [{"name": "abcd.png", "size": len(PNG)}]})
     summary = _run(monkeypatch, directory, client, ["891272"])
     assert summary["saved"] == 1
@@ -234,11 +236,13 @@ def test_apply_writes_media_and_metadata(monkeypatch, tmp_path):
     assert len(media) == 1
     assert "- dcinside - 891272-1(" in media[0]
     assert media[0].startswith("2021-02-17 185456 - 어스름빛")
-    info = json.loads(open(os.path.join(directory, ".metadata", media[0] + ".json"), encoding="utf-8").read())
-    assert info["id"] == 891272
-    assert info["views"] == 344
-    assert info["score"] == 28
-    assert info["board"] == "furry"
+    # 수집기와 같은 규칙으로 미디어만 추가한다. 미디어별 JSON 은 쓰지 않고, 이미 있는
+    # 글 기록도 건드리지 않는다(지표는 수집 시점 값으로 남는다).
+    assert not os.path.isfile(
+        os.path.join(directory, ".metadata", media[0] + ".json")
+    )
+    with open(record_path, encoding="utf-8") as handle:
+        assert handle.read() == record_before
 
 
 def test_apply_appends_after_existing_files(monkeypatch, tmp_path):

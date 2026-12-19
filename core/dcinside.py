@@ -13,18 +13,18 @@ gallery-dl의 dcinside 추출기는 게시물 URL 하나만 처리하고, 이미
     갤로그    https://gallog.dcinside.com/<uid>/posting
     게시물    https://gall.dcinside.com/board/view/?id=<board>&no=<번호>
 
-산출물은 gallery-dl 수집과 같은 규약을 따른다.
+산출물은 gallery-dl 수집과 파일명 규약을 맞춘다.
 
     {YYYY-MM-DD HHMMSS} - {작성자} - dcinside - {게시물번호}-{순번}({제목} - {원본 첨부파일명}).{ext}
-    .metadata/{같은 이름}.json
-    .metadata/posts/{갤러리}-{게시물번호}.json   (본문·댓글)
+    .metadata/posts/{갤러리}-{게시물번호}.json   (본문·댓글·지표)
 
-이미지가 없는 글은 내려받을 파일이 없으므로 이미지 메타데이터도 남지 않는다. 글 자체의
-기록(본문·댓글)은 미디어와 분리해 `.metadata/posts/` 에 게시물 1건당 1파일로 둔다. 같은
-본문·댓글이 이미지 수만큼 중복되지 않고, 텍스트만 있는 글도 흔적이 남는다.
+글 기록은 미디어와 분리해 `.metadata/posts/` 에 게시물 1건당 1파일로 둔다. 같은 본문·
+댓글이 이미지 수만큼 중복되지 않고, 텍스트만 있는 글도 흔적이 남는다. 미디어별
+`.metadata/<파일명>.json` 은 쓰지 않는다 — 글 기록이 같은 값(제목·작성자·추천·조회·댓글
+수·주소)을 이미 갖고 있어 이미지 수만큼 복제할 이유가 없다. 색인·감사도 글 기록을 읽는다.
 
 원본 첨부파일명은 DC가 게시물의 "원본 첨부파일"로 보여 주는 이름 그대로 남긴다. 파일명
-에서는 괄호 안에 붙이고(규약 유지), 메타데이터에는 `original_filename` 으로 따로 남긴다.
+에서는 괄호 안에 붙인다(규약 유지).
 DC는 이미지 첨부를 업로드 시 UUID(`01a26c61-b5f7-73d4-b186-c4a3a050ffe1.jpg`)로 바꿔
 저장하므로 게시자가 쓴 이름(`IMG_0500.jpg`)이 남는 경우는 문서 첨부뿐이다. 어느 쪽이든
 이름이 잘리면 원문과 대조할 수 없어 첨부 이름은 통째로 두고 제목을 줄인다.
@@ -1347,39 +1347,6 @@ def build_filename(posted, author, no, num, title, ext, original=None) -> str:
     return "%s - %s - dcinside - %s-%d(%s).%s" % (stamp, name, no, num, subject, extension)
 
 
-def metadata_for(
-    post: dict, media_hit: dict, board: str, prefix: str, num: int, total: int, original: str = ""
-) -> dict:
-    posted = media_hit["posted"] or post.get("posted")
-    nick = media_hit["nick"] or post.get("nick") or ""
-    uid = media_hit["uid"] or post.get("uid") or ""
-    recommend = post.get("recommend") or 0
-    info = {
-        "category": "dcinside",
-        "subcategory": "gallery",
-        "id": int(post["no"]),
-        "board": board,
-        "title": media_hit["title"] or post.get("title") or "",
-        # 색인·검색에 쓰는 값이라 길이를 자른다(글 단위 전문은 `.metadata/posts` 에 있다).
-        "content": (media_hit.get("body") or "")[:2000],
-        "user": {"name": nick, "id": uid or nick, "ip": media_hit["ip"] or post.get("ip") or ""},
-        "username": uid or nick,
-        "display_name": nick,
-        "date": posted.isoformat() if posted else None,
-        "post_url": view_url(board, prefix, post["no"]),
-        "views": max(media_hit.get("views") or 0, post.get("views") or 0),
-        "comments": post.get("comments") or 0,
-        "score": recommend,
-        "num": num,
-        "count": total,
-        "type": post.get("type") or "",
-    }
-    if original:
-        # 게시자가 올린 원본 이름(`IMG_0500.jpg`). 저장 파일명과 달리 확장자까지 그대로다.
-        info["original_filename"] = original
-    return info
-
-
 # --------------------------------------------------------------------- 수집
 def build_session(cookie_path: str | None = None, proxy: str | None = None) -> requests.Session:
     session = requests.Session()
@@ -1657,16 +1624,6 @@ def _download(session, url: str, temp: str, referer: str, *, retries: int = 2, t
     return False, reason or "알 수 없는 오류", "", ""
 
 
-def _write_metadata(directory: str, filename: str, info: dict) -> None:
-    meta_path = os.path.join(directory, utils.METADATA_DIRNAME, filename + ".json")
-    try:
-        utils.ensure_dir(os.path.dirname(meta_path))
-        with open(meta_path, "w", encoding="utf-8") as handle:
-            json.dump(info, handle, ensure_ascii=False, indent=1)
-    except OSError:
-        pass
-
-
 def poster_path(directory: str, media_name: str, ext: str = "jpg") -> str:
     """동영상 첨부 1건의 포스터 경로 — 미디어 파일명의 확장자만 바꿔 둔다.
 
@@ -1729,13 +1686,64 @@ def _save_poster(
     return target
 
 
+def records_directory(directory: str) -> str:
+    """글 기록 폴더(`.metadata/posts`)."""
+    return os.path.join(str(directory or ""), utils.METADATA_DIRNAME, POST_DIRNAME)
+
+
 def post_file_path(directory: str, board, no) -> str:
     """게시물 1건의 본문·댓글 기록 경로."""
     board_part = safe_filename_part(board, 40) or "board"
     number_part = safe_filename_part(no, 20) or "0"
     return os.path.join(
-        directory, utils.METADATA_DIRNAME, POST_DIRNAME, "%s-%s.json" % (board_part, number_part)
+        records_directory(directory), "%s-%s.json" % (board_part, number_part)
     )
+
+
+def post_records(directory: str) -> dict[str, dict]:
+    """`.metadata/posts/*.json` 을 게시물 번호 → 기록으로 읽는다.
+
+    미디어별 `.metadata/<파일명>.json` 을 쓰지 않으므로, 색인(`post_index`)이 반영 지표·
+    게시 주소·작성자를 이 기록에서 얻는다. 읽기 실패는 건너뛴다(색인에 파일명 폴백이 있다).
+    """
+    folder = records_directory(directory)
+    records: dict[str, dict] = {}
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return records
+    for name in names:
+        if not name.lower().endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(folder, name), "r", encoding="utf-8") as handle:
+                record = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        post_id = str(record.get("id") or "").strip()
+        if post_id:
+            records[post_id] = record
+    return records
+
+
+def post_record_paths(directory: str) -> dict[str, str]:
+    """게시물 번호 → 기록 파일 경로. 파일을 열지 않고 이름만 쓴다(감사 격리용)."""
+    folder = records_directory(directory)
+    paths: dict[str, str] = {}
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return paths
+    for name in names:
+        stem, extension = os.path.splitext(name)
+        if extension.lower() != ".json":
+            continue
+        _board, sep, number = stem.rpartition("-")
+        if sep and number:
+            paths[number] = os.path.join(folder, name)
+    return paths
 
 
 def write_post_file(
@@ -1745,16 +1753,17 @@ def write_post_file(
     post: dict,
     detail: dict,
     comments: dict | None = None,
+    has_media: bool = False,
 ) -> str | None:
-    """게시물 1건의 본문·댓글을 `.metadata/posts/<갤러리>-<번호>.json` 으로 남긴다.
+    """게시물 1건의 본문·댓글·지표를 `.metadata/posts/<갤러리>-<번호>.json` 으로 남긴다.
 
-    이미지 메타데이터(`_write_metadata`)는 이미지 1건당 1파일이라 여러 장짜리 글이면 본문이
-    그 수만큼 중복되고, 이미지가 없는 글은 아무 기록도 남지 않는다. 글 단위 기록을 따로 둬
-    두 문제를 함께 없앤다. 남길 내용(본문·댓글)이 없으면 파일을 만들지 않는다.
+    이 파일이 게시물의 유일한 기록이다(미디어별 `.metadata/<파일명>.json` 은 쓰지 않는다).
+    그래서 남길 본문·댓글이 없어도 첨부가 있는 글은 쓴다 — 지표·주소·작성자를 색인과 감사가
+    이 기록에서 읽는다. 본문도 첨부도 없는 글만 건너뛴다.
     """
     items = list((comments or {}).get("items") or [])
     body = detail.get("body") or ""
-    if not body and not items:
+    if not body and not items and not has_media:
         return None
     posted = detail.get("posted") or post.get("posted")
     record = {
@@ -1832,7 +1841,10 @@ def _collect_post_text(
             result.setdefault("comment_errors", []).append(
                 "게시물 %s: %s" % (post.get("no"), comments["error"])
             )
-    path = write_post_file(directory, board, prefix, post, detail, comments)
+    has_media = bool(detail.get("attachments") or detail.get("inline"))
+    path = write_post_file(
+        directory, board, prefix, post, detail, comments, has_media=has_media
+    )
     if path:
         result["posts_written"] = int(result.get("posts_written") or 0) + 1
     result["comments_collected"] = int(result.get("comments_collected") or 0) + len(comments["items"])
@@ -1863,7 +1875,6 @@ def _save_post(
 
     result["new_posts"] += 1
     page_url = view_url(board, prefix, post["no"])
-    total = len(media)
     try:
         present = os.listdir(directory)
     except OSError:
@@ -1917,11 +1928,6 @@ def _save_post(
             else:
                 present.append(filename)
                 result["downloaded"] += 1
-                _write_metadata(
-                    directory,
-                    filename,
-                    metadata_for(post, detail, board, prefix, index, total, original),
-                )
                 if on_line is not None:
                     on_line(dest)
                 # 동영상은 `<video>` 가 `src` 를 비우고 포스터만 주므로, 그 정지 화면을

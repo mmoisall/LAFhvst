@@ -1101,10 +1101,29 @@ def clear_text_title_hits(config: dict) -> None:
     config.pop("__title_candidate_hits", None)
 
 
+_FILENAME_DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}):?(\d{2}):?(\d{2})")
+
+
+def filename_datetime(name: str) -> datetime | None:
+    """파일명 앞의 `YYYY-MM-DD HHMMSS` → datetime (없으면 None).
+
+    저장 규약이 `{업로드 시각} - {작성자} - {사이트} - ...` 이라 파일명만으로 게시 시각을
+    알 수 있다. 대응 메타데이터가 없는 파일(디시 글 기록만 있는 폴더 등)에서 mtime(내려받은
+    시각) 대신 이 값을 쓴다.
+    """
+    match = _FILENAME_DATE.match(str(name or ""))
+    if not match:
+        return None
+    try:
+        return datetime.strptime("%s %s:%s:%s" % match.groups(), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
 def list_media_events(directory: str, cluster_minutes: float = 5.0) -> list[datetime]:
     """디렉터리(재귀)의 미디어 파일에서 업로드 시각을 수집한다.
 
-    - 각 파일: 대응하는 ``*.info.json`` 의 업로드 시각 우선, 없으면 파일 mtime.
+    - 각 파일: 대응하는 ``*.info.json`` 의 업로드 시각 → 파일명의 날짜 → 파일 mtime 순.
     - 동일/근접(``cluster_minutes``) 시각은 대표 1건으로 클러스터링하여 KDE 버스트 오염을 막는다.
     반환: 오래된 순으로 정렬된 고유 시각 목록.
     """
@@ -1122,6 +1141,8 @@ def list_media_events(directory: str, cluster_minutes: float = 5.0) -> list[date
             path = os.path.join(root, name)
             info_path = _find_info_path(directory, path, root)
             moment = upload_time_from_info(info_path) if info_path else None
+            if moment is None:
+                moment = filename_datetime(name)
             if moment is None:
                 try:
                     moment = datetime.fromtimestamp(os.path.getmtime(path))

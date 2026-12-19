@@ -347,7 +347,7 @@ def test_resolve_cutoff_accepts_both_forms():
     assert dcinside.resolve_cutoff(None, None) is None
 
 
-def test_collect_downloads_with_referer_and_writes_metadata(tmp_path, monkeypatch):
+def test_collect_downloads_with_referer_and_writes_post_record(tmp_path, monkeypatch):
     image = b"\xff\xd8" + b"0" * 500
     session = FakeSession(
         [
@@ -377,14 +377,15 @@ def test_collect_downloads_with_referer_and_writes_metadata(tmp_path, monkeypatc
     downloads = [call for call in session.calls if "download.php" in call["url"]]
     assert downloads and all("no=100" in call["headers"].get("Referer", "") for call in downloads)
     meta_dir = tmp_path / ".metadata"
-    # `.metadata` 에는 미디어별 JSON 외에 글 단위 기록 폴더(`posts/`)도 생긴다.
-    metas = sorted(path for path in meta_dir.iterdir() if path.is_file())
-    assert len(metas) == 2
-    info = json.loads(metas[0].read_text(encoding="utf-8"))
-    assert info["id"] == 100
-    assert info["post_url"] == "https://gall.dcinside.com/mgallery/board/view/?id=furry&no=100"
-    assert info["user"]["name"] == "Shiron"
-    assert info["date"].startswith("2026-12-14T14:40:57")
+    # 미디어별 JSON 은 만들지 않는다. 글 기록 1건(`posts/`)이 그 값을 대신한다.
+    assert [path.name for path in meta_dir.iterdir() if path.is_file()] == []
+    record = json.loads(
+        (meta_dir / "posts" / "furry-100.json").read_text(encoding="utf-8")
+    )
+    assert record["id"] == "100"
+    assert record["post_url"] == "https://gall.dcinside.com/mgallery/board/view/?id=furry&no=100"
+    assert record["author"]["name"] == "Shiron"
+    assert record["date"].startswith("2026-12-14T14:40:57")
     assert lines and not any(line.startswith("#") for line in lines)
 
 
@@ -434,8 +435,8 @@ def test_save_post_downloads_video_attachment(tmp_path):
     assert "- dcinside - 1248005-1(" in videos[0]
     assert os.path.getsize(os.path.join(str(tmp_path), videos[0])) == len(video)
     assert post_index.parse_filename(videos[0])["post_id"] == "1248005"
-    info = json.loads((tmp_path / ".metadata" / (videos[0] + ".json")).read_text(encoding="utf-8"))
-    assert info["original_filename"] == "9978d08.mp4"
+    # 미디어별 JSON 은 쓰지 않는다(글 기록은 수집 경로가 따로 남긴다).
+    assert not (tmp_path / ".metadata" / (videos[0] + ".json")).exists()
 
 
 def test_save_post_stores_video_poster_as_thumbnail(tmp_path):
@@ -547,7 +548,7 @@ def test_sniff_extension_prefers_bytes_over_url():
     assert dcinside._sniff_extension(b"<?php echo 1; ?>") == ""
 
 
-def test_save_post_records_original_attachment_name(tmp_path):
+def test_save_post_keeps_original_attachment_name_in_filename(tmp_path):
     image = b"\xff\xd8" + b"0" * 500
     detail = {
         "title": "팜술",
@@ -588,8 +589,8 @@ def test_save_post_records_original_attachment_name(tmp_path):
     assert "IMG_0500" in media[0]
     # 원본 이름을 붙여도 규약 파서가 게시물 번호를 계속 읽어야 중복 판정이 산다.
     assert post_index.parse_filename(media[0])["post_id"] == "100"
-    info = json.loads((tmp_path / ".metadata" / (media[0] + ".json")).read_text(encoding="utf-8"))
-    assert info["original_filename"] == "IMG_0500.jpg"
+    # 원본 이름은 파일명에만 남는다(미디어별 JSON 은 쓰지 않는다).
+    assert not (tmp_path / ".metadata" / (media[0] + ".json")).exists()
 
 
 @pytest.mark.parametrize(
@@ -655,8 +656,7 @@ def test_save_post_inline_image_uses_response_filename(tmp_path):
     assert len(media) == 1
     assert "1796745782" in media[0]
     assert post_index.parse_filename(media[0])["post_id"] == "200"
-    info = json.loads((tmp_path / ".metadata" / (media[0] + ".json")).read_text(encoding="utf-8"))
-    assert info["original_filename"] == "1796745782.jpg"
+    assert not (tmp_path / ".metadata" / (media[0] + ".json")).exists()
 
 
 def test_save_post_prefers_page_attachment_name_over_header(tmp_path):
@@ -985,6 +985,117 @@ def test_metadata_indexes_as_post(tmp_path):
     assert post["uploader_key"] == "eevee2679"
     assert post["origin"] == "metadata"
     assert post["title"] == "팜술"
+
+
+def test_post_record_stands_in_for_media_metadata(tmp_path):
+    """미디어별 JSON 이 없어도 글 기록에서 지표·주소를 얻는다.
+
+    디시는 미디어 1건당 JSON 을 쓰지 않는다. 글 기록으로 대체하지 않으면 추천·조회·댓글
+    수가 색인에서 빠져 인기 정렬이 디시만 뒤로 밀린다.
+    """
+    media = tmp_path / "2026-12-14 144057 - Shiron - dcinside - 100-1(팜술).jpg"
+    media.write_bytes(b"\xff\xd8" + b"0" * 500)
+    record = {
+        "category": "dcinside",
+        "board": "furry",
+        "id": "100",
+        "title": "팜술",
+        "post_url": "https://gall.dcinside.com/mgallery/board/view/?id=furry&no=100",
+        "author": {"name": "Shiron", "id": "eevee2679", "ip": ""},
+        "date": "2026-12-14T14:40:57",
+        "views": 133,
+        "recommend": 7,
+        "comment_total": 12,
+        "body": "본문",
+        "comments": [],
+    }
+    records = tmp_path / ".metadata" / "posts"
+    records.mkdir(parents=True)
+    (records / "furry-100.json").write_text(
+        json.dumps(record, ensure_ascii=False), encoding="utf-8"
+    )
+
+    posts = post_index.iter_source_posts(
+        str(tmp_path),
+        {"id": 1, "site": "dcinside", "key": "furry", "name": "수인 마이너 갤러리"},
+    )
+    assert len(posts) == 1
+    post = posts[0]
+    assert post["origin"] == "metadata"
+    assert post["post_id"] == "100"
+    assert post["title"] == "팜술"
+    assert post["post_url"] == record["post_url"]
+    assert post["posted_at"] == datetime.datetime(2026, 12, 14, 14, 40, 57)
+    assert post["uploader_name"] == "Shiron"
+    assert post["uploader_key"] == "eevee2679"
+    assert post["counts"]["likes"] == 7
+    assert post["counts"]["views"] == 133
+    assert post["counts"]["replies"] == 12
+    assert post["has_engagement"] is True
+
+
+def test_post_record_written_for_image_only_post(tmp_path):
+    """본문·댓글이 없어도 첨부가 있으면 글 기록을 남긴다.
+
+    미디어별 JSON 을 쓰지 않으므로, 이 파일이 없으면 그 글의 지표·주소·작성자가 남지 않는다.
+    """
+    detail = {
+        "title": "낙낙서",
+        "body": "",
+        "posted": datetime.datetime(2026, 12, 16, 18, 20, 11),
+        "attachments": [{"url": "https://image.dcinside.com/download.php?no=abc"}],
+    }
+    post = {"no": "200", "nick": "어스름빛", "uid": "fer1597", "views": 5, "recommend": 2}
+
+    path = dcinside.write_post_file(
+        str(tmp_path), "furry", "", post, detail, None, has_media=True
+    )
+    assert path and os.path.isfile(path)
+    with open(path, encoding="utf-8") as handle:
+        record = json.load(handle)
+    assert record["id"] == "200"
+    assert record["recommend"] == 2
+
+    # 본문도 첨부도 없는 글은 기록하지 않는다(삭제·이동된 글).
+    empty = dict(detail, attachments=[], title="")
+    assert (
+        dcinside.write_post_file(
+            str(tmp_path), "furry", "", {"no": "201"}, empty, None, has_media=False
+        )
+        is None
+    )
+
+
+def test_list_media_events_reads_date_from_filename(tmp_path):
+    """메타데이터가 없으면 파일명의 게시 시각을 쓴다(mtime 은 내려받은 시각)."""
+    media = tmp_path / "2021-06-19 205931 - 어스름빛 - dcinside - 300-1(낙서).jpg"
+    media.write_bytes(b"\xff\xd8")
+    os.utime(media, (1700000000, 1700000000))  # 2023-11-14, 파일명과 다른 값
+
+    assert utils.list_media_events(str(tmp_path), cluster_minutes=1) == [
+        datetime.datetime(2021, 6, 19, 20, 59, 31)
+    ]
+
+
+def test_audit_rescue_takes_post_record_with_media(tmp_path):
+    """[RESCUED] 격리는 미디어와 함께 글 기록도 옮긴다."""
+    from core import post_audit
+
+    media = tmp_path / "2026-12-14 144057 - Shiron - dcinside - 100-1(팜술).jpg"
+    media.write_bytes(b"\xff\xd8" + b"0" * 500)
+    record_path = dcinside.post_file_path(str(tmp_path), "furry", "100")
+    os.makedirs(os.path.dirname(record_path), exist_ok=True)
+    with open(record_path, "w", encoding="utf-8") as handle:
+        json.dump({"id": "100", "board": "furry"}, handle)
+
+    posts = post_index.iter_source_posts(
+        str(tmp_path),
+        {"id": 1, "site": "dcinside", "key": "furry", "name": "수인 마이너 갤러리"},
+    )
+    files = post_audit._post_files(str(tmp_path), posts, "dcinside")
+    rels = [os.path.normpath(rel) for rel in files["100"]]
+    assert os.path.normpath(media.name) in rels
+    assert os.path.normpath(os.path.join(".metadata", "posts", "furry-100.json")) in rels
 
 
 @pytest.mark.parametrize(
@@ -1547,9 +1658,7 @@ def test_collect_gallog_downloads_across_galleries(tmp_path, monkeypatch):
     mandb = [call for call in session.calls if "download.php" in call["url"] and "no=251817" in call["headers"].get("Referer", "")]
     assert mandb and "/mgallery/board/view/" in mandb[0]["headers"]["Referer"]
     metas = {}
-    for meta in (tmp_path / ".metadata").iterdir():
-        if not meta.is_file():
-            continue
+    for meta in (tmp_path / ".metadata" / "posts").iterdir():
         info = json.loads(meta.read_text(encoding="utf-8"))
         metas[info["board"]] = info
     assert metas["programming"]["post_url"].endswith("?id=programming&no=2945178")

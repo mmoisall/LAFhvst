@@ -31,7 +31,7 @@ _POST_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 
 def records_directory(directory: str) -> str:
     """소스 폴더 안의 글 기록 폴더."""
-    return os.path.join(str(directory or ""), utils.METADATA_DIRNAME, dcinside.POST_DIRNAME)
+    return dcinside.records_directory(directory)
 
 
 def source_targets(session, source_id: int | None = None) -> list[dict]:
@@ -266,7 +266,7 @@ def record_detail(target: dict, post_id) -> dict | None:
 def post_media(target: dict, post_id) -> list[dict]:
     """기록에 딸린 로컬 미디어(파일명에 게시물 번호가 들어 있다).
 
-    여러 장짜리 글이면 번호 순으로 전부 온다. 이미지가 없거나 ``[DELETED]`` 로 옮겨진
+    여러 장짜리 글이면 번호 순으로 전부 온다. 이미지가 없거나 ``[RESCUED]`` 로 옮겨진
     글은 빈 목록이다.
     """
     directory = target.get("directory")
