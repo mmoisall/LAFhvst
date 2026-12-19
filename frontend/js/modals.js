@@ -909,6 +909,160 @@
     return config;
   }
 
+  // 디시 수집 조건(말머리·말머리별 추천 하한·작성자)은 config 세 키에만 있다. 말머리나
+  // 하한을 잘못 적으면 수집이 조용히 전체로 돌아가므로, 읽지 못한 토큰은 그대로 알린다.
+  var DC_FLOOR_RE = /^(.+?)\s*:\s*(\d+)$/;
+
+  function isDcinsideSite(value) {
+    return String(value || "").trim().toLowerCase().indexOf("dcinside") >= 0;
+  }
+
+  function dcCurrentSite() {
+    var live = byId("entitySite").value.trim();
+    if (live) {
+      return live;
+    }
+    return (current && current.target && current.target.site) || "";
+  }
+
+  function splitDcList(value) {
+    var items = Object.prototype.toString.call(value) === "[object Array]" ? value : String(value == null ? "" : value).split(/[,\n]/);
+    return items.map(function (item) {
+      return String(item == null ? "" : item).trim();
+    }).filter(function (item) {
+      return item !== "";
+    });
+  }
+
+  function dcFloors(value) {
+    var raw = value;
+    if (typeof raw === "string") {
+      try {
+        raw = JSON.parse(raw || "{}");
+      } catch (error) {
+        raw = null;
+      }
+    }
+    return raw && typeof raw === "object" ? raw : {};
+  }
+
+  function parseDcFloors(value) {
+    var floors = {};
+    var invalid = [];
+    splitDcList(value).forEach(function (token) {
+      var match = DC_FLOOR_RE.exec(token);
+      if (!match || !match[1].trim()) {
+        invalid.push(token);
+        return;
+      }
+      floors[match[1].trim()] = Math.max(0, parseInt(match[2], 10) || 0);
+    });
+    return { floors: floors, invalid: invalid };
+  }
+
+  function formatDcFloors(value) {
+    var floors = dcFloors(value);
+    return Object.keys(floors).map(function (name) {
+      return name + ":" + (parseInt(floors[name], 10) || 0);
+    }).join(", ");
+  }
+
+  /** 지금 입력값이 어떤 글을 받는지 한 줄로 — 말머리 OR 추천 하한 조합을 눈으로 확인시킨다. */
+  function renderDcFilterHint() {
+    var hint = byId("entityDcFilterHint");
+    if (!hint) {
+      return;
+    }
+    var subjects = splitDcList(byId("entityDcSubjects").value);
+    if (!subjects.length) {
+      hint.textContent = "말머리 필터 없음 — 갤러리 전체 글을 받습니다.";
+      return;
+    }
+    var parsed = parseDcFloors(byId("entityDcRecommend").value);
+    var parts = subjects.map(function (name) {
+      var floor = null;
+      Object.keys(parsed.floors).forEach(function (key) {
+        if (key.toLowerCase() === name.toLowerCase()) {
+          floor = parsed.floors[key];
+        }
+      });
+      return floor === null ? name + " — 전부" : name + " — 추천 " + floor + " 이상";
+    });
+    hint.textContent = parts.join(" · ")
+      + (parsed.invalid.length ? " (형식을 읽지 못함: " + parsed.invalid.join(", ") + ")" : "");
+  }
+
+  function updateDcFilterVisibility() {
+    var wrap = byId("entityDcFilterWrap");
+    if (!wrap) {
+      return;
+    }
+    var show = Boolean(current) && current.mode === "source" && isDcinsideSite(dcCurrentSite());
+    wrap.classList.toggle("hidden", !show);
+    if (show) {
+      renderDcFilterHint();
+    }
+  }
+
+  function loadDcFilters(data) {
+    var config = (data && data.config) || {};
+    byId("entityDcSubjects").value = splitDcList(config.filter_subject).join(", ");
+    byId("entityDcAuthors").value = splitDcList(config.filter_author).join(", ");
+    byId("entityDcRecommend").value = formatDcFloors(config.filter_subject_recommend);
+    updateDcFilterVisibility();
+  }
+
+  function applyDcFilters(config) {
+    var wrap = byId("entityDcFilterWrap");
+    if (!wrap || wrap.classList.contains("hidden")) {
+      return config;
+    }
+    var subjects = splitDcList(byId("entityDcSubjects").value);
+    var authors = splitDcList(byId("entityDcAuthors").value);
+    var parsed = parseDcFloors(byId("entityDcRecommend").value);
+    if (parsed.invalid.length) {
+      throw new Error(
+        "말머리별 추천 하한은 `말머리:숫자` 형식으로 적으세요 (" + parsed.invalid.join(", ") + ")"
+      );
+    }
+    var floors = {};
+    var unmatched = [];
+    Object.keys(parsed.floors).forEach(function (name) {
+      var matched = subjects.filter(function (item) {
+        return item.toLowerCase() === name.toLowerCase();
+      })[0];
+      if (matched) {
+        floors[matched] = parsed.floors[name];
+      } else {
+        unmatched.push(name);
+      }
+    });
+    if (unmatched.length) {
+      // 말머리 목록에 없는 하한은 어느 글에도 붙지 않는다. 조용히 버리면 사용자는
+      // 문턱이 걸린 줄 알고, 남겨 두면 소스 카드의 스펙 줄과 config 가 어긋난다.
+      throw new Error(
+        "말머리 목록에 없는 추천 하한입니다: " + unmatched.join(", ") + " — 말머리에도 같은 이름을 적으세요."
+      );
+    }
+    // 비운 칸은 키를 지운다. 빈 문자열로 남기면 필터가 있는 것처럼 보인다.
+    if (subjects.length) {
+      config.filter_subject = subjects.join(", ");
+    } else {
+      delete config.filter_subject;
+    }
+    if (authors.length) {
+      config.filter_author = authors.join(", ");
+    } else {
+      delete config.filter_author;
+    }
+    if (Object.keys(floors).length) {
+      config.filter_subject_recommend = floors;
+    } else {
+      delete config.filter_subject_recommend;
+    }
+    return config;
+  }
+
   function syncAltNow(kind) {
     var target = current.target;
     if (!target || !target.id) {
@@ -1114,6 +1268,7 @@
     byId("entityModalTitle").textContent = isEdit ? "폴더 편집" : "새 폴더";
     byId("entityUrlGroup").classList.add("hidden");
     byId("entitySiteKeyGroup").classList.add("hidden");
+    updateDcFilterVisibility();
     byId("entityParent").parentElement.classList.remove("hidden");
     byId("entityProfileWrap").classList.remove("hidden");
     byId("entityDateScopeWrap").classList.remove("hidden");
@@ -1181,6 +1336,7 @@
     byId("entityUrl").value = source && source.url ? source.url : "";
     byId("entitySite").value = source && source.site ? source.site : "";
     byId("entityKey").value = source && source.key ? source.key : "";
+    loadDcFilters(source);
     var twitterRefresh = byId("entityTwitterHandleRefresh");
     if (twitterRefresh) {
       twitterRefresh.value = (source && source.config && source.config.twitter_handle_refresh) || "24h";
@@ -1215,6 +1371,7 @@
     byId("entityModalTitle").textContent = "일괄 수정 (변경한 값만 적용)";
     byId("entityUrlGroup").classList.add("hidden");
     byId("entitySiteKeyGroup").classList.add("hidden");
+    updateDcFilterVisibility();
     byId("entityParent").parentElement.classList.add("hidden");
     byId("entityProfileWrap").classList.add("hidden");
     byId("entityDateScopeWrap").classList.add("hidden");
@@ -1441,6 +1598,12 @@
     }
     applyDateScopeConfig(config);
     applyAltConfig(config);
+    try {
+      applyDcFilters(config);
+    } catch (error) {
+      // 형식이 틀린 조건은 저장하지 않는다. 말없이 넘기면 수집 조건만 사라진 채 저장된다.
+      return Promise.reject(error);
+    }
     var defaults = itemDefaults();
     var marks = (current.target && current.target.explicit_fields
       ? current.target.explicit_fields.slice() : []);
@@ -2246,6 +2409,25 @@
     if (window.UrlSync) {
       window.UrlSync.bind({ url: "entityUrl", site: "entitySite", key: "entityKey" });
     }
+    var dcSiteField = byId("entitySite");
+    if (dcSiteField) {
+      dcSiteField.addEventListener("input", updateDcFilterVisibility);
+      dcSiteField.addEventListener("change", updateDcFilterVisibility);
+    }
+    // UrlSync 는 주소에서 site 를 채울 때 input 이벤트를 보내지 않는다(디바운스 250ms).
+    // 주소를 붙여넣으면 그 뒤에 다시 확인해 조건 칸을 드러낸다.
+    var dcUrlField = byId("entityUrl");
+    if (dcUrlField) {
+      dcUrlField.addEventListener("input", function () {
+        window.setTimeout(updateDcFilterVisibility, 400);
+      });
+    }
+    ["entityDcSubjects", "entityDcAuthors", "entityDcRecommend"].forEach(function (id) {
+      var field = byId(id);
+      if (field) {
+        field.addEventListener("input", renderDcFilterHint);
+      }
+    });
     byId("entitySave").addEventListener("click", saveEntity);
     byId("entityCollectAllBtn").addEventListener("click", collectAllNow);
     bindTagAutocomplete(byId("entityTags"));

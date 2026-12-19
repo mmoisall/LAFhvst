@@ -7,7 +7,7 @@
 import pytest
 from sqlalchemy import delete
 
-from core import database, models
+from core import database, dcinside, models
 from core.models import GdlErrorLog, PostIndex, Source
 
 
@@ -69,3 +69,31 @@ def test_key_spec_is_empty_for_other_sites(session):
         {"name": "t", "site": "twitter", "key": "someone", "url": "https://x.com/someone"},
     )
     assert row["key_spec"] == ""
+
+
+def test_ui_filter_fields_round_trip_to_the_or_spec(session):
+    """모달의 조건 칸(말머리·말머리별 추천 하한)이 저장한 config → 스펙 한 줄.
+
+    [창작 전부] 또는 [일반 추천 10 이상] 은 `말머리:창작+일반(추천>9)` 와 같은 뜻이다.
+    화면이 하한을 dict 로 저장하므로, 그 dict 가 다시 `(추천>9)` 로 읽히는지까지 고정한다.
+    """
+    row = models.create_source(
+        session,
+        {
+            "name": "f",
+            "site": "dcinside",
+            "key": "furry",
+            "url": "https://gall.dcinside.com/mgallery/board/lists/?id=furry",
+            "config": {
+                "filter_subject": "창작, 일반",
+                "filter_subject_recommend": {"일반": 10},
+            },
+        },
+    )
+    assert row["key_spec"] == "gallery(minor):furry, 말머리:창작+일반(추천>9)"
+    filters = dcinside.collection_filters(row)
+    assert dcinside.post_selected({"subject": "창작", "recommend": 0}, filters)
+    assert not dcinside.post_selected({"subject": "일반", "recommend": 9}, filters)
+    assert dcinside.post_selected({"subject": "일반", "recommend": 10}, filters)
+    # 말머리 목록에 없는 글은 하한과 무관하게 걸러진다.
+    assert not dcinside.post_selected({"subject": "잡담", "recommend": 99}, filters)
