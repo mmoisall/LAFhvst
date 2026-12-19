@@ -88,12 +88,17 @@ def _touch(directory, name, payload=b"x"):
     return name
 
 
-def _run(monkeypatch, directory, client, numbers=None, *, apply_changes=True):
+def _run(monkeypatch, directory, client, numbers=None, *, apply_changes=True, missing_only=False):
     monkeypatch.setattr(tool, "init_db", lambda: None)
     monkeypatch.setattr(tool, "get_session", lambda: _StubSession())
     monkeypatch.setattr(models, "get_source", lambda session, source_id: _source(directory))
     return tool.import_numbers(
-        275, numbers, client=client, apply_changes=apply_changes, do_index=False
+        275,
+        numbers,
+        client=client,
+        apply_changes=apply_changes,
+        do_index=False,
+        missing_only=missing_only,
     )
 
 
@@ -143,6 +148,31 @@ def test_missing_files_force_imports_everything(tmp_path):
     local = tool.local_media(str(tmp_path), "942252")
     attachments = tool.media_files([{"name": "d72f.png", "size": 10}])
     assert tool.missing_files(attachments, local, force=True) == attachments
+
+
+def test_missing_only_skips_posts_that_already_have_files(monkeypatch, tmp_path):
+    """정기 점검 모드 — 파일이 하나라도 있으면 아카이브를 조회하지 않는다.
+
+    아카이브는 남의 NAS 다. 글 588건의 디렉터리를 매번 여는 대신, 첨부가 비어 있는 글만
+    확인해 비용을 '빈 글 수'로 줄인다.
+    """
+    directory = str(tmp_path)
+    _record(directory, "891272")
+    _touch(directory, "2021-02-17 185456 - 어스름빛 - dcinside - 891272-1(낙서 - ABCD).png")
+    client = FakeClient({"891272": [{"name": "abcd.png", "size": 10}]})
+    summary = _run(monkeypatch, directory, client, ["891272"], missing_only=True)
+    assert client.listed == [], "이미 받은 글은 조회하면 안 된다"
+    assert summary["already"] == 1
+    assert summary["saved"] == 0
+
+
+def test_missing_only_still_imports_empty_posts(monkeypatch, tmp_path):
+    directory = str(tmp_path)
+    _record(directory, "891272")
+    client = FakeClient({"891272": [{"name": "abcd.png", "size": len(PNG)}]})
+    summary = _run(monkeypatch, directory, client, ["891272"], missing_only=True)
+    assert summary["saved"] == 1
+    assert len([n for n in os.listdir(directory) if n.endswith(".png")]) == 1
 
 
 def test_dry_run_lists_targets_without_touching_files(monkeypatch, tmp_path):

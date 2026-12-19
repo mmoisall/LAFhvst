@@ -11,6 +11,7 @@
     ... --apply                                  # 실제로 내려받아 저장
     ... --apply --index                          # post_index 까지 갱신
     ... --apply --numbers 1248005,942252         # 번호 지정
+    ... --apply --missing-only --index           # 첨부가 아예 없는 글만(정기 점검)
 
 접속 정보는 인자(`--host`·`--user`·`--password`) 또는 환경 변수
 (`LAF_ARCHIVE_FTP_HOST`·`LAF_ARCHIVE_FTP_USER`·`LAF_ARCHIVE_FTP_PASSWORD`)에서 읽는다.
@@ -267,10 +268,13 @@ def import_numbers(
     apply_changes=True,
     do_index=False,
     force=False,
+    missing_only=False,
 ) -> dict:
     """번호별로 아카이브 첨부를 받아 저장한다. 돌려주는 dict 는 실행 요약이다.
 
     `client` 는 `list_files(번호)`·`download(번호, 이름)` 만 있으면 된다(테스트가 가짜를 넣는다).
+    `missing_only` 는 첨부가 **하나도 없는** 글만 보는 모드다 — 정기 점검이 글 588건의
+    디렉터리를 매번 조회하지 않게 한다(아카이브도 남의 NAS다).
     """
     init_db()
     session = get_session()
@@ -325,6 +329,10 @@ def import_numbers(
             summary["no_record"].append(number)
             continue
         local = local_media(directory, number)
+        if missing_only and local:
+            # 이미 받은 파일이 있는 글은 조회조차 하지 않는다(정기 점검 비용).
+            summary["already"] += 1
+            continue
         next_num = max([entry["num"] for entry in local], default=0) + 1
         entries = client.list_files(number)
         if entries is None:
@@ -435,6 +443,7 @@ def main() -> int:
             apply_changes="--apply" in argv,
             do_index="--index" in argv,
             force="--force" in argv,
+            missing_only="--missing-only" in argv,
         )
     except RuntimeError as exc:
         print(exc)

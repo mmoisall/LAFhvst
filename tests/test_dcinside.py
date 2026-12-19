@@ -388,6 +388,56 @@ def test_collect_downloads_with_referer_and_writes_metadata(tmp_path, monkeypatc
     assert lines and not any(line.startswith("#") for line in lines)
 
 
+def test_save_post_downloads_video_attachment(tmp_path):
+    """동영상 첨부는 `viewmovie.php?...type=mp4` 로 내려받아 .mp4 로 저장한다.
+
+    포스터 URL(`type=jpg`)을 그대로 받으면 썸네일 jpg 가 저장돼 재생이 안 된다 — 그래서
+    확장자는 URL 이 아니라 **바이트**로 판정한다(`_sniff_extension`).
+    """
+    video = b"\x00\x00\x00\x20ftypisom" + b"0" * 800
+    detail = {
+        "title": "김코우그리는법",
+        "posted": datetime.datetime(2021, 10, 7, 22, 31, 46),
+        "nick": "어스름빛",
+        "uid": "fer1597",
+        "ip": "",
+        "attachments": [
+            {
+                "url": "https://dcm1.dcinside.co.kr/viewmovie.php?code=0978&key=d9978d08&type=mp4",
+                "name": "9978d08.mp4",
+            }
+        ],
+        "inline": [],
+    }
+    result = {
+        "downloaded": 0,
+        "failed": 0,
+        "new_posts": 0,
+        "errors": [],
+        "board": "furry",
+        "cancelled": False,
+        "scanned": 0,
+    }
+    dcinside._save_post(
+        FakeSession([("viewmovie.php", FakeResponse("https://dcm1.dcinside.co.kr/viewmovie.php", content=video))]),
+        str(tmp_path),
+        "furry",
+        "",
+        {"no": "1248005"},
+        detail,
+        result,
+        sleep_request=(0, 0),
+    )
+    assert result["downloaded"] == 1, result["errors"]
+    videos = [name for name in os.listdir(tmp_path) if name.endswith(".mp4")]
+    assert len(videos) == 1
+    assert "- dcinside - 1248005-1(" in videos[0]
+    assert os.path.getsize(os.path.join(str(tmp_path), videos[0])) == len(video)
+    assert post_index.parse_filename(videos[0])["post_id"] == "1248005"
+    info = json.loads((tmp_path / ".metadata" / (videos[0] + ".json")).read_text(encoding="utf-8"))
+    assert info["original_filename"] == "9978d08.mp4"
+
+
 def test_sniff_extension_prefers_bytes_over_url():
     assert dcinside._sniff_extension(b"\xff\xd8\xff\xe0" + b"0" * 64) == "jpg"
     assert dcinside._sniff_extension(b"\x89PNG\r\n\x1a\n" + b"0" * 64) == "png"
