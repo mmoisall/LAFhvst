@@ -10,7 +10,7 @@
 - ID 파싱이 실패하는 레거시 포맷(픽시브 ``제목-n(게시물ID-해시_p페이지)``)은 대표 파일과
   같은 접두어로 묶는다.
 - 같은 번호(``-n``)를 두 이름으로 다시 받은 파일은 한 번만 넣는다.
-- 아무것도 못 찾으면 대표 파일 하나만 돌려준다(감사로 ``[DELETED]`` 이동·동영상).
+- 아무것도 못 찾으면 대표 파일 하나만 돌려준다(감사로 ``[RESCUED]`` 이동·동영상).
 """
 
 import json
@@ -142,6 +142,24 @@ def test_thumbnail_endpoint_refuses_video_representative(local_client, tmp_path,
     assert local_client.get("/api/posts/%d/thumbnail" % post_id).status_code == 404
     # 미디어 자체는 뷰어가 재생해야 하므로 그대로 200 이다.
     assert local_client.get("/api/posts/%d/media/0?full=1" % post_id).status_code == 200
+
+
+def test_thumbnail_endpoint_serves_video_poster(local_client, tmp_path, monkeypatch):
+    """동영상 대표 미디어라도 포스터(첫 프레임)를 받아 뒀으면 그것을 썸네일로 쓴다.
+
+    디시는 `<video class="dc_mv" poster="...viewmovie.php?...type=jpg">` 로 정지 화면을
+    주므로, 수집할 때 `.metadata/posters` 에 받아 둔다. 갤러리 타일은 그 파일을 받는다.
+    """
+    name = "2021-10-07 223146 - who - dcinside - 1248006-1(김코우그리는법).mp4"
+    _source_id, post_id = _source_directory(tmp_path, monkeypatch, [name], post_id="1248006")
+    poster = tmp_path / ".metadata" / "posters" / (name[: -len(".mp4")] + ".jpg")
+    poster.parent.mkdir(parents=True, exist_ok=True)
+    poster.write_bytes(b"\xff\xd8\xff\xe0poster")
+
+    response = local_client.get("/api/posts/%d/thumbnail" % post_id)
+
+    assert response.status_code == 200
+    assert response.content.startswith(b"\xff\xd8\xff")
 
 
 def test_post_media_endpoint_lists_siblings(local_client, tmp_path, monkeypatch):

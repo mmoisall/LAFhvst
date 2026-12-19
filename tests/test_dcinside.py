@@ -10,7 +10,7 @@ import os
 
 import pytest
 
-from core import dcinside, post_index
+from core import dcinside, post_index, utils
 
 LIST_PAGE = """
 <table>
@@ -436,6 +436,106 @@ def test_save_post_downloads_video_attachment(tmp_path):
     assert post_index.parse_filename(videos[0])["post_id"] == "1248005"
     info = json.loads((tmp_path / ".metadata" / (videos[0] + ".json")).read_text(encoding="utf-8"))
     assert info["original_filename"] == "9978d08.mp4"
+
+
+def test_save_post_stores_video_poster_as_thumbnail(tmp_path):
+    """동영상 첨부의 포스터(첫 프레임)를 `.metadata/posters` 에 썸네일로 남긴다.
+
+    `<video>` 는 `src` 없이 `poster` 만 주므로 갤러리 타일이 쓸 그림은 그 정지 화면뿐이다.
+    포스터를 원본 폴더에 두면 첨부 하나로 세어져 뷰어에 같은 영상이 두 번 뜨므로,
+    `.metadata` 안(색인·집계 제외 경로)에 둔다.
+    """
+    video = b"\x00\x00\x00\x20ftypisom" + b"0" * 800
+    poster_bytes = b"\xff\xd8\xff\xe0" + b"1" * 900
+    detail = {
+        "title": "김코우그리는법",
+        "posted": datetime.datetime(2021, 10, 7, 22, 31, 46),
+        "nick": "어스름빛",
+        "uid": "fer1597",
+        "ip": "",
+        "attachments": [
+            {
+                "url": "https://dcm1.dcinside.co.kr/viewmovie.php?code=0978&key=d9978d08&type=mp4",
+                "name": "9978d08.mp4",
+                "poster": "https://dcm1.dcinside.co.kr/viewmovie.php?code=0978&key=d9978d08&type=jpg",
+            }
+        ],
+        "inline": [],
+    }
+    result = {
+        "downloaded": 0,
+        "failed": 0,
+        "new_posts": 0,
+        "errors": [],
+        "board": "furry",
+        "cancelled": False,
+        "scanned": 0,
+    }
+    session = FakeSession(
+        [
+            ("type=mp4", FakeResponse("https://dcm1.dcinside.co.kr/viewmovie.php", content=video)),
+            ("type=jpg", FakeResponse("https://dcm1.dcinside.co.kr/viewmovie.php", content=poster_bytes)),
+        ]
+    )
+    dcinside._save_post(
+        session,
+        str(tmp_path),
+        "furry",
+        "",
+        {"no": "1248005"},
+        detail,
+        result,
+        sleep_request=(0, 0),
+    )
+    assert result["downloaded"] == 1, result["errors"]
+    videos = [name for name in os.listdir(tmp_path) if name.endswith(".mp4")]
+    assert len(videos) == 1
+    saved = dcinside.find_poster(str(tmp_path), videos[0])
+    assert saved and saved.endswith(".jpg")
+    assert saved.replace("\\", "/").split("/")[-2] == "posters"
+    with open(saved, "rb") as handle:
+        assert handle.read() == poster_bytes
+    # 포스터는 첨부가 아니다 — 폴더의 미디어 수를 늘리면 안 된다.
+    assert [name for name in os.listdir(tmp_path) if utils.is_media_file(name)] == videos
+
+
+def test_save_post_skips_poster_for_image_attachments(tmp_path):
+    """이미지 첨부에는 포스터 요청을 보내지 않는다(요청 수가 그대로여야 한다)."""
+    image = b"\xff\xd8\xff\xe0" + b"2" * 800
+    detail = {
+        "title": "낙서",
+        "posted": datetime.datetime(2021, 2, 17),
+        "nick": "어스름빛",
+        "uid": "fer1597",
+        "ip": "",
+        "attachments": [{"url": "https://image.dcinside.com/download.php?a=1", "name": "a.jpg"}],
+        "inline": [],
+    }
+    result = {
+        "downloaded": 0,
+        "failed": 0,
+        "new_posts": 0,
+        "errors": [],
+        "board": "furry",
+        "cancelled": False,
+        "scanned": 0,
+    }
+    session = FakeSession(
+        [("download.php", FakeResponse("https://image.dcinside.com/download.php", content=image))]
+    )
+    dcinside._save_post(
+        session,
+        str(tmp_path),
+        "furry",
+        "",
+        {"no": "891272"},
+        detail,
+        result,
+        sleep_request=(0, 0),
+    )
+    assert result["downloaded"] == 1, result["errors"]
+    assert len(session.calls) == 1
+    assert not os.path.isdir(os.path.join(str(tmp_path), ".metadata", "posters"))
 
 
 def test_sniff_extension_prefers_bytes_over_url():
@@ -1696,6 +1796,60 @@ def test_post_selected_matches_subject_and_author():
     assert not dcinside.post_selected({"subject": "창작", "uid": "someone"}, filters)
     # 필터가 없으면 전부 통과.
     assert dcinside.post_selected({"subject": "일반"}, dcinside.collection_filters({}))
+
+
+def test_post_selected_applies_per_subject_recommend_floor():
+    """말머리를 넓히면 그 말머리에만 추천 하한을 건다.
+
+    그림글은 `창작` 에만 있지 않아(일반·대회에도 있다) 말머리를 넓혀야 하는데, 그대로
+    넓히면 잡담 3만 건이 딸려 온다. `일반(추천>9)` 는 "일반은 추천 10 이상만" 이다.
+    """
+    filters = dcinside.collection_filters(
+        {
+            "config": {
+                "filter_subject": "창작, 일반",
+                "filter_author": "어스름빛",
+                "filter_subject_recommend": {"일반": 10},
+            }
+        }
+    )
+    assert filters["subject"] == ["창작", "일반"]
+    assert filters["subject_recommend"] == {"일반": 10}
+    # 창작은 문턱 없이 전부.
+    assert dcinside.post_selected({"subject": "창작", "nick": "어스름빛", "recommend": 0}, filters)
+    # 일반은 추천 10 부터.
+    assert not dcinside.post_selected({"subject": "일반", "nick": "어스름빛", "recommend": 9}, filters)
+    assert dcinside.post_selected({"subject": "일반", "nick": "어스름빛", "recommend": 10}, filters)
+    # 목록이 추천 수를 안 줬으면 문턱을 넘었다고 보지 않는다.
+    assert not dcinside.post_selected({"subject": "일반", "nick": "어스름빛"}, filters)
+    # 하한이 걸리지 않은 말머리(다른 값)는 그대로 통과한다.
+    loose = dcinside.collection_filters(
+        {"config": {"filter_subject": "창작", "filter_subject_recommend": {"일반": 10}}}
+    )
+    assert dcinside.post_selected({"subject": "창작", "recommend": 0}, loose)
+
+
+def test_key_spec_round_trips_subject_recommend_floor():
+    """`말머리:일반(추천>9)` 가 config 로 풀리고 같은 문장으로 다시 그려진다."""
+    spec = dcinside.parse_key_spec("gallery(minor):furry, 말머리:창작+일반(추천>9)")
+    assert spec["filters"]["subject"] == ["창작", "일반"]
+    assert spec["filters"]["subject_recommend"] == {"일반": 10}
+    assert spec["text"] == "gallery(minor):furry, 말머리:창작+일반(추천>9)"
+
+    expanded = dcinside.expand_key_spec({"key": spec["text"]})["config"]
+    assert expanded["filter_subject"] == "창작, 일반"
+    assert expanded["filter_subject_recommend"] == {"일반": 10}
+
+    # 하한을 적지 않은 스펙은 예전 하한을 지운다(문턱이 조용히 남으면 안 된다).
+    cleared = dcinside.expand_key_spec(
+        {"key": "gallery(minor):furry, 말머리:창작", "config": {"filter_subject_recommend": {"일반": 30}}}
+    )["config"]
+    assert cleared["filter_subject_recommend"] == {}
+    # `>=` 표기도 같은 뜻이다.
+    assert dcinside.parse_key_spec("gallery(minor):furry, 말머리:일반(추천>=10)")["filters"][
+        "subject_recommend"
+    ] == {"일반": 10}
+
 
 
 def test_collect_filters_rows_but_walks_to_the_last_page(tmp_path, monkeypatch):

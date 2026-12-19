@@ -6438,9 +6438,15 @@ def post_thumbnail(post_row_id: int, request: Request, full: int = 0) -> FileRes
     if not directory or not media_rel:
         raise HTTPException(status_code=404, detail="media not found")
     if not utils.is_image_file(media_rel):
-        # 동영상이 대표 미디어인 글(디시 동영상 첨부)은 썸네일이 없다. 타일은 <img> 로 받으므로
-        # 원본 mp4 를 내려보내면 엑박이 남는다 — 404 로 비우고 빈 타일로 두게 한다.
-        raise HTTPException(status_code=404, detail="no thumbnail for video")
+        # 동영상이 대표 미디어인 글(디시 동영상 첨부)은 원본 mp4 를 <img> 로 보내면 엑박이
+        # 남는다. 수집할 때 받아 둔 포스터(`.metadata/posters`)가 있으면 그것을 쓰고,
+        # 없으면(트위터 동영상처럼 포스터를 안 주는 사이트) 404 로 비워 빈 타일로 둔다.
+        poster = dcinside.find_poster(directory, media_rel)
+        if not poster:
+            raise HTTPException(status_code=404, detail="no thumbnail for video")
+        return _serve_post_media_file(
+            directory, os.path.relpath(poster, directory), request, full
+        )
     return _serve_post_media_file(directory, media_rel, request, full)
 
 

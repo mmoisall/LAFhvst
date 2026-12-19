@@ -174,6 +174,9 @@ COMMENT_URL = ROOT + "/board/comment/"
 COMMENT_MAX_PAGES = 20
 # 글 단위 기록(본문·댓글)을 모아 두는 `.metadata` 하위 폴더.
 POST_DIRNAME = "posts"
+# 동영상 첨부의 포스터(썸네일)를 모아 두는 `.metadata` 하위 폴더. 원본과 같은 폴더에
+# 두면 포스터가 첨부 하나로 세어져 뷰어에 같은 영상이 두 번 뜨므로 `.metadata` 안에 둔다.
+POSTER_DIRNAME = "posters"
 
 
 # --------------------------------------------------------------------- 정규화
@@ -664,7 +667,9 @@ def _video_attachments(page: str) -> list[dict]:
         key = key.lstrip("d")
         name = (key or "video") + ".mp4"
         if not any(item["url"] == url for item in found):
-            found.append({"url": url, "name": name})
+            # `poster` 는 영상의 첫 프레임(정지 화면)이다. 원본 영상과 같은 서버가 주므로
+            # 썸네일로 저장해 두면 갤러리 타일에서 빈 칸 대신 그림이 뜬다.
+            found.append({"url": url, "name": name, "poster": poster})
     return found
 
 
@@ -941,19 +946,45 @@ def collection_filters(source) -> dict:
 
     ``filter_subject``(말머리)와 ``filter_author``(닉네임·고정 아이디·IP 중 아무거나)
     둘 다 있으면 모두 만족해야 한다.
+
+    ``filter_subject_recommend`` 는 말머리별 추천 하한이다(`{"일반": 10}`). 그림글은
+    ``창작`` 말머리에만 있지 않아서(일반·대회에도 있다) 말머리를 넓히면 잡담까지 딸려
+    온다. 그때 말머리마다 "이만큼 추천받은 것만" 이라는 문턱을 둔다.
     """
     config = source_config(source)
     return {
         "subject": _text_list(config.get("filter_subject")),
         "author": _text_list(config.get("filter_author")),
+        "subject_recommend": _recommend_floor(config.get("filter_subject_recommend")),
     }
+
+
+def _recommend_floor(value) -> dict:
+    """설정의 말머리별 추천 하한 → ``{말머리(소문자): 최소 추천수}``."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value or "{}")
+        except ValueError:
+            value = None
+    if not isinstance(value, dict):
+        return {}
+    floor: dict[str, int] = {}
+    for name, minimum in value.items():
+        key = str(name or "").strip().casefold()
+        try:
+            count = int(minimum)
+        except (TypeError, ValueError):
+            continue
+        if key:
+            floor[key] = max(0, count)
+    return floor
 
 
 # ------------------------------------------------------------------- 키 스펙
 # 수집 조건은 메모 문장이 아니라 키 한 줄로 적는다. 사람이 읽고 코드가 그대로
 # 해석하므로, 메모에 적어 둔 지시를 사람이 다시 읽어 설정으로 옮겨 적을 일이 없다.
 #
-#     gallery(minor):furry, search(writer):어스름빛, 개념글, 말머리:창작
+#     gallery(minor):furry, search(writer):어스름빛, 개념글, 말머리:창작+일반(추천>9)
 #
 # 토큰은 `,` 로 나눈다. 값이 여럿이면 `+` 로 잇는다(`작성자:어스름빛+fer1597`).
 #
@@ -962,6 +993,9 @@ def collection_filters(source) -> dict:
 #     말머리:<이름>  (head:)             목록 행 로컬 필터(말머리)
 #     작성자:<이름>  (writer:)           목록 행 로컬 필터(작성자)
 #     개념글                             개념글만(exception_mode=recommend)
+#
+# 말머리 뒤에 `(추천>N)` 을 붙이면 그 말머리에만 추천 하한이 걸린다. 창작 글은 다 받고
+# 일반 글은 추천 10 이상만 받는 식이다(`말머리:창작+일반(추천>9)`).
 KEY_SPEC_CONCEPT = "개념글"
 KEY_SPEC_SEARCH_TYPES = {
     "writer": "search_name",
@@ -988,6 +1022,10 @@ KEY_SPEC_SEARCH_LABELS = {
 }
 KEY_SPEC_SUBJECT_LABELS = ("말머리", "head")
 KEY_SPEC_AUTHOR_LABELS = ("작성자", "writer", "author", "nick")
+# 말머리별 추천 하한은 말머리 토큰에 괄호로 붙인다 — `말머리:창작+일반(추천>9)`.
+# 말머리를 넓히면(창작 → 창작+일반) 잡담까지 딸려 오므로, 넓힌 말머리에만 문턱을 둔다.
+KEY_SPEC_RECOMMEND_LABEL = "추천>"
+_KEY_SPEC_RECOMMEND_RE = re.compile(r"^(?P<name>.+?)\(\s*추천\s*(?P<op>>=|>|≥)\s*(?P<min>\d+)\s*\)$")
 _KEY_SPEC_SPLIT_RE = re.compile(r"[,\n]")
 _KEY_SPEC_VALUE_RE = re.compile(r"[+＋]")
 
@@ -1029,14 +1067,28 @@ def render_key_spec(spec: dict) -> str:
     if str(params.get("exception_mode") or "") == "recommend":
         parts.append(KEY_SPEC_CONCEPT)
     filters = spec.get("filters") or {}
-    for label, values in (
-        (KEY_SPEC_SUBJECT_LABELS[0], filters.get("subject")),
-        (KEY_SPEC_AUTHOR_LABELS[0], filters.get("author")),
+    floor = _recommend_floor(filters.get("subject_recommend"))
+    for label, values, gated in (
+        (KEY_SPEC_SUBJECT_LABELS[0], filters.get("subject"), True),
+        (KEY_SPEC_AUTHOR_LABELS[0], filters.get("author"), False),
     ):
-        items = [str(item).strip() for item in (values or []) if str(item or "").strip()]
+        items = [
+            _key_spec_subject(item, floor) if gated else str(item).strip()
+            for item in (values or [])
+            if str(item or "").strip()
+        ]
         if items:
             parts.append("%s:%s" % (label, "+".join(items)))
     return ", ".join(parts)
+
+
+def _key_spec_subject(name, floor: dict) -> str:
+    """말머리 1개 → 스펙 표기. 추천 하한이 있으면 `일반(추천>9)` 로 붙인다."""
+    text = str(name or "").strip()
+    minimum = floor.get(text.casefold())
+    if not minimum:
+        return text
+    return "%s(%s%d)" % (text, KEY_SPEC_RECOMMEND_LABEL, max(0, minimum - 1))
 
 
 def parse_key_spec(value) -> dict | None:
@@ -1053,7 +1105,7 @@ def parse_key_spec(value) -> dict | None:
     board = ""
     prefix = ""
     params: dict = {}
-    filters: dict[str, list[str]] = {"subject": [], "author": []}
+    filters: dict = {"subject": [], "author": [], "subject_recommend": {}}
     found = False
     for chunk in _KEY_SPEC_SPLIT_RE.split(text):
         token = chunk.strip()
@@ -1081,7 +1133,16 @@ def parse_key_spec(value) -> dict | None:
             params["s_keyword"] = value_text
             found = True
         elif base in KEY_SPEC_SUBJECT_LABELS:
-            filters["subject"].extend(_spec_values(value_text))
+            for name in _spec_values(value_text):
+                gated = _KEY_SPEC_RECOMMEND_RE.match(name)
+                if gated:
+                    minimum = int(gated.group("min"))
+                    if gated.group("op") == ">":
+                        minimum += 1
+                    plain = gated.group("name").strip()
+                    filters["subject_recommend"][plain.casefold()] = minimum
+                    name = plain
+                filters["subject"].append(name)
             found = True
         elif base in KEY_SPEC_AUTHOR_LABELS:
             filters["author"].extend(_spec_values(value_text))
@@ -1113,6 +1174,7 @@ def key_spec(source) -> str:
     spec["filters"] = {
         "subject": _raw_list(config.get("filter_subject")),
         "author": _raw_list(config.get("filter_author")),
+        "subject_recommend": _recommend_floor(config.get("filter_subject_recommend")),
     }
     return render_key_spec(spec)
 
@@ -1140,6 +1202,10 @@ def expand_key_spec(payload, *, site=None) -> dict | None:
     ):
         if values:
             config[name] = ", ".join(values)
+    # 말머리를 적었으면 그 하한도 스펙이 정한 값으로 맞춘다. 적지 않은 스펙에서 예전
+    # 하한이 남아 있으면, 문턱이 조용히 붙은 채로 수집이 돈다.
+    if spec["filters"]["subject"]:
+        config["filter_subject_recommend"] = dict(spec["filters"].get("subject_recommend") or {})
     params = dict(spec.get("params") or {})
     params["id"] = spec["board"]
     return {
@@ -1174,6 +1240,13 @@ def post_selected(post: dict, filters: dict | None) -> bool:
     subjects = filters.get("subject") or []
     if subjects and str(post.get("subject") or "").strip().casefold() not in subjects:
         return False
+    # 말머리별 추천 하한. 목록 행이 추천 수를 안 주면 0 으로 보고 거른다 — 문턱을
+    # 넘었다고 잘못 판정해 잡담을 들이는 쪽보다 놓치는 쪽이 낫다(동기화가 따로 메운다).
+    floor = filters.get("subject_recommend") or {}
+    if floor:
+        minimum = floor.get(str(post.get("subject") or "").strip().casefold())
+        if minimum is not None and int(post.get("recommend") or 0) < minimum:
+            return False
     authors = filters.get("author") or []
     if authors:
         candidates = {
@@ -1546,6 +1619,68 @@ def _write_metadata(directory: str, filename: str, info: dict) -> None:
         pass
 
 
+def poster_path(directory: str, media_name: str, ext: str = "jpg") -> str:
+    """동영상 첨부 1건의 포스터 경로 — 미디어 파일명의 확장자만 바꿔 둔다.
+
+    파일명 규약(`{번호}-{순번}(...)`)을 그대로 물려받으므로 서버는 대표 미디어 이름만
+    으로 포스터를 찾는다. 색인·집계는 `.metadata` 를 제외하므로 첨부 수가 늘지 않는다.
+    """
+    stem = os.path.splitext(os.path.basename(str(media_name or "")))[0]
+    return os.path.join(directory, utils.METADATA_DIRNAME, POSTER_DIRNAME, "%s.%s" % (stem, ext))
+
+
+def find_poster(directory: str, media_name: str) -> str | None:
+    """저장된 포스터 경로(없으면 None). 확장자는 내려받은 바이트가 정한다."""
+    stem = os.path.splitext(os.path.basename(str(media_name or "")))[0]
+    if not stem:
+        return None
+    folder = os.path.join(directory, utils.METADATA_DIRNAME, POSTER_DIRNAME)
+    for extension in ("jpg", "png", "gif", "webp"):
+        candidate = os.path.join(folder, "%s.%s" % (stem, extension))
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _save_poster(
+    session,
+    directory: str,
+    media_name: str,
+    poster_url: str,
+    referer: str,
+    *,
+    retries: int = 1,
+    timeout: int = DEFAULT_TIMEOUT,
+) -> str | None:
+    """동영상 첨부의 포스터를 썸네일로 저장한다 → 저장 경로(실패하면 None).
+
+    포스터는 없어도 영상은 재생되므로 실패를 수집 오류로 세지 않는다. 확장자를 모르면
+    받은 바이트로 판정하고, 그래도 모르면 `jpg` 로 둔다.
+    """
+    if not poster_url:
+        return None
+    saved = find_poster(directory, media_name)
+    if saved:
+        return saved
+    temp = poster_path(directory, media_name, "part")
+    ok, _reason, sniffed, _remote = _download(
+        session, poster_url, temp, referer, retries=retries, timeout=timeout
+    )
+    if not ok:
+        return None
+    target = poster_path(directory, media_name, sniffed or "jpg")
+    try:
+        utils.ensure_dir(os.path.dirname(target))
+        os.replace(temp, target)
+    except OSError:
+        try:
+            os.remove(temp)
+        except OSError:
+            pass
+        return None
+    return target
+
+
 def post_file_path(directory: str, board, no) -> str:
     """게시물 1건의 본문·댓글 기록 경로."""
     board_part = safe_filename_part(board, 40) or "board"
@@ -1741,6 +1876,18 @@ def _save_post(
                 )
                 if on_line is not None:
                     on_line(dest)
+                # 동영상은 `<video>` 가 `src` 를 비우고 포스터만 주므로, 그 정지 화면을
+                # 따로 받아 둔다. 갤러리 타일·라이트박스가 이 파일을 썸네일로 쓴다.
+                if item.get("poster") and ("." + extension.lstrip(".").lower()) in utils.VIDEO_EXTENSIONS:
+                    _save_poster(
+                        session,
+                        directory,
+                        filename,
+                        item["poster"],
+                        page_url,
+                        retries=1,
+                        timeout=timeout,
+                    )
         if not _sleep_between(sleep_request, cancelled):
             return True
     return False
