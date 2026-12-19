@@ -4974,6 +4974,18 @@ def _db_record_run(source_id, source, status, started_at, *, new_files=0, attemp
     """
     session = get_session()
     try:
+        # 시작할 때 만든 행이 있으면 그것을 채운다. 종료 시점에 새 행을 넣는 구조에서는
+        # 커서 저장과 행 삽입 사이에 재시작이 오면 그 실행 기록이 통째로 사라졌다.
+        open_id = models.open_run_id(session, source_id)
+        if open_id is not None:
+            return models.finish_run(
+                session,
+                open_id,
+                status=status,
+                new_files=new_files,
+                attempts=attempts,
+                reason=reason,
+            )
         return models.record_run(
             session,
             source_id,

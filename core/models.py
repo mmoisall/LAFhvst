@@ -1883,6 +1883,17 @@ def reset_running_status() -> int:
         result = session.execute(
             update(Source).where(Source.run_status == "running").values(run_status="idle")
         )
+        # 진행 중에 죽은 실행 기록도 닫는다. 열어 둔 채로 두면 집계·타임라인에서 영원히
+        # 빠지고, 다음 실행을 그 행에 채우면 두 실행이 한 행으로 합쳐진다.
+        session.execute(
+            update(RunHistory)
+            .where(RunHistory.status == RUN_STATUS_RUNNING)
+            .values(
+                status=RUN_STATUS_INCOMPLETE,
+                finished_at=_now(),
+                reason="서버 재시작으로 실행이 끊겼습니다(받은 파일 수 미상).",
+            )
+        )
         session.commit()
         return result.rowcount or 0
     finally:
@@ -2241,6 +2252,16 @@ def mark_run_started(session, source_id, when=None) -> dict | None:
     source.last_attempt_at = when or _now()
     source.run_status = "running"
     session.commit()
+    # 실행 기록도 여기서 남긴다. 종료 경로에서만 남기면 커서 저장과 행 삽입 사이에
+    # 재시작이 왔을 때 그 실행이 통째로 사라진다.
+    start_run(
+        session,
+        source.id,
+        name=source.name,
+        site=source.site,
+        profile_id=source.profile_id,
+        started_at=when,
+    )
     session.refresh(source)
     return source_to_dict(session, source)
 
@@ -5141,6 +5162,9 @@ RUN_STATUS_SKIPPED = "skipped"
 # 실행은 끝났지만 수집이 닫히지 않은 경우(벽시계 상한 초과·정체 중단). 사이트나
 # 인증 문제가 아니므로 실패와 구분한다. 받은 파일은 그대로 남고 다음 주기가 이어받는다.
 RUN_STATUS_INCOMPLETE = "incomplete"
+# 아직 진행 중인 실행. 시작할 때 행을 만들어 두고 종료 시 덮어쓴다. 이 상태인 행은
+# 집계·타임라인에서 뺀다(끝난 실행만 쌓이는 표로 유지한다).
+RUN_STATUS_RUNNING = "running"
 
 
 def run_to_dict(row: RunHistory) -> dict:
@@ -5158,6 +5182,89 @@ def run_to_dict(row: RunHistory) -> dict:
         "attempts": int(row.attempts or 0),
         "reason": row.reason or "",
     }
+
+
+def open_run_id(session, source_id) -> int | None:
+    """아직 끝나지 않은(``running``) 실행 행의 번호. 없으면 ``None``.
+
+    실행은 소스 하나에 하나뿐이다(서버가 소스별로 직렬화한다). 그래서 이 값으로 "지금
+    돌고 있는 실행"을 지목할 수 있다.
+    """
+    if not source_id:
+        return None
+    row = session.execute(
+        select(RunHistory)
+        .where(RunHistory.source_id == int(source_id))
+        .where(RunHistory.status == RUN_STATUS_RUNNING)
+        .order_by(RunHistory.id.desc())
+    ).scalars().first()
+    return int(row.id) if row is not None else None
+
+
+def start_run(session, source_id, *, name="", site="", profile_id=None, started_at=None) -> dict:
+    """실행 시작을 ``run_history`` 에 먼저 남긴다.
+
+    종료 시점에만 행을 남기면, 실행이 끝나 커서를 저장한 뒤 행을 넣기 전에 서버가 재시작될
+    때 그 실행 기록이 통째로 사라진다(진행은 커서에 남고 기록만 없다 — 실제로 세 번
+    발생했다). 시작할 때 행을 만들어 두면 어떤 경로로 프로세스가 죽어도 실행이 남는다.
+
+    같은 실행을 두 번 시작해도(재시도·failover) 행은 하나다. 남은 행은 기동 정리가
+    ``RUN_STATUS_INCOMPLETE`` 로 닫는다.
+    """
+    existing = open_run_id(session, source_id)
+    if existing is not None:
+        row = session.get(RunHistory, existing)
+        return run_to_dict(row)
+    begin = _naive(started_at) or _now()
+    row = RunHistory(
+        source_id=int(source_id) if source_id else None,
+        profile_id=int(profile_id) if profile_id else None,
+        site=str(site or "")[:200],
+        name=str(name or "")[:255],
+        status=RUN_STATUS_RUNNING,
+        started_at=begin,
+        # 컬럼이 NOT NULL 이라 시작 시각으로 채운다. 끝나면 ``finish_run`` 이 실제 종료
+        # 시각으로 덮어쓴다.
+        finished_at=begin,
+        duration_ms=0,
+        new_files=0,
+        attempts=0,
+        reason="",
+    )
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return run_to_dict(row)
+
+
+def finish_run(
+    session,
+    run_id,
+    *,
+    status=RUN_STATUS_OK,
+    finished_at=None,
+    new_files=0,
+    attempts=0,
+    reason="",
+) -> dict | None:
+    """시작할 때 만든 실행 행을 종료 상태로 채운다."""
+    row = session.get(RunHistory, int(run_id)) if run_id else None
+    if row is None:
+        return None
+    finish = _naive(finished_at) or _now()
+    begin = _naive(row.started_at)
+    elapsed = 0
+    if begin is not None:
+        elapsed = int(max(0.0, (finish - begin).total_seconds()) * 1000)
+    row.status = str(status or RUN_STATUS_OK)[:20]
+    row.finished_at = finish
+    row.duration_ms = elapsed
+    row.new_files = max(0, int(new_files or 0))
+    row.attempts = max(0, int(attempts or 0))
+    row.reason = str(reason or "")[:2000]
+    session.commit()
+    session.refresh(row)
+    return run_to_dict(row)
 
 
 def record_run(
@@ -5205,7 +5312,9 @@ def record_run(
 
 def list_runs(session, limit: int = 50, source_id=None) -> list[dict]:
     limit = max(1, min(int(limit), 500))
-    statement = select(RunHistory)
+    # 진행 중인 행은 내보내지 않는다. 시작하자마자 "신규 0개" 행이 타임라인에 뜨고,
+    # 끝나면 그 숫자가 바뀌는 식으로 보이면 안 된다.
+    statement = select(RunHistory).where(RunHistory.status != RUN_STATUS_RUNNING)
     if source_id is not None:
         statement = statement.where(RunHistory.source_id == int(source_id))
     rows = (
@@ -5227,6 +5336,8 @@ def run_trend(session, days: int = 30) -> dict | None:
     rows = session.execute(
         select(day_key, func.count(), func.coalesce(func.sum(RunHistory.new_files), 0))
         .where(RunHistory.finished_at.is_not(None))
+        # 진행 중인 실행은 아직 파일 수가 확정되지 않았다. 0 으로 세면 그날 합계가 틀어진다.
+        .where(RunHistory.status != RUN_STATUS_RUNNING)
         .group_by(day_key)
     ).all()
     if not rows:
