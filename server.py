@@ -2587,6 +2587,11 @@ _MISSING_STATE_LABEL = {
     "gone": "원격에서 사라짐",
 }
 
+# 홈 피드는 최근 확인분만 싣는다. 오래된 의심 건은 DB 탭의 원격 소실 목록에서 본다.
+MISSING_FEED_DAYS = 7
+#: 소스 하나가 피드를 독점하지 않도록 소스당 한 줄만 싣는다.
+MISSING_FEED_LIMIT = 6
+
 
 def _post_family(post_id: str | None) -> str:
     return _MEDIA_SIBLING.sub("", post_id or "")
@@ -2605,6 +2610,10 @@ def home_activity(limit: int = 30) -> dict:
 
     ``gdl_error_logs`` 를 쓰지 않는 이유: SUCCESS 는 fingerprint 병합이라 소스당 1행만
     남고 ``last_at`` 만 갱신된다. 실행 단위 시계열은 ``run_history`` 에만 있다.
+
+    원격 소실·확인 항목은 ``MISSING_FEED_DAYS`` 안에 확인된 것만, 소스당 한 줄만
+    싣는다. 감사가 목록 조회에 실패하면 한 소스의 색인 전체가 같은 초에 몰려 잡혀
+    피드가 그것만으로 채워지기 때문이다(정리 기준은 ``core/post_audit`` 참고).
     """
     limit = max(1, min(int(limit), 200))
     session = _session()
@@ -2631,18 +2640,28 @@ def home_activity(limit: int = 30) -> dict:
             session.execute(
                 select(models.PostMissing)
                 .where(models.PostMissing.state.in_(("suspect", "gone")))
+                .where(
+                    models.PostMissing.last_checked_at
+                    >= datetime.now() - timedelta(days=MISSING_FEED_DAYS)
+                )
                 .order_by(models.PostMissing.last_checked_at.desc())
-                .limit(12)
+                .limit(60)
             )
             .scalars()
             .all()
         )
         seen_posts = set()
+        seen_sources = set()
         for row in missing:
             key = (row.site or "", _post_family(row.post_id))
             if key in seen_posts:
                 continue
             seen_posts.add(key)
+            # 소스 하나가 여러 게시물로 피드를 다 채우면 다른 소스의 소식이 가려진다.
+            source_key = row.source_id if row.source_id else (row.site or "")
+            if source_key in seen_sources:
+                continue
+            seen_sources.add(source_key)
             items.append(
                 {
                     "at": models._iso(row.last_checked_at),
@@ -2660,7 +2679,7 @@ def home_activity(limit: int = 30) -> dict:
                     ),
                 }
             )
-            if len(seen_posts) >= 6:
+            if len(seen_sources) >= MISSING_FEED_LIMIT:
                 break
         stopped = (
             session.execute(

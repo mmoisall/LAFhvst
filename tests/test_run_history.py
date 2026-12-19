@@ -267,3 +267,73 @@ def test_home_activity_collapses_sibling_media_of_one_post(local_client):
     missing = [i for i in payload["items"] if i["kind"] == "원격 소실"]
     assert len(missing) == 1, "같은 게시물의 여러 장은 한 줄로 합쳐야 한다"
     assert missing[0]["text"] == "게시물 Collar me a Catgirl (2_3)… · 원격에서 사라짐"
+
+
+def test_home_activity_hides_old_missing_rows(local_client):
+    """일주일 넘은 의심·소실 건은 홈 피드에 싣지 않는다(DB 탭 목록에서 본다)."""
+    session = _session()
+    try:
+        _clear(session)
+        old = datetime.now() - timedelta(days=8)
+        session.add(
+            models.PostMissing(
+                site="twitter",
+                source_id=None,
+                post_id="1112223334",
+                post_url="https://x.com/handle/status/1112223334",
+                state="gone",
+                last_checked_at=old,
+                first_seen_at=old,
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    payload = local_client.get("/api/home/activity", params={"limit": 30}).json()
+    assert [i for i in payload["items"] if i["kind"] == "원격 소실"] == []
+
+
+def test_home_activity_keeps_one_missing_row_per_source(local_client):
+    """한 소스가 여러 게시물로 피드를 독점하지 않는다."""
+    session = _session()
+    try:
+        _clear(session)
+        for row in session.execute(
+            models.select(models.Source).where(models.Source.key.like("feed-%"))
+        ).scalars().all():
+            session.delete(row)
+        session.commit()
+        now = datetime.now()
+        source_ids = []
+        for index in range(2):
+            source = models.Source(
+                name="피드 소스 %d" % index,
+                site="twitter",
+                key="feed-%d" % index,
+                url="https://example.invalid/feed-%d" % index,
+            )
+            session.add(source)
+            session.commit()
+            source_ids.append(source.id)
+        for source_id in source_ids:
+            for post in range(3):
+                session.add(
+                    models.PostMissing(
+                        site="twitter",
+                        source_id=source_id,
+                        post_id="%d%03d" % (source_id, post),
+                        post_url="https://x.com/handle/status/%d%03d" % (source_id, post),
+                        state="suspect",
+                        last_checked_at=now,
+                        first_seen_at=now,
+                    )
+                )
+        session.commit()
+    finally:
+        session.close()
+
+    payload = local_client.get("/api/home/activity", params={"limit": 30}).json()
+    missing = [i for i in payload["items"] if i["kind"] == "원격 확인"]
+    assert len(missing) == 2, "소스마다 한 줄만 실려야 한다"
+    assert {item["source_id"] for item in missing} == set(source_ids)

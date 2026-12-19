@@ -89,6 +89,19 @@ STATE_GONE = "gone"
 STATE_RESTORED = "restored"
 STATE_IGNORED = "ignored"
 
+#: 같은 초에 이만큼 몰려 잡히면 게시물 판정이 아니라 **목록 신뢰 실패**로 본다.
+#: 실측: 소스 하나의 색인 4,156건 중 4,023건이 같은 초에 누락으로 잡혔다.
+BURST_THRESHOLD = 50
+
+#: 정리한 행의 ``reason`` 에 남기는 접두사. 되돌릴 때 이 접두사로 찾는다.
+CLEANUP_PREFIX = "정리: "
+CLEANUP_LABELS = {
+    "bad_post_id": "게시물 ID가 파일명",
+    "no_post_url": "게시물 URL 없음",
+    "url_not_fetchable": "URL에 공백·비ASCII",
+    "burst": "한 번에 몰려 잡힘",
+}
+
 
 def _now() -> datetime:
     return datetime.now()
@@ -96,6 +109,51 @@ def _now() -> datetime:
 
 def _naive(value):
     return models._naive(value)
+
+
+# ----------------------------------------------------------------------- cleanup
+def _has_odd_chars(value: str) -> bool:
+    """공백이나 비ASCII 가 섞였는지. ID·URL 로 쓸 수 없는 값의 표식이다."""
+    return any(character.isspace() or ord(character) > 127 for character in value)
+
+
+def _burst_key(row) -> tuple:
+    """한 목록 조회에서 함께 관측된 묶음 키(소스 + 관측 초)."""
+    return (row.get("source_id"), str(row.get("first_seen_at") or "")[:19])
+
+
+def burst_keys(rows, threshold: int = BURST_THRESHOLD) -> set:
+    """한 초에 문턱 이상 몰려 잡힌 (소스, 초) 묶음.
+
+    목록 조회가 한 번 깨지면 그 소스의 색인 전체가 같은 초에 누락으로 잡힌다.
+    개별 게시물이 사라진 것이 아니므로 판정 근거로 쓰지 않는다.
+    """
+    counts: dict[tuple, int] = {}
+    for row in rows:
+        key = _burst_key(row)
+        counts[key] = counts.get(key, 0) + 1
+    limit = max(1, int(threshold))
+    return {key for key, count in counts.items() if count >= limit}
+
+
+def missing_noise_reason(row, bursts=frozenset()) -> str | None:
+    """감사 행이 노이즈인 이유. 판정으로 볼 수 있으면 None.
+
+    앞의 셋은 **검증 자체가 성립하지 않는** 행이다. ``post_id`` 가 파일명이면 원격
+    ID 와 영원히 매칭되지 않고, ``post_url`` 이 없거나 공백·비ASCII 면 단건 확인이
+    실패해 ``suspect`` 에서 빠져나오지 못한다. ``burst`` 는 목록 조회 실패다.
+    """
+    post_id = str(row.get("post_id") or "")
+    url = str(row.get("post_url") or "")
+    if _has_odd_chars(post_id):
+        return "bad_post_id"
+    if not url.strip():
+        return "no_post_url"
+    if _has_odd_chars(url):
+        return "url_not_fetchable"
+    if _burst_key(row) in bursts:
+        return "burst"
+    return None
 
 
 # --------------------------------------------------------------------- settings
