@@ -1807,6 +1807,7 @@ async def _collect_dcinside(
             "attempts": attempts,
             "failovers": [],
             "usage_delta": usage_delta,
+            "files_written": int(detail.get("downloaded") or 0),
             "dcinside": detail,
         }
 
@@ -1849,6 +1850,10 @@ async def _collect_dcinside(
         "attempts": attempts,
         "failovers": [],
         "usage_delta": usage_delta,
+        # 이 어댑터는 파일을 직접 저장하므로 몇 개를 남겼는지 안다. 실행 기록의
+        # `new_files` 는 이 값을 쓴다 — 전후 폴더 개수 차이는 실행 중에 지워진 파일을
+        # 못 보고, 실행 도중 파일이 옮겨지면 음수까지 나온다.
+        "files_written": int(detail.get("downloaded") or 0),
         "dcinside": detail,
     }
 

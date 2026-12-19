@@ -4990,6 +4990,20 @@ def _db_record_run(source_id, source, status, started_at, *, new_files=0, attemp
         session.close()
 
 
+def _engine_new_files(engine) -> int:
+    """실행이 남긴 파일 수 — 어댑터가 센 값이 있으면 그것을, 없으면 폴더 순증가.
+
+    실행 전후 폴더 개수 차이는 그 실행이 만든 파일만 세지 못한다. 실행 중에 지워진
+    파일은 보이지 않고(차단 뒤 정리), 실행 도중 다른 폴더로 옮겨지면 순증가가 0 이
+    되기도 한다. gallery-dl 경로는 정확한 개수를 알려주지 않으므로 지금처럼 개수
+    차이를 쓴다(디시 어댑터는 직접 세어 `files_written` 으로 준다).
+    """
+    counted = (engine or {}).get("files_written")
+    if counted is not None:
+        return max(0, int(counted or 0))
+    return max(0, int((engine or {}).get("usage_delta") or 0))
+
+
 async def _register_identity_failure(source_id, plan) -> None:
     """핸들 확인 실패를 누적하고, 한도에 닿으면 상태를 DELETED 로 바꾸고 1회 알린다.
 
@@ -5684,7 +5698,7 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
                 started_at,
                 # 취소해도 그때까지 받은 파일은 디스크에 있다. 0 으로 적으면 실행별
                 # 신규 합계가 실제 파일 수와 어긋난다(전에는 29개가 0 으로 남았다).
-                new_files=int(engine.get("usage_delta") or 0),
+                new_files=_engine_new_files(engine),
                 attempts=engine.get("attempts") or 0,
                 profile_id=profile_id,
                 reason="사용자 정지",
@@ -5710,7 +5724,7 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
                 source,
                 models.RUN_STATUS_OK,
                 started_at,
-                new_files=int(engine.get("usage_delta") or 0),
+                new_files=_engine_new_files(engine),
                 attempts=engine.get("attempts") or 0,
                 profile_id=(engine.get("profile") or {}).get("id") or profile_id,
             )
@@ -5824,7 +5838,7 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
                 source,
                 models.RUN_STATUS_INCOMPLETE,
                 started_at,
-                new_files=int(engine.get("usage_delta") or 0),
+                new_files=_engine_new_files(engine),
                 attempts=engine.get("attempts") or 0,
                 profile_id=(engine.get("profile") or {}).get("id") or profile_id,
                 reason=incomplete_reason,
@@ -5866,7 +5880,7 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
             started_at,
             # 실패해도 도중에 받은 파일은 남는다. 0 으로 적으면 그 실행이 아무것도
             # 받지 않은 것처럼 보인다(차단으로 끊긴 디시 실행이 그랬다).
-            new_files=int(engine.get("usage_delta") or 0),
+            new_files=_engine_new_files(engine),
             attempts=engine.get("attempts") or 0,
             profile_id=(engine.get("profile") or {}).get("id") or profile_id,
             reason=error_logger.summarize_errors(engine.get("errors")),

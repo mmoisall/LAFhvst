@@ -303,6 +303,64 @@ def test_failed_run_records_the_files_it_already_took(
     assert runs[0]["new_files"] == 2
 
 
+def test_run_history_prefers_the_adapter_file_count(local_client, tmp_path, monkeypatch):
+    """실행 기록의 신규 파일 수는 어댑터가 직접 센 값을 쓴다.
+
+    전후 폴더 개수 차이는 그 실행이 만든 파일만 세지 못한다. 차단 뒤 정리나 같은 폴더를
+    쓰는 다른 수집이 실행 중에 파일을 지우면 차이가 0 이 되고, 그러면 "아무것도 못 받은
+    실행"으로 남는다. 디시 어댑터는 저장한 파일 수를 알고 있으므로 그 값이 사실이다.
+    """
+    source_id = _make_source(local_client, "files-written")
+    _patch_run(
+        monkeypatch,
+        tmp_path,
+        {
+            "ok": True,
+            "cancelled": False,
+            "returncode": 0,
+            "errors": [],
+            "rate_limited": False,
+            "profile": None,
+            "attempts": 1,
+            "failovers": [],
+            # 폴더는 그대로인데(정리로 상쇄) 어댑터는 6개를 저장했다.
+            "usage_delta": 0,
+            "files_written": 6,
+        },
+    )
+
+    asyncio.run(server._collect_source(source_id, FAST_RUN))
+
+    runs = _runs(source_id)
+    assert runs and runs[0]["status"] == models.RUN_STATUS_OK
+    assert runs[0]["new_files"] == 6
+
+
+def test_run_history_falls_back_to_the_folder_delta(local_client, tmp_path, monkeypatch):
+    """개수를 안 알려주는 경로(gallery-dl)는 지금처럼 폴더 순증가를 쓴다."""
+    source_id = _make_source(local_client, "no-files-written")
+    _patch_run(
+        monkeypatch,
+        tmp_path,
+        {
+            "ok": True,
+            "cancelled": False,
+            "returncode": 0,
+            "errors": [],
+            "rate_limited": False,
+            "profile": None,
+            "attempts": 1,
+            "failovers": [],
+            "usage_delta": 5,
+        },
+    )
+
+    asyncio.run(server._collect_source(source_id, FAST_RUN))
+
+    runs = _runs(source_id)
+    assert runs and runs[0]["new_files"] == 5
+
+
 def test_wall_clock_timeout_is_not_retried(local_client, tmp_path, monkeypatch):
     """상한 초과는 재시도하지 않는다(전에는 회차마다 상한을 새로 줘 6시간을 태웠다)."""
     source_id = _make_source(local_client, "timeout-no-retry")

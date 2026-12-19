@@ -171,6 +171,30 @@ def test_success_records_recovery_for_the_profile(monkeypatch):
     assert "_db_egress_success" in learned
 
 
+def test_result_reports_the_files_the_adapter_saved(monkeypatch):
+    """결과의 `files_written` 은 어댑터가 저장한 파일 수다(실행 기록의 신규 개수).
+
+    폴더 개수 차이(`usage_delta`)는 실행 중에 지워지거나 옮겨진 파일 때문에 실제 수와
+    어긋난다. 이 어댑터는 저장할 때마다 세므로 그 값을 그대로 넘긴다.
+    """
+    result, _calls = _run(
+        monkeypatch,
+        {"ok": True, "errors": [], "downloaded": 7, "new_posts": 3, "pages": 1},
+    )
+    # `_FakeUtils` 는 폴더 개수를 늘 5로 답한다(차이 5). 저장 수와 다르다.
+    assert result["usage_delta"] == 5
+    assert result["files_written"] == 7
+
+
+def test_cancelled_result_reports_files_already_saved(monkeypatch):
+    result, _calls = _run(
+        monkeypatch,
+        {"ok": False, "cancelled": True, "errors": [], "downloaded": 2, "pages": 1},
+    )
+    assert result["cancelled"] is True
+    assert result["files_written"] == 2
+
+
 def test_login_page_locks_the_profile(monkeypatch):
     _, calls = _run(
         monkeypatch,
