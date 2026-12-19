@@ -182,6 +182,51 @@ def test_parse_view_page_skips_scripts_and_nested_divs():
     assert page["inline"] == ["https://dcimg6.dcinside.co.kr/viewimage.php?id=abc&no=1"]
 
 
+def test_parse_view_page_finds_video_attachments():
+    """동영상 첨부는 `<video class="dc_mv">` 로 오고 `src` 가 없다.
+
+    포스터 URL 의 `type` 만 `mp4` 로 바꾸면 원본 영상이 온다(실측: 200 + video/mp4,
+    1,084,072 B — 외부 아카이브 사본과 같은 바이트). 이 경로를 놓치면 동영상 글은
+    첨부가 통째로 사라진다(이 작가 글 3건이 그렇게 비어 있었다).
+    """
+    html = """
+<article>
+  <span class="title_subject">김코우그리는법</span><span class="gall_date" title="2021-10-07 22:31:46"></span>
+  <div class="gall_writer" data-nick="어스름빛" data-uid="fer1597" data-ip=""></div>
+  <div class="write_div">
+    <video class="dc_mv" controls playsinline poster="https://dcm1.dcinside.co.kr/viewmovie.php?code=0978&amp;key=d9978d08aa&amp;type=jpg&amp;ss=4"></video>
+  </div>
+</article>
+"""
+    page = dcinside.parse_view_page(html)
+    assert [item["name"] for item in page["attachments"]] == ["9978d08aa.mp4"]
+    url = page["attachments"][0]["url"]
+    assert "type=mp4" in url and "type=jpg" not in url
+    assert url.startswith("https://dcm1.dcinside.co.kr/viewmovie.php?code=0978&key=d9978d08aa") or "key=d9978d08aa" in url
+
+
+def test_parse_view_page_ignores_videos_without_movie_poster():
+    html = '<div class="write_div"><video class="dc_mv" poster="https://example.com/thumb.png"></video></div>'
+    assert dcinside.parse_view_page(html)["attachments"] == []
+
+
+def test_parse_view_page_keeps_file_attachment_before_video():
+    """이미지 첨부 + 동영상 글은 순서가 고정돼야 다시 받을 때 같은 번호로 건너뛴다."""
+    html = """
+<article>
+  <span class="title_subject">푸하하</span>
+  <div class="write_div">
+    <video class="dc_mv" poster="https://dcm1.dcinside.co.kr/viewmovie.php?key=dabc&type=jpg"></video>
+  </div>
+  <ul class="appending_file"><li>
+    <a href="https://image.dcinside.com/download.php?no=abc&f_no=d72f.png">d72f.png</a>
+  </li></ul>
+</article>
+"""
+    page = dcinside.parse_view_page(html)
+    assert [item["name"] for item in page["attachments"]] == ["d72f.png", "abc.mp4"]
+
+
 def test_parse_view_page_reads_views_and_recommend():
     """게시물 페이지는 조회·추천을 `<span>` 으로 준다. `<td>` 만 보던 파서가 놓쳐서
     글 단위 기록의 조회·추천이 전부 0 으로 남았다."""

@@ -646,6 +646,28 @@ def _extension(name: str, url: str = "") -> str:
     return match.group(1).lower() if match else "jpg"
 
 
+def _video_attachments(page: str) -> list[dict]:
+    """본문의 동영상 첨부 → `[{"url", "name"}]`.
+
+    디시는 첨부 동영상을 `<video class="dc_mv" poster="https://dcm1.dcinside.co.kr/
+    viewmovie.php?...&type=jpg&ss=4">` 로만 내려보내고 `src` 를 비워 둔다(재생은 페이지
+    스크립트가 붙인다). 같은 주소의 `type` 만 `mp4` 로 바꾸면 원본 영상이 온다.
+    이름은 쿼리의 `key` 에서 만든다 — 맨 앞 `d` 는 서버가 붙이는 접두어다.
+    """
+    found: list[dict] = []
+    for tag in re.finditer(r'<video[^>]*\bposter="([^"]+)"', page or "", re.S):
+        poster = html_lib.unescape(tag.group(1)).strip()
+        if "viewmovie.php" not in poster:
+            continue
+        url = re.sub(r"type=jpe?g", "type=mp4", poster)
+        key = (parse_qs(urlparse(poster).query).get("key") or [""])[0]
+        key = key.lstrip("d")
+        name = (key or "video") + ".mp4"
+        if not any(item["url"] == url for item in found):
+            found.append({"url": url, "name": name})
+    return found
+
+
 def parse_view_page(page: str) -> dict:
     """게시물 HTML → 제목·작성자·날짜·첨부/인라인 이미지."""
     page = page or ""
@@ -691,6 +713,14 @@ def parse_view_page(page: str) -> dict:
             if not name:
                 continue
             attachments.append({"url": url, "name": name})
+
+    # 동영상 첨부는 `<video class="dc_mv" controls poster="...">` 로 오고 **src 가 없다**.
+    # 실제 파일은 포스터 URL 의 `type=jpg` 를 `type=mp4` 로 바꾼 주소가 준다
+    # (확인: 200 + video/mp4, 아카이브 사본과 같은 바이트). 이 경로를 놓치면 동영상 글은
+    # 본문·댓글만 남고 첨부가 사라진다.
+    for video in _video_attachments(fragment or page):
+        if not any(item["url"] == video["url"] for item in attachments):
+            attachments.append(video)
 
     inline: list[str] = []
     images = fragment or ""
