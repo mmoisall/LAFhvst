@@ -125,6 +125,10 @@ HEAD_RESCAN_PAGES = 2
 # 증분 수집이 날짜 기준을 지난 뒤 더 볼 페이지 수의 상한. 몇 쪽을 더 볼지는 소스 설정
 # (`incremental_extra_pages`)이 정하고, 이 값은 폭주 방지선이다.
 EXTRA_PAGES_MAX = 50
+# 소스 설정이 비어 있을 때 더 볼 페이지 수. 목록에서 글이 지워지면 아래 글이 위로 밀려
+# 기준 시점(마지막 성공)보다 과거가 되므로, 설정을 건드리지 않은 소스도 이만큼은 더 본다.
+# 50행 × 3쪽 = 150행이라 하루 540글이 올라오는 갤러리에서 약 6.7시간을 덮는다.
+DEFAULT_EXTRA_PAGES = 3
 DEFAULT_SLEEP = (1.0, 1.8)
 DEFAULT_TIMEOUT = 60
 # Referer 없이 download.php를 호출하면 200에 **0바이트**로 응답한다. 실패를
@@ -1254,16 +1258,19 @@ def incremental_extra_pages(source) -> int:
     디시 목록은 글이 삭제되면 아래 글이 위로 밀린다. 1페이지에서 날짜 기준을 만나자마자
     멈추면, 밀려 내려온 새 글이 다음 실행의 기준 시점(마지막 성공)보다 과거가 되어
     영영 수집되지 않는다. 소스 설정 ``incremental_extra_pages`` 로 몇 쪽까지 더 볼지
-    정한다. 0 이면 지금처럼 그 페이지에서 멈춘다.
+    정한다. 0 이면 그 페이지에서 바로 멈춘다.
+
+    설정이 없거나 숫자가 아니면 ``DEFAULT_EXTRA_PAGES`` 로 본다. 새 소스가 아무 설정 없이
+    만들어졌을 때 이 구멍이 그대로 남는 쪽이 더 위험하기 때문이다. 0 을 적으면 꺼진다.
     """
     raw = source_config(source).get("incremental_extra_pages")
     text = str(raw if raw is not None else "").strip()
     if not text:
-        return 0
+        return DEFAULT_EXTRA_PAGES
     try:
         value = int(float(text))
     except (TypeError, ValueError):
-        return 0
+        return DEFAULT_EXTRA_PAGES
     return max(0, min(EXTRA_PAGES_MAX, value))
 
 

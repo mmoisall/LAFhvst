@@ -812,19 +812,69 @@ def test_cutoff_stops_paging(tmp_path, monkeypatch):
 
 
 def test_incremental_extra_pages_reads_config():
-    assert dcinside.incremental_extra_pages({}) == 0
+    # 설정이 없으면 기본값으로 본다 — 새 소스가 아무 설정 없이 만들어져도 구멍이 남지 않게.
+    assert dcinside.incremental_extra_pages({}) == dcinside.DEFAULT_EXTRA_PAGES
+    assert dcinside.incremental_extra_pages({"config": {}}) == dcinside.DEFAULT_EXTRA_PAGES
     assert dcinside.incremental_extra_pages({"config": {"incremental_extra_pages": "3"}}) == 3
     assert dcinside.incremental_extra_pages({"config": '{"incremental_extra_pages": 2}'}) == 2
+    assert dcinside.incremental_extra_pages({"config": {"incremental_extra_pages": 0}}) == 0
     assert dcinside.incremental_extra_pages({"config": {"incremental_extra_pages": -2}}) == 0
-    assert dcinside.incremental_extra_pages({"config": {"incremental_extra_pages": "abc"}}) == 0
+    assert (
+        dcinside.incremental_extra_pages({"config": {"incremental_extra_pages": "abc"}})
+        == dcinside.DEFAULT_EXTRA_PAGES
+    )
     assert (
         dcinside.incremental_extra_pages({"config": {"incremental_extra_pages": 999}})
         == dcinside.EXTRA_PAGES_MAX
     )
 
 
-def test_incremental_stops_at_cutoff_by_default(tmp_path, monkeypatch):
-    """설정이 없으면 지금처럼 날짜 기준을 지난 페이지에서 멈춘다."""
+def test_incremental_default_extra_pages_keeps_scanning(tmp_path, monkeypatch):
+    """설정이 없어도 기본값만큼은 더 본다.
+
+    이 값이 0 이면 아무 설정 없이 만들어진 소스에 "목록에서 밀려 내려온 글" 구멍이 그대로
+    남는다. 그래서 기본값을 권장값으로 둔다.
+    """
+    page_one = _list_page(range(2001, 2051), day="2026-12-10 10:00:00")
+    page_two = _list_page(range(3001, 3051), day="2026-12-01 10:00:00")
+    page_three = _list_page(range(4001, 4051), day="2026-11-20 10:00:00")
+    page_four = _list_page(range(5001, 5051), day="2026-11-01 10:00:00")
+    page_five = _list_page(range(6001, 6051), day="2026-10-01 10:00:00")
+    session = FakeSession(
+        [
+            ("page=5", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=5", text=page_five)),
+            ("page=4", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=4", text=page_four)),
+            ("page=3", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=3", text=page_three)),
+            ("page=2", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=2", text=page_two)),
+            ("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=page_one)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(
+        tmp_path,
+        list(range(2001, 2051))
+        + list(range(3001, 3051))
+        + list(range(4001, 4051))
+        + list(range(5001, 5051))
+        + list(range(6001, 6051)),
+    )
+
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"},
+        str(tmp_path),
+        date_after="2026-12-15",
+        sleep_request=(0, 0),
+        max_pages=10,
+    )
+    urls = [call["url"] for call in session.calls]
+    assert any("page=4" in url for url in urls)
+    assert not any("page=5" in url for url in urls)
+    assert result["pages"] == dcinside.DEFAULT_EXTRA_PAGES + 1
+    assert result["downloaded"] == 0
+
+
+def test_incremental_zero_extra_pages_stops_at_cutoff(tmp_path, monkeypatch):
+    """0 을 적으면 날짜 기준을 지난 페이지에서 바로 멈춘다(끄는 값)."""
     page_one = _list_page(range(2001, 2051), day="2026-12-10 10:00:00")
     page_two = _list_page(range(3001, 3051), day="2026-12-01 10:00:00")
     session = FakeSession(
@@ -837,7 +887,7 @@ def test_incremental_stops_at_cutoff_by_default(tmp_path, monkeypatch):
     _seed_files(tmp_path, list(range(2001, 2051)) + list(range(3001, 3051)))
 
     result = dcinside.collect(
-        {"site": "dcinside", "key": "furry"},
+        {"site": "dcinside", "key": "furry", "config": {"incremental_extra_pages": 0}},
         str(tmp_path),
         date_after="2026-12-15",
         sleep_request=(0, 0),
@@ -1748,7 +1798,8 @@ def test_collect_walks_past_six_pages_until_cutoff(tmp_path, monkeypatch):
     _seed_files(tmp_path, [no for numbers, _day in pages.values() for no in numbers])
 
     result = dcinside.collect(
-        {"site": "dcinside", "key": "furry"},
+        # 추가 확인 페이지는 끈다. 이 테스트는 날짜 기준에서 멈추는지만 본다.
+        {"site": "dcinside", "key": "furry", "config": {"incremental_extra_pages": 0}},
         str(tmp_path),
         # 7페이지 날짜를 기준으로 둔다. 8페이지는 그보다 오래되어 거기서 멈춘다.
         date_after=(newest - datetime.timedelta(days=6)).strftime("%Y-%m-%d"),
@@ -2114,7 +2165,8 @@ def test_collect_stops_at_cutoff_with_list_date_format(tmp_path, monkeypatch):
     _seed_files(tmp_path, list(range(7001, 7051)) + list(range(8001, 8051)))
 
     result = dcinside.collect(
-        {"site": "dcinside", "key": "furry"},
+        # 추가 확인 페이지는 끈다. 이 테스트는 목록 날짜 형식이 컷오프에 걸리는지만 본다.
+        {"site": "dcinside", "key": "furry", "config": {"incremental_extra_pages": 0}},
         str(tmp_path),
         date_after="2026-12-01",
         sleep_request=(0, 0),
