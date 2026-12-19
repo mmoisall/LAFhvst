@@ -989,7 +989,40 @@
       return floor === null ? name + " — 전부" : name + " — 추천 " + floor + " 이상";
     });
     hint.textContent = parts.join(" · ")
+      + (byId("entityDcConcept").checked ? " · 개념글만" : "")
       + (parsed.invalid.length ? " (형식을 읽지 못함: " + parsed.invalid.join(", ") + ")" : "");
+  }
+
+  function dcFilterVisible() {
+    var wrap = byId("entityDcFilterWrap");
+    return Boolean(wrap) && !wrap.classList.contains("hidden");
+  }
+
+  function dcUrlParam(url, name) {
+    try {
+      return new URL(String(url || "")).searchParams.get(name) || "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  /** 개념글은 config 가 아니라 목록 주소의 `exception_mode=recommend` 다. */
+  function dcWithConcept(url, enabled) {
+    var text = String(url || "").trim();
+    if (!text) {
+      return text;
+    }
+    try {
+      var parsed = new URL(text);
+      if (enabled) {
+        parsed.searchParams.set("exception_mode", "recommend");
+      } else {
+        parsed.searchParams.delete("exception_mode");
+      }
+      return parsed.toString();
+    } catch (error) {
+      return text;
+    }
   }
 
   function updateDcFilterVisibility() {
@@ -1006,15 +1039,19 @@
 
   function loadDcFilters(data) {
     var config = (data && data.config) || {};
+    var url = (data && data.url) || byId("entityUrl").value;
     byId("entityDcSubjects").value = splitDcList(config.filter_subject).join(", ");
     byId("entityDcAuthors").value = splitDcList(config.filter_author).join(", ");
     byId("entityDcRecommend").value = formatDcFloors(config.filter_subject_recommend);
+    byId("entityDcExtraPages").value = config.incremental_extra_pages == null
+      ? ""
+      : String(config.incremental_extra_pages);
+    byId("entityDcConcept").checked = dcUrlParam(url, "exception_mode") === "recommend";
     updateDcFilterVisibility();
   }
 
   function applyDcFilters(config) {
-    var wrap = byId("entityDcFilterWrap");
-    if (!wrap || wrap.classList.contains("hidden")) {
+    if (!dcFilterVisible()) {
       return config;
     }
     var subjects = splitDcList(byId("entityDcSubjects").value);
@@ -1059,6 +1096,17 @@
       config.filter_subject_recommend = floors;
     } else {
       delete config.filter_subject_recommend;
+    }
+    var rawPages = byId("entityDcExtraPages").value.trim();
+    if (rawPages === "") {
+      delete config.incremental_extra_pages;
+    } else {
+      var pages = parseInt(rawPages, 10);
+      if (isNaN(pages) || pages < 0) {
+        throw new Error("회차당 추가 확인 페이지는 0 이상의 정수로 적으세요.");
+      }
+      // 서버도 같은 상한으로 자른다(core/dcinside.py EXTRA_PAGES_MAX).
+      config.incremental_extra_pages = Math.min(50, pages);
     }
     return config;
   }
@@ -1624,6 +1672,10 @@
       tag_list: splitTags(byId("entityTags").value),
       memo: byId("entityMemo").value
     };
+    if (dcFilterVisible()) {
+      // 개념글은 주소 파라미터다. UrlSync 가 만든 주소든 붙여넣은 주소든 여기서 맞춘다.
+      payload.url = dcWithConcept(payload.url, byId("entityDcConcept").checked);
+    }
     if (!payload.name) {
       payload.name = payload.url;
     }
@@ -2422,12 +2474,21 @@
         window.setTimeout(updateDcFilterVisibility, 400);
       });
     }
-    ["entityDcSubjects", "entityDcAuthors", "entityDcRecommend"].forEach(function (id) {
+    ["entityDcSubjects", "entityDcAuthors", "entityDcRecommend", "entityDcExtraPages"].forEach(function (id) {
       var field = byId(id);
       if (field) {
         field.addEventListener("input", renderDcFilterHint);
       }
     });
+    var dcConceptField = byId("entityDcConcept");
+    if (dcConceptField) {
+      dcConceptField.addEventListener("change", function () {
+        if (byId("entityUrl").value.trim()) {
+          byId("entityUrl").value = dcWithConcept(byId("entityUrl").value, dcConceptField.checked);
+        }
+        renderDcFilterHint();
+      });
+    }
     byId("entitySave").addEventListener("click", saveEntity);
     byId("entityCollectAllBtn").addEventListener("click", collectAllNow);
     bindTagAutocomplete(byId("entityTags"));

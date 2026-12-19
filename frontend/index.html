@@ -1209,8 +1209,8 @@
         </div>
         <div class="hidden" id="entityDcFilterWrap">
           <div class="form-group">
-            <label class="label-help" for="entityDcSubjects">디시 말머리<span class="help-icon" role="button" tabindex="0" data-help="목록 행의 말머리로 거릅니다(쉼표 구분). 비우면 말머리 필터가 없어 갤러리 전체 글을 받습니다. 말머리를 적으면 전체 수집이 갤러리 목록을 끝까지 훑으며 그 말머리 글만 골라 냅니다.">?</span></label>
-            <input type="text" id="entityDcSubjects" placeholder="창작, 일반" autocomplete="off">
+            <label class="label-help" for="entityDcSubjects">디시 말머리<span class="help-icon" role="button" tabindex="0" data-help="목록 행의 말머리로 거릅니다(쉼표 구분). 없음 은 말머리가 없는 글입니다. 비우면 말머리 필터가 없어 갤러리 전체 글을 받습니다. 말머리를 적으면 전체 수집이 갤러리 목록을 끝까지 훑으며 그 말머리 글만 골라 냅니다.">?</span></label>
+            <input type="text" id="entityDcSubjects" placeholder="창작, 일반 / 없음" autocomplete="off">
           </div>
           <div class="form-row">
             <div class="form-group">
@@ -1220,6 +1220,18 @@
             <div class="form-group">
               <label class="label-help" for="entityDcAuthors">디시 작성자<span class="help-icon" role="button" tabindex="0" data-help="닉네임·고정 아이디·IP 중 하나라도 맞는 글만 받습니다(쉼표 구분). 익명 글은 IP 로만 구분되므로 IP 앞자리를 적습니다.">?</span></label>
               <input type="text" id="entityDcAuthors" placeholder="어스름빛, fer1597" autocomplete="off">
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label class="label-help" for="entityDcExtraPages">회차당 추가 확인 페이지<span class="help-icon" role="button" tabindex="0" data-help="수집할 때 날짜 기준을 지난 페이지를 만나도 몇 페이지 더 볼지 정합니다(0 = 만나는 즉시 멈춤). 목록에서 글이 밀려 내려간 새 글을 다음 회차까지 놓치지 않게 합니다. 목록 요청만 늘고 이미 받은 글은 다시 받지 않습니다.">?</span></label>
+              <input type="number" id="entityDcExtraPages" min="0" max="50" step="1" placeholder="0">
+            </div>
+            <div class="form-group">
+              <label class="setting-row" for="entityDcConcept">
+                <span class="label-help">개념글만 수집<span class="help-icon" role="button" tabindex="0" data-help="디시 목록의 개념글(추천 기준)만 받습니다. 주소에 exception_mode=recommend 를 붙이는 것과 같고, 전체 수집의 역스캔에도 유지됩니다.">?</span></span>
+                <input type="checkbox" id="entityDcConcept">
+              </label>
             </div>
           </div>
           <p class="field-help" id="entityDcFilterHint"></p>

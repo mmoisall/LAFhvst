@@ -811,6 +811,99 @@ def test_cutoff_stops_paging(tmp_path, monkeypatch):
     assert result["ok"] is True
 
 
+def test_incremental_extra_pages_reads_config():
+    assert dcinside.incremental_extra_pages({}) == 0
+    assert dcinside.incremental_extra_pages({"config": {"incremental_extra_pages": "3"}}) == 3
+    assert dcinside.incremental_extra_pages({"config": '{"incremental_extra_pages": 2}'}) == 2
+    assert dcinside.incremental_extra_pages({"config": {"incremental_extra_pages": -2}}) == 0
+    assert dcinside.incremental_extra_pages({"config": {"incremental_extra_pages": "abc"}}) == 0
+    assert (
+        dcinside.incremental_extra_pages({"config": {"incremental_extra_pages": 999}})
+        == dcinside.EXTRA_PAGES_MAX
+    )
+
+
+def test_incremental_stops_at_cutoff_by_default(tmp_path, monkeypatch):
+    """설정이 없으면 지금처럼 날짜 기준을 지난 페이지에서 멈춘다."""
+    page_one = _list_page(range(2001, 2051), day="2026-12-10 10:00:00")
+    page_two = _list_page(range(3001, 3051), day="2026-12-01 10:00:00")
+    session = FakeSession(
+        [
+            ("page=2", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=2", text=page_two)),
+            ("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=page_one)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(tmp_path, list(range(2001, 2051)) + list(range(3001, 3051)))
+
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry"},
+        str(tmp_path),
+        date_after="2026-12-15",
+        sleep_request=(0, 0),
+        max_pages=5,
+    )
+    urls = [call["url"] for call in session.calls]
+    assert not any("page=2" in url for url in urls)
+    assert result["pages"] == 1
+
+
+def test_incremental_extra_pages_keeps_scanning_after_cutoff(tmp_path, monkeypatch):
+    """날짜 기준을 지난 페이지를 만나도 소스 설정만큼 더 본다.
+
+    목록에서 글이 삭제되면 아래 글이 위로 밀린다. 1페이지에서 바로 멈추면 밀려 내려온
+    새 글이 다음 회차의 기준 시점(마지막 성공)보다 과거가 되어 영영 빠진다.
+    """
+    page_one = _list_page(range(2001, 2051), day="2026-12-10 10:00:00")
+    page_two = _list_page(range(3001, 3051), day="2026-12-01 10:00:00")
+    page_three = _list_page(range(4001, 4051), day="2026-11-20 10:00:00")
+    session = FakeSession(
+        [
+            ("page=3", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=3", text=page_three)),
+            ("page=2", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=2", text=page_two)),
+            ("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=page_one)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(
+        tmp_path,
+        list(range(2001, 2051)) + list(range(3001, 3051)) + list(range(4001, 4051)),
+    )
+
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry", "config": {"incremental_extra_pages": 1}},
+        str(tmp_path),
+        date_after="2026-12-15",
+        sleep_request=(0, 0),
+        max_pages=5,
+    )
+    urls = [call["url"] for call in session.calls]
+    assert any("page=2" in url for url in urls)
+    assert not any("page=3" in url for url in urls)
+    assert result["pages"] == 2
+    # 지난 페이지의 글은 기준보다 과거라 받지 않는다(목록 요청만 늘어난다).
+    assert result["downloaded"] == 0
+
+
+def test_collect_notes_gallery_without_headwords(tmp_path, monkeypatch):
+    """말머리가 없는 갤러리에 말머리 필터를 걸면 신규 0건이 "정상"처럼 보인다. 알린다."""
+    page_one = _list_page(range(2001, 2051), subject="")
+    session = FakeSession(
+        [("lists", FakeResponse("https://gall.dcinside.com/board/lists/?id=furry&page=1", text=page_one))]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    _seed_files(tmp_path, range(2001, 2051))
+
+    result = dcinside.collect(
+        {"site": "dcinside", "key": "furry", "config": {"filter_subject": "창작"}},
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert result["filtered"] == 50
+    assert "말머리가 없습니다" in (result.get("note") or "")
+
+
 def test_metadata_indexes_as_post(tmp_path):
     info = {
         "category": "dcinside",
@@ -1827,6 +1920,40 @@ def test_post_selected_applies_per_subject_recommend_floor():
         {"config": {"filter_subject": "창작", "filter_subject_recommend": {"일반": 10}}}
     )
     assert dcinside.post_selected({"subject": "창작", "recommend": 0}, loose)
+
+
+def test_post_selected_treats_empty_subject_as_none():
+    """말머리가 없는 갤러리는 목록 행의 말머리가 빈다. `없음` 으로 그 글만 고른다."""
+    filters = dcinside.collection_filters({"config": {"filter_subject": "없음"}})
+    assert filters["subject"] == [dcinside.SUBJECT_NONE]
+    assert dcinside.post_selected({"subject": "", "recommend": 0}, filters)
+    assert not dcinside.post_selected({"subject": "일반", "recommend": 99}, filters)
+    # 목록 행이 말머리 칸을 아예 주지 않아도 같다.
+    assert dcinside.post_selected({"recommend": 0}, filters)
+    # 같은 뜻의 다른 표기도 받는다.
+    assert dcinside.collection_filters({"config": {"filter_subject": "none"}})["subject"] == ["없음"]
+    assert dcinside.collection_filters({"config": {"filter_subject": "-"}})["subject"] == ["없음"]
+
+
+def test_post_selected_mixes_none_with_headwords_and_floor():
+    """말머리 없음은 다른 말머리와 함께 쓸 수 있고, 하한도 따로 걸린다."""
+    filters = dcinside.collection_filters(
+        {
+            "config": {
+                "filter_subject": "창작, 없음",
+                "filter_subject_recommend": {"없음": 5},
+            }
+        }
+    )
+    assert filters["subject"] == ["창작", "없음"]
+    assert filters["subject_recommend"] == {"없음": 5}
+    # 창작은 문턱 없이 전부.
+    assert dcinside.post_selected({"subject": "창작", "recommend": 0}, filters)
+    # 말머리 없는 글은 추천 5 부터.
+    assert not dcinside.post_selected({"subject": "", "recommend": 4}, filters)
+    assert dcinside.post_selected({"subject": "", "recommend": 5}, filters)
+    # 목록에 없는 말머리는 그대로 걸러진다.
+    assert not dcinside.post_selected({"subject": "일반", "recommend": 50}, filters)
 
 
 def test_key_spec_round_trips_subject_recommend_floor():

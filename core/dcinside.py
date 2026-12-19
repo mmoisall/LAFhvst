@@ -122,6 +122,9 @@ _DOT_HEX_RE = re.compile(r"(?:\.(?:[0-9A-Fa-f]{2}))+")
 RUNAWAY_MAX_PAGES = 200_000
 # 역스캔을 이어받을 때 매번 다시 보는 최신 페이지 수(새 글 확인용).
 HEAD_RESCAN_PAGES = 2
+# 증분 수집이 날짜 기준을 지난 뒤 더 볼 페이지 수의 상한. 몇 쪽을 더 볼지는 소스 설정
+# (`incremental_extra_pages`)이 정하고, 이 값은 폭주 방지선이다.
+EXTRA_PAGES_MAX = 50
 DEFAULT_SLEEP = (1.0, 1.8)
 DEFAULT_TIMEOUT = 60
 # Referer 없이 download.php를 호출하면 200에 **0바이트**로 응답한다. 실패를
@@ -937,6 +940,20 @@ def _text_list(value) -> list[str]:
     ]
 
 
+# 말머리가 없는 갤러리의 글을 고르는 값. 목록 행의 `gall_subject` 가 빈 갤러리가 있고
+# (일반 갤러리 다수·마이너 일부), 그런 갤도 작성자·추천 조건으로 걸러 받고 싶다.
+SUBJECT_NONE = "없음"
+_SUBJECT_NONE_ALIASES = frozenset((SUBJECT_NONE, "none", "-"))
+
+
+def _normalize_subject(value) -> str:
+    """필터 값·목록 행의 말머리 → 비교용 키. 빈 말머리는 `없음` 으로 모은다."""
+    text = str(value or "").strip().casefold()
+    if not text or text in _SUBJECT_NONE_ALIASES:
+        return SUBJECT_NONE
+    return text
+
+
 def collection_filters(source) -> dict:
     """소스 config 의 로컬 필터(말머리·작성자).
 
@@ -950,10 +967,12 @@ def collection_filters(source) -> dict:
     ``filter_subject_recommend`` 는 말머리별 추천 하한이다(`{"일반": 10}`). 그림글은
     ``창작`` 말머리에만 있지 않아서(일반·대회에도 있다) 말머리를 넓히면 잡담까지 딸려
     온다. 그때 말머리마다 "이만큼 추천받은 것만" 이라는 문턱을 둔다.
+
+    말머리가 없는 갤러리(목록 행의 ``gall_subject`` 가 빈 갤러리)는 ``없음`` 으로 고른다.
     """
     config = source_config(source)
     return {
-        "subject": _text_list(config.get("filter_subject")),
+        "subject": [_normalize_subject(item) for item in _text_list(config.get("filter_subject"))],
         "author": _text_list(config.get("filter_author")),
         "subject_recommend": _recommend_floor(config.get("filter_subject_recommend")),
     }
@@ -1229,6 +1248,25 @@ def comments_enabled(source) -> bool:
     return str(value).strip().casefold() not in ("0", "false", "no", "off", "")
 
 
+def incremental_extra_pages(source) -> int:
+    """증분 수집이 날짜 기준을 지난 뒤 더 볼 목록 페이지 수(0~EXTRA_PAGES_MAX).
+
+    디시 목록은 글이 삭제되면 아래 글이 위로 밀린다. 1페이지에서 날짜 기준을 만나자마자
+    멈추면, 밀려 내려온 새 글이 다음 실행의 기준 시점(마지막 성공)보다 과거가 되어
+    영영 수집되지 않는다. 소스 설정 ``incremental_extra_pages`` 로 몇 쪽까지 더 볼지
+    정한다. 0 이면 지금처럼 그 페이지에서 멈춘다.
+    """
+    raw = source_config(source).get("incremental_extra_pages")
+    text = str(raw if raw is not None else "").strip()
+    if not text:
+        return 0
+    try:
+        value = int(float(text))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(EXTRA_PAGES_MAX, value))
+
+
 def post_selected(post: dict, filters: dict | None) -> bool:
     """목록 행이 로컬 필터를 통과하는가.
 
@@ -1238,13 +1276,16 @@ def post_selected(post: dict, filters: dict | None) -> bool:
     if not filters:
         return True
     subjects = filters.get("subject") or []
-    if subjects and str(post.get("subject") or "").strip().casefold() not in subjects:
+    # 말머리가 없는 글은 `없음` 으로 본다. 목록 행이 빈 말머리를 주는 갤러리에서
+    # 말머리 필터를 비우지 않고도 그 글만(또는 함께) 고를 수 있다.
+    subject = _normalize_subject(post.get("subject"))
+    if subjects and subject not in subjects:
         return False
     # 말머리별 추천 하한. 목록 행이 추천 수를 안 주면 0 으로 보고 거른다 — 문턱을
     # 넘었다고 잘못 판정해 잡담을 들이는 쪽보다 놓치는 쪽이 낫다(동기화가 따로 메운다).
     floor = filters.get("subject_recommend") or {}
     if floor:
-        minimum = floor.get(str(post.get("subject") or "").strip().casefold())
+        minimum = floor.get(subject)
         if minimum is not None and int(post.get("recommend") or 0) < minimum:
             return False
     authors = filters.get("author") or []
@@ -2025,6 +2066,10 @@ def collect(
     utils.ensure_dir(directory)
     session = build_session(cookie_path, proxy)
     cutoff = resolve_cutoff(date_after, date_filter)
+    # 날짜 기준을 지난 뒤에도 설정한 만큼 더 본다. 기준이 없으면(전체 수집) 지날 지점이
+    # 없으므로 값이 있어도 쓰이지 않는다.
+    extra_pages = incremental_extra_pages(source) if cutoff is not None else 0
+    extra_seen = 0
     existing = existing_post_ids(directory)
     # 로컬 필터(말머리·작성자). 갤러리 목록을 끝까지 훑어 과거 글을 찾을 때만 쓴다.
     filters = collection_filters(source)
@@ -2092,6 +2137,9 @@ def collect(
     head_pages = 0 if start_page <= HEAD_RESCAN_PAGES else HEAD_RESCAN_PAGES
     budget = max(0, int(page_budget or 0))
     reached_end = False
+    # 말머리가 없는 갤러리에 말머리 필터를 걸어 둔 경우의 안내. 아래에서 다른 안내
+    # (폭주 방지선·페이지 예산)와 겹칠 수 있어 마지막에 합친다.
+    subject_note = ""
 
     page = 1
     while page <= limit_pages:
@@ -2240,6 +2288,19 @@ def collect(
         # 수집이 1페이지에서 "컷오프보다 오래된 글을 봤다"고 판단해 멈추고, 전체
         # 수집이면 공지를 게시물로 내려받는다. 판정·수집 양쪽에서 뺀다.
         posts = [post for post in rows if not _is_notice(post)]
+        if (
+            page == 1
+            and filters.get("subject")
+            and kind in (KIND_GALLERY, KIND_SEARCH)
+            and posts
+            and not any(str(post.get("subject") or "").strip() for post in posts)
+        ):
+            # 말머리가 없는 갤러리. 필터를 그대로 두면 신규 0건이 "정상"으로 보이므로
+            # 실행 로그에 남긴다(갤로그 목록에는 말머리 칸 자체가 없어 제외한다).
+            subject_note = (
+                "이 갤러리 목록에는 말머리가 없습니다. 말머리 필터를 `%s` 로 바꾸거나 비우세요."
+                % SUBJECT_NONE
+            )
         # 같은 페이지가 다시 오면 더 내려갈 곳이 없다는 뜻이다(검색 결과의 끝).
         page_key = tuple(post["no"] for post in posts)
         if page_key and page_key in seen_pages:
@@ -2354,9 +2415,15 @@ def collect(
 
         if result["cancelled"] or aborted:
             break
-        if older_page or last_page:
+        if last_page:
             reached_end = True
             break
+        if older_page:
+            # 날짜 기준을 지난 페이지. 설정한 페이지 수만큼만 더 보고 멈춘다(0 = 여기서).
+            if extra_seen >= extra_pages:
+                reached_end = True
+                break
+            extra_seen += 1
         if budget and result["pages"] >= budget:
             result["budget_exhausted"] = True
             result["next_page"] = page + 1
@@ -2395,6 +2462,9 @@ def collect(
             "이번 실행에서 목록 %d페이지를 훑었습니다(다음 실행은 %d페이지부터 이어집니다)."
             % (result["pages"], result["next_page"])
         )
+    if subject_note:
+        previous = str(result.get("note") or "").strip()
+        result["note"] = (previous + " " + subject_note).strip() if previous else subject_note
     return result
 
 
