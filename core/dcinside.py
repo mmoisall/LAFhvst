@@ -1935,10 +1935,16 @@ def describe_command(source, directory: str) -> list[str]:
     command = ["dcinside", "--board", board]
     filters = collection_filters(source)
     if filters.get("subject") or filters.get("author"):
+        # 말머리에 추천 하한이 걸려 있으면 함께 적는다. 로그만 보고 "창작,일반 전부"로
+        # 읽으면 왜 글 수가 적은지 알 수 없다.
+        floor = filters.get("subject_recommend") or {}
         condition = " ".join(
             part
             for part in (
-                "말머리=%s" % ",".join(filters["subject"]) if filters.get("subject") else "",
+                "말머리=%s"
+                % ",".join(_key_spec_subject(name, floor) for name in filters["subject"])
+                if filters.get("subject")
+                else "",
                 "작성자=%s" % ",".join(filters["author"]) if filters.get("author") else "",
             )
             if part

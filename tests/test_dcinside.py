@@ -1940,6 +1940,27 @@ def test_describe_command_shows_local_filters():
     assert "말머리=창작" in " ".join(command)
     assert "작성자=어스름빛" in " ".join(command)
 
+
+def test_describe_command_shows_the_subject_recommend_floor():
+    """말머리에 추천 하한이 걸려 있으면 시작 로그에도 적는다.
+
+    로그가 "창작,일반 전부"로 읽히면, 같은 페이지에서 글이 덜 잡히는 이유를 알 수 없다.
+    """
+    command = dcinside.describe_command(
+        {
+            "site": "dcinside",
+            "url": "https://gall.dcinside.com/mgallery/board/lists/?id=furry",
+            "config": {
+                "filter_subject": "창작, 일반",
+                "filter_subject_recommend": {"일반": 10},
+                "filter_author": "어스름빛",
+            },
+        },
+        "D:/x",
+    )
+    joined = " ".join(command)
+    assert "말머리=창작,일반(추천>9)" in joined or "말머리=창작, 일반(추천>9)" in joined
+
 def test_parse_day_reads_gallery_list_formats():
     """목록 날짜 칸은 `26/12/14`·`13:22` 꼴이다. 못 읽으면 증분 컷오프가 안 걸린다."""
     assert dcinside._parse_day("26/12/14") == datetime.datetime(2026, 12, 14)
