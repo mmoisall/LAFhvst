@@ -123,7 +123,10 @@
 // v107: 추천 페이지에서 게시물을 볼 때 '소스 편집'으로 그 소스 설정을 바로 연다 —
 //       독립 문서라 편집 창 DOM 이 없어 `./?source=<id>&edit=1` 딥링크로 넘기고
 //       app.js 가 DB 탭 이동 뒤 편집 창까지 띄운다(recommend.js ?v=57 · app.js ?v=104).
-var SHELL_CACHE = "lafhvst-shell-v107";
+// v108: 추천 페이지의 '민감 포함'을 끄면 explicit 등급 게시물을 싣지 않는다. 성인 전용
+//       사이트(e621·inkbunny 등)의 등급 미상 행도 함께 빠지고, 체크 상태는 서버 기본값에
+//       기대지 않고 항상 명시해 보낸다(recommend.js ?v=58).
+var SHELL_CACHE = "lafhvst-shell-v108";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;

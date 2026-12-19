@@ -1068,9 +1068,9 @@
     if (query) {
       params.push("q=" + encodeURIComponent(query));
     }
-    if (byId("recSensitive").checked) {
-      params.push("include_sensitive=1");
-    }
+    // 체크 상태를 항상 보낸다 — 생략하면 서버 기본값(recommendIncludeSensitive)이 적용돼
+    // 화면에서 끈 것과 다른 목록이 나온다. 끈 상태는 성인 표시와 explicit 등급을 함께 뺀다.
+    params.push(byId("recSensitive").checked ? "include_sensitive=1" : "include_sensitive=0");
     state.loading = true;
     byId("recStatus").textContent = "색인 데이터를 불러오는 중…";
     showSkeletons();

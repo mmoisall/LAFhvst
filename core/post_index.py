@@ -16,7 +16,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from sqlalchemy import case, func, or_
+from sqlalchemy import and_, case, func, or_
 
 from . import site_url, utils
 from .models import PostIndex, select
@@ -568,7 +568,16 @@ def _post_from_media(path, rel, name, info, source):
 
     # 태그로 등급을 알 수 있으면 색인 시점에 채운다(부루 rating:*·R-18·nsfw 등).
     # 근거가 없으면 None 으로 두고, API 확인값은 _apply 가 덮지 않고 보존한다.
-    from .artists import infer_post_rating
+    # e621·danbooru 처럼 등급이 태그가 아니라 별도 필드(``rating: "e"``)인 사이트는
+    # 그 선언값을 먼저 믿는다 — 태그만 보면 성인 사이트 게시물이 전부 미상이 된다.
+    from .artists import infer_post_rating, normalize_rating
+
+    rating = infer_post_rating(tags)
+    if rating is None and isinstance(info, dict):
+        try:
+            rating = normalize_rating(info.get("rating"))
+        except ValueError:
+            rating = None
 
     return {
         "site": site or "unknown",
@@ -584,7 +593,7 @@ def _post_from_media(path, rel, name, info, source):
         "counts": counts,
         "has_engagement": has_engagement,
         "sensitive": sensitive,
-        "rating": infer_post_rating(tags),
+        "rating": rating,
         "media_rel": rel,
         # 한 게시물의 모든 미디어(다중 이미지). 색인은 media_rel(첫 파일)만 저장하지만
         # 감사(post_audit)는 소실 게시물의 파일을 전부 [DELETED] 로 옮겨야 한다.
@@ -892,6 +901,36 @@ def window_rows(session, days=30, site=None, include_sensitive=False, query=None
     return _window_rows(session, days, site, include_sensitive, query)
 
 
+def explicit_only_sites():
+    """사이트 자체가 성인물 전용인 곳. 등급 미상 행의 보수적 기본값으로만 쓴다.
+
+    근거는 ``artists.SITE_RATING_DEFAULTS`` 하나다 — 같은 목록을 두 곳에 적으면 등급
+    판정(작가 집계)과 목록 필터가 서로 다른 사이트를 성인으로 보게 된다.
+    """
+    from .artists import SITE_RATING_DEFAULTS
+
+    return tuple(site for site, value in SITE_RATING_DEFAULTS.items() if value == "explicit")
+
+
+def visible_clause(include_sensitive=False):
+    """추천 목록에 실을 수 있는 행 조건(민감 포함이 꺼져 있을 때).
+
+    성인 표시(``sensitive``)만 보면 부루 계열처럼 등급만 있고 표시가 없는 행(pixiv R-18
+    등)이 그대로 남는다. 등급(``rating``)은 태그·사이트 선언값에서 읽고, 모르는 행은
+    숨기지 않는다 — 다만 성인 전용 사이트(e621·inkbunny 등)의 미상 행은 성인으로 본다.
+    """
+    if include_sensitive:
+        return None
+    return and_(
+        PostIndex.sensitive.is_(False),
+        or_(
+            and_(PostIndex.rating.is_(None), PostIndex.site.notin_(explicit_only_sites())),
+            PostIndex.rating == "safe",
+            PostIndex.rating == "questionable",
+        ),
+    )
+
+
 def _window_rows(session, days, site=None, include_sensitive=False, query=None):
     statement = select(PostIndex)
     if days and days > 0:
@@ -901,8 +940,9 @@ def _window_rows(session, days, site=None, include_sensitive=False, query=None):
         )
     if site:
         statement = statement.where(PostIndex.site == site)
-    if not include_sensitive:
-        statement = statement.where(PostIndex.sensitive.is_(False))
+    clause = visible_clause(include_sensitive)
+    if clause is not None:
+        statement = statement.where(clause)
     rows = list(session.execute(statement).scalars().all())
     if query:
         needle = query.strip().lower()
@@ -1136,8 +1176,9 @@ def _previous_post_rows(session, rows, site=None, include_sensitive=False, query
     statement = select(*columns)
     if site:
         statement = statement.where(PostIndex.site == site)
-    if not include_sensitive:
-        statement = statement.where(PostIndex.sensitive.is_(False))
+    clause = visible_clause(include_sensitive)
+    if clause is not None:
+        statement = statement.where(clause)
     # SQLite 바인딩 상한(999)을 넘지 않게, 업로더가 너무 많으면 필터를 포기한다.
     if len(keys) + len(names) + len(sites) <= 900:
         if "" in sites:
@@ -1417,11 +1458,13 @@ def stats(session, days=30):
     ).scalar_one()
     last = session.execute(select(func.max(PostIndex.indexed_at))).scalar_one()
 
+    # 요약 KPI 는 목록과 같은 기준을 쓴다 — explicit 등급을 빼는 필터를 여기만 건너뛰면
+    # "전체 n건"과 실제 카드 수가 어긋난다.
     window = select(
         func.count(),
         func.sum(case((PostIndex.has_engagement.is_(True), 1), else_=0)),
-    ).where(PostIndex.sensitive.is_(False))
-    by_site = select(PostIndex.site, func.count()).where(PostIndex.sensitive.is_(False))
+    ).where(visible_clause())
+    by_site = select(PostIndex.site, func.count()).where(visible_clause())
     if days and days > 0:
         start = datetime.now() - timedelta(days=int(days))
         window = window.where(PostIndex.posted_at.is_not(None)).where(
