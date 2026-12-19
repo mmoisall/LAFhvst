@@ -102,6 +102,43 @@ def _run(monkeypatch, directory, client, numbers=None, *, apply_changes=True, mi
     )
 
 
+def test_credentials_prefers_args_then_env_then_file(monkeypatch, tmp_path):
+    """접속 정보 우선순위 — 인자 > 환경 변수 > data/archive_ftp.json > 기본 호스트."""
+    path = tmp_path / "archive_ftp.json"
+    path.write_text(
+        json.dumps({"host": "file-host", "user": "file-user", "password": "file-pass"}),
+        encoding="utf-8",
+    )
+    for name in ("LAF_ARCHIVE_FTP_HOST", "LAF_ARCHIVE_FTP_USER", "LAF_ARCHIVE_FTP_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+
+    from_file = tool.credentials([], str(path))
+    assert from_file == {
+        "host": "file-host",
+        "user": "file-user",
+        "password": "file-pass",
+        "root": tool.DEFAULT_ROOT,
+    }
+
+    monkeypatch.setenv("LAF_ARCHIVE_FTP_USER", "env-user")
+    from_env = tool.credentials([], str(path))
+    assert from_env["user"] == "env-user"
+    assert from_env["password"] == "file-pass"
+
+    from_args = tool.credentials(["--user", "arg-user", "--password", "arg-pass"], str(path))
+    assert from_args["user"] == "arg-user"
+    assert from_args["password"] == "arg-pass"
+
+
+def test_credentials_defaults_host_and_root(monkeypatch, tmp_path):
+    for name in ("LAF_ARCHIVE_FTP_HOST", "LAF_ARCHIVE_FTP_USER", "LAF_ARCHIVE_FTP_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    empty = tool.credentials([], str(tmp_path / "missing.json"))
+    assert empty["host"] == "dcinarchive.duckdns.org"
+    assert empty["root"] == "/furry"
+    assert empty["user"] == "" and empty["password"] == ""
+
+
 def test_media_files_drops_the_text_record():
     entries = [
         {"name": "text-content(891272).txt", "size": 200},

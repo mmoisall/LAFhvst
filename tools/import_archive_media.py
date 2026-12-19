@@ -13,9 +13,10 @@
     ... --apply --numbers 1248005,942252         # 번호 지정
     ... --apply --missing-only --index           # 첨부가 아예 없는 글만(정기 점검)
 
-접속 정보는 인자(`--host`·`--user`·`--password`) 또는 환경 변수
-(`LAF_ARCHIVE_FTP_HOST`·`LAF_ARCHIVE_FTP_USER`·`LAF_ARCHIVE_FTP_PASSWORD`)에서 읽는다.
-계정이 공개돼 있어도 저장소에 적어 두지 않는다.
+접속 정보는 인자(`--host`·`--user`·`--password`), 환경 변수
+(`LAF_ARCHIVE_FTP_HOST`·`LAF_ARCHIVE_FTP_USER`·`LAF_ARCHIVE_FTP_PASSWORD`),
+`data/archive_ftp.json` 순으로 찾는다. 계정이 공개돼 있어도 저장소에는 적지 않는다
+(`data/` 는 gitignore 대상이라 예약 실행은 이 파일을 쓴다).
 
 동작:
 - 대상은 글 기록(`.metadata/posts/<갤러리>-<번호>.json`)이 있는 글이다. 기록이 없으면
@@ -413,26 +414,58 @@ def _numbers(argv):
     return [token for token in raw.replace(",", " ").split() if token.isdigit()]
 
 
+def credentials(argv, path=None) -> dict:
+    """접속 정보를 인자 > 환경 변수 > `data/archive_ftp.json` > 기본값 순으로 정한다.
+
+    계정은 갤러리 공지에 평문으로 공개돼 있지만 저장소에는 남기지 않는다(`data/` 는
+    gitignore 대상이다). 예약 실행처럼 인자를 길게 적기 어려운 곳은 이 파일을 쓴다.
+    """
+    stored: dict = {}
+    target = path or os.path.join(ROOT, "data", "archive_ftp.json")
+    if os.path.isfile(target):
+        try:
+            with open(target, encoding="utf-8") as handle:
+                data = json.load(handle)
+            if isinstance(data, dict):
+                stored = data
+        except (OSError, ValueError):
+            stored = {}
+
+    def pick(name, env, default=""):
+        value = _arg(argv, "--" + name)
+        if value:
+            return value
+        value = os.environ.get(env)
+        if value:
+            return value
+        return str(stored.get(name) or default)
+
+    return {
+        "host": pick("host", "LAF_ARCHIVE_FTP_HOST", DEFAULT_HOST),
+        "user": pick("user", "LAF_ARCHIVE_FTP_USER"),
+        "password": pick("password", "LAF_ARCHIVE_FTP_PASSWORD"),
+        "root": pick("root", "LAF_ARCHIVE_FTP_ROOT", DEFAULT_ROOT),
+    }
+
+
 def main() -> int:
     argv = sys.argv[1:]
     source_id = _arg(argv, "--source-id")
     if not source_id:
         print("--source-id 가 필요합니다(예: --source-id 275).")
         return 2
-    host = _arg(argv, "--host") or os.environ.get("LAF_ARCHIVE_FTP_HOST") or DEFAULT_HOST
-    user = _arg(argv, "--user") or os.environ.get("LAF_ARCHIVE_FTP_USER") or ""
-    password = _arg(argv, "--password") or os.environ.get("LAF_ARCHIVE_FTP_PASSWORD") or ""
-    if not user or not password:
+    settings = credentials(argv)
+    if not settings["user"] or not settings["password"]:
         print(
-            "아카이브 계정이 필요합니다. --user/--password 또는 "
-            "LAF_ARCHIVE_FTP_USER·LAF_ARCHIVE_FTP_PASSWORD 환경 변수를 주세요."
+            "아카이브 계정이 필요합니다. --user/--password, LAF_ARCHIVE_FTP_USER"
+            "·LAF_ARCHIVE_FTP_PASSWORD 환경 변수, 또는 data/archive_ftp.json 을 주세요."
         )
         return 2
     client = ArchiveClient(
-        host,
-        user,
-        password,
-        root=_arg(argv, "--root") or DEFAULT_ROOT,
+        settings["host"],
+        settings["user"],
+        settings["password"],
+        root=settings["root"],
         pace=float(_arg(argv, "--pace", 0.25) or 0),
     )
     try:
