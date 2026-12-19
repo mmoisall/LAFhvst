@@ -120,7 +120,10 @@
 //       메타는 건수만 센다(home.js ?v=105 · style.css ?v=123).
 // v106: 글 뷰어가 동영상 첨부를 <video> 로 재생한다(api.js ?v=104 · posts.js ?v=5 ·
 //       style.css ?v=124). 이미지 격자와 라이트박스는 그대로다.
-var SHELL_CACHE = "lafhvst-shell-v106";
+// v107: 추천 페이지에서 게시물을 볼 때 '소스 편집'으로 그 소스 설정을 바로 연다 —
+//       독립 문서라 편집 창 DOM 이 없어 `./?source=<id>&edit=1` 딥링크로 넘기고
+//       app.js 가 DB 탭 이동 뒤 편집 창까지 띄운다(recommend.js ?v=57 · app.js ?v=104).
+var SHELL_CACHE = "lafhvst-shell-v107";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;

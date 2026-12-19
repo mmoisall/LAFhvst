@@ -364,6 +364,19 @@
     return chips.join("");
   }
 
+  // 소스 편집은 메인 앱의 편집 창(entityModal — 탭 5개)이 담당한다. 이 문서는 독립
+  // 문서라 그 DOM 을 물려받지 못하므로, 부팅 딥링크로 넘겨 app.js 가 DB 탭을 열고
+  // 편집 창까지 띄우게 한다(`edit=1`). `./` 는 릴레이 서브패스 마운트에서도 같은 배포.
+  function sourceEditHref(sourceId) {
+    return "./?source=" + encodeURIComponent(String(sourceId)) + "&edit=1";
+  }
+
+  function sourceEditLink(sourceId, label, title) {
+    return '<a class="btn btn-sm" href="' + esc(sourceEditHref(sourceId)) + '"' +
+      ' title="' + esc(title) + '"' +
+      " data-source-edit=\"" + esc(String(sourceId)) + '">' + label + "</a>";
+  }
+
   function postCard(post, index, kind) {
     var rank = "";
     if (kind === "popular" && index < 10) {
@@ -492,7 +505,8 @@
       '<button type="button" class="btn btn-sm primary" data-hero-open="' + heroPost.id + '">작품 상세 보기</button>' +
       '<button type="button" class="btn btn-sm" data-filter-uploader="' + esc(heroPost.uploader || heroPost.uploader_name) + '">이 작가만 모아보기</button>' +
       (heroPost.source_id
-        ? '<button type="button" class="btn btn-sm" data-reindex-source="' + heroPost.source_id + '">↻ 이 소스 색인</button>'
+        ? '<button type="button" class="btn btn-sm" data-reindex-source="' + heroPost.source_id + '">↻ 이 소스 색인</button>' +
+          sourceEditLink(heroPost.source_id, "✎ 소스 편집", "메인 앱에서 이 소스 설정을 연다")
         : "") +
       "</div>" +
       "</div>" +
@@ -1019,6 +1033,7 @@
     if (post.source_id) {
       body += '<button type="button" class="btn btn-sm primary" data-collect-source="' + post.source_id + '">⚡ 이 소스 즉시 수집</button>';
       body += '<button type="button" class="btn btn-sm" data-reindex-source="' + post.source_id + '">↻ 이 소스 색인 갱신</button>';
+      body += sourceEditLink(post.source_id, "✎ 소스 편집", "메인 앱에서 이 소스 설정을 연다");
     }
     body += '<button type="button" class="btn btn-sm" data-filter-uploader="' + esc(post.uploader || post.uploader_name) + '">🔍 이 작가만 보기</button>';
     if (post.url) {

@@ -1307,7 +1307,7 @@
   // Nav 가 탭을 바꿀 때 부른다. init 이 이미 데이터를 읽으므로 그 직후 refresh 를 또 부르지 않는다.
   window.ModuleBoot = { ensure: ensureModule };
 
-  // 독립 문서(확인완료 등)에서 `./?source=<id>` 로 넘어오면 DB 탭을 열고 그 소스로
+  // 독립 문서(확인완료·추천 등)에서 `./?source=<id>` 로 넘어오면 DB 탭을 열고 그 소스로
   // 이동한다. 해시 라우팅(#/db/<folderId>)에는 소스 개념이 없어 쿼리로 넘긴다 —
   // 해시는 Router.dbGo(=navigateTo)가 채우므로 여기서는 건드리지 않는다.
   function sourceDeepLinkId() {
@@ -1321,11 +1321,22 @@
     return isNaN(value) || value <= 0 ? null : value;
   }
 
+  // `&edit=1` 은 이동한 뒤 편집 창까지 연다(추천 페이지의 '소스 편집').
+  // 쿼리는 아래에서 지우므로 반드시 그 전에 읽는다.
+  function sourceDeepLinkEdit() {
+    try {
+      return new window.URLSearchParams(window.location.search).get("edit") === "1";
+    } catch (error) {
+      return false;
+    }
+  }
+
   function applySourceDeepLink() {
     var sourceId = sourceDeepLinkId();
     if (sourceId === null) {
       return;
     }
+    var openEditor = sourceDeepLinkEdit();
     // 새로고침·뒤로가기에서 같은 이동이 되풀이되지 않게 쿼리만 지운다(해시는 유지).
     if (window.history && window.history.replaceState) {
       window.history.replaceState(null, "", window.location.pathname + (window.location.hash || ""));
@@ -1334,7 +1345,7 @@
       window.Nav.switchPage("db");
     }
     if (window.DBExplorer && window.DBExplorer.goToSource) {
-      window.DBExplorer.goToSource(sourceId, false);
+      window.DBExplorer.goToSource(sourceId, openEditor);
     }
   }
 
