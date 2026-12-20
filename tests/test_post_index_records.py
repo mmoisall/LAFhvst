@@ -131,6 +131,8 @@ def test_record_keys_cover_the_site_filename_shapes():
         "2026-10-10 150655 - woobin94 - e621 - 6769446.jpg": "6769446",
         # 제목의 괄호 때문에 꼬리 형식이 깨진 픽시브
         "2025-03-26 095848 - 黒狐 - pixiv - 森の気運 (ウェンティ)-0(128629782_p0).png": "128629782",
+        # 제목이 괄호로 붙는 deviantart
+        "2026-07-29 050401 - theposearchives - deviantart - 1359927837(Female Pinup Pose).jpg": "1359927837",
     }
     for name, expected in cases.items():
         assert expected in post_index.record_keys(name), name

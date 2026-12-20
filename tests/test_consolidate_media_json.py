@@ -57,6 +57,31 @@ def test_plan_groups_pages_by_post(tmp_path):
     assert len(items) == 3
 
 
+def test_post_without_an_id_in_json_is_grouped_by_the_filename_number(tmp_path):
+    """deviantart 는 `id` 없이 UUID 인 `deviationid` 만 준다 — 파일명의 번호를 써야 한다."""
+    directory = str(tmp_path)
+    name = "2026-07-29 050401 - theposearchives - deviantart - 1359927837(Female Pinup Pose).jpg.json"
+    _write(
+        os.path.join(_metadata(directory), name),
+        {
+            "category": "deviantart",
+            "deviationid": "3A29DD14-5B2C-BB1A-6A79-A56DD93F55D6",
+            "index": 1359927837,
+            "num": 0,
+            "count": 1,
+            "title": "Female Pinup Pose",
+            "date": "2026-07-29 05:04:01",
+        },
+    )
+
+    summary = tool.plan(directory)
+
+    assert len(summary["groups"]) == 1
+    site, post_id, items = summary["groups"][0]
+    assert (site, post_id) == ("deviantart", "1359927837")
+    assert len(items) == 1
+
+
 def test_dry_run_changes_nothing(tmp_path):
     directory = str(tmp_path)
     _page(directory, num=0)

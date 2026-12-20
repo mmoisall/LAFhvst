@@ -160,10 +160,12 @@ _FILENAME_HEAD = re.compile(
 _FILENAME_TAIL = re.compile(r"(?P<post>[^-()/\\]+)-(?P<num>\d+)\((?P<inner>[^)]*)\)$")
 # 꼬리 `-{n}(` 없이 끝나는 이름의 게시물 번호. 사이트마다 꼴이 달라 단계별로 본다.
 #   `...(67789388_p0)`  괄호 안 번호(제목에 괄호가 있어 꼬리 형식이 깨진 픽시브)
+#   `-1359927837(제목)`  제목이 괄호로 온 deviantart
 #   `...-3886752502335573399-1`  페이지 접미사
 #   `39253740 Lombax girl`  번호 + 제목(퓨라파니티)
 #   `... - 6769446`  번호만(e621)
 _INNER_ID = re.compile(r"\((\d+)(?:_p\d+)?\)$")
+_PAREN_TITLE_ID = re.compile(r"-\s*(\d{3,})\s*\([^)]*\)$")
 _PAGE_SUFFIX = re.compile(r"-\d{1,3}$")
 _LEADING_ID = re.compile(r"^(\d{3,})(?![0-9])")
 _TRAILING_ID = re.compile(r"(?:^|[\s_-])(\d{3,})$")
@@ -422,15 +424,19 @@ def record_keys(name) -> list[str]:
     inner = _INNER_ID.search(stem)
     if inner:
         add(inner.group(1))
+    paren = _PAREN_TITLE_ID.search(stem)
+    if paren:
+        add(paren.group(1))
     tail = stem.rpartition(" - ")[2]
     add(_PAGE_SUFFIX.sub("", tail))
-    add(tail)
     leading = _LEADING_ID.match(tail)
     if leading:
         add(leading.group(1))
     trailing = _TRAILING_ID.search(stem)
     if trailing:
         add(trailing.group(1))
+    # 구조를 뜯은 후보를 먼저 본다. 남는 것은 꼬리 전체라 제목·공백이 섞여 있다.
+    add(tail)
     return keys
 
 

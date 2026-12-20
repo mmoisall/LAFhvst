@@ -22,6 +22,7 @@ gallery-dl 은 `--write-info-json` 으로 미디어 파일마다 `.metadata/<파
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 from datetime import datetime
@@ -37,6 +38,8 @@ from core import models  # noqa: E402
 from core.database import get_session, init_db  # noqa: E402
 
 MOVED_DIRNAME = "_media_json"
+# 파일명에서 뽑은 후보 중 제목·괄호가 섞이지 않은 번호만 기록 키로 쓴다.
+_CLEAN_ID = re.compile(r"[0-9A-Za-z_-]{3,}")
 
 
 def _site_of(record, name) -> str:
@@ -52,8 +55,13 @@ def _post_id_of(record, name) -> str:
     post_id = post_store.post_id_of(record)
     if post_id:
         return post_id
-    parsed = post_index.parse_filename(name)
-    return str(parsed.get("post_id") or "").strip()
+    # JSON 에 번호가 없다(deviantart 는 UUID 인 deviationid 만 준다). 파일명에서 뽑되
+    # 제목·괄호가 섞인 후보는 건너뛴다 — 그런 값으로 기록을 만들면 색인이 못 찾는다.
+    keys = post_index.record_keys(name)
+    for key in keys:
+        if _CLEAN_ID.fullmatch(key):
+            return key
+    return keys[0] if keys else ""
 
 
 def _num_of(record) -> int:
