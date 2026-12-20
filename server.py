@@ -3769,10 +3769,11 @@ def _source_directory(source_id: int) -> str | None:
         session.close()
 
 
-def _index_source_posts(source_id: int) -> dict | None:
+def _index_source_posts(source_id: int, force: bool = False) -> dict | None:
     """소스 하나의 게시물 인덱스를 (재)구축한다.
 
     디렉터리 스캔은 세션 밖에서 하고, 쓰기만 짧은 세션에서 한다.
+    디렉터리가 지난 스캔 이후 바뀌지 않았으면 아무것도 하지 않는다(`force` 로 무시).
     """
     session = _session()
     try:
@@ -3781,6 +3782,19 @@ def _index_source_posts(source_id: int) -> dict | None:
         session.close()
     if source is None:
         return None
+    if not force and not post_index.should_scan(source):
+        return {
+            "source_id": source_id,
+            "name": source.get("name"),
+            "directory": source.get("download_directory"),
+            "found": None,
+            "created": 0,
+            "updated": 0,
+            "skipped": 0,
+            "removed": 0,
+            "prune_skipped": None,
+            "unchanged": True,
+        }
     posts = post_index.scan_source(source)
     session = _session()
     try:
@@ -6246,6 +6260,8 @@ def delete_trash(trash_id: str, request: Request) -> dict:
 
 class RecommendRefreshPayload(BaseModel):
     source_id: int | None = None
+    # 디렉터리가 바뀌지 않았어도 다시 훑는다(색인 행을 손으로 지웠거나, 진단할 때).
+    force: bool = False
 
 
 @app.get("/api/recommendations")
@@ -6363,7 +6379,7 @@ def recommendations_refresh(payload: RecommendRefreshPayload | None = None) -> d
         session.close()
     if payload.source_id and not sources:
         raise HTTPException(status_code=404, detail="source not found")
-    result = post_index.refresh_sources(sources)
+    result = post_index.refresh_sources(sources, force=bool(payload.force))
     error_logger.log(
         "INFO",
         "recommend",

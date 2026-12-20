@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import and_, case, func, or_
 
-from . import dcinside, site_url, utils
+from . import dcinside, post_store, site_url, utils
 from .models import PostIndex, select
 
 MEDIA_EXTENSIONS = set(utils.IMAGE_EXTENSIONS) | {
@@ -506,27 +506,27 @@ def engagement_getter(weights):
 
 
 def _record_info(record) -> dict | None:
-    """디시 글 기록(`.metadata/posts`) → 색인이 읽는 메타 형태.
+    """글 기록(`.metadata/posts`) → 색인이 읽는 메타 형태.
 
-    디시는 미디어별 `.metadata/<파일명>.json` 을 쓰지 않는다. 지표·주소·작성자를 글 기록
-    한 파일에서 얻는다. 본문(`body`)은 넣지 않는다 — 색인 제목은 `title` 이고, 글 전문은
-    뷰어(`post_view`)가 읽는다.
+    디시 기록과 gallery-dl 사이트 기록이 같은 폴더에 섞여 있다. 둘 다 원본 필드를 그대로
+    두고, 색인이 기대하는 이름 몇 개만 맞춰 준다 — gallery-dl 키(`likes`·`views`·`tags`·
+    `sensitive`·`rating`)는 `metrics_from_info` 가 이미 읽고, 디시는 `recommend`·
+    `comment_total` 이라는 이름을 쓴다.
     """
     if not isinstance(record, dict):
         return None
-    author = record.get("author") if isinstance(record.get("author"), dict) else {}
-    return {
-        "category": record.get("category") or "dcinside",
-        "id": record.get("id"),
-        "board": record.get("board"),
-        "title": record.get("title"),
-        "user": author,
-        "date": record.get("date"),
-        "post_url": record.get("post_url"),
-        "views": record.get("views"),
-        "score": record.get("recommend"),
-        "comments": record.get("comment_total"),
-    }
+    info = dict(record)
+    info["category"] = record.get("site") or record.get("category") or "dcinside"
+    if info.get("score") is None and record.get("recommend") is not None:
+        info["score"] = record["recommend"]
+    # 디시 기록은 댓글 목록(`comments`)과 총수(`comment_total`)를 함께 갖는다. 색인이
+    # 세는 값은 총수이므로 목록보다 우선한다(목록은 0건일 때 빈 배열로도 온다).
+    if record.get("comment_total") is not None:
+        info["comments"] = record["comment_total"]
+    author = record.get("author")
+    if isinstance(author, dict) and not info.get("user"):
+        info["user"] = author
+    return info
 
 
 def _post_from_media(path, rel, name, info, source):
@@ -630,11 +630,9 @@ def iter_source_posts(directory, source):
     """소스 디렉터리를 한 번 훑어 게시물 dict 목록을 만든다(게시물 단위 병합)."""
     if not directory or not os.path.isdir(directory):
         return []
-    records = (
-        dcinside.post_records(directory)
-        if (source.get("site") or "").strip().lower() == "dcinside"
-        else {}
-    )
+    # 글 기록은 이름만 훑어 두고(파일 열기 0회), 필요한 글만 그때 연다. 같은 글의 두 번째
+    # 페이지부터는 메모이즈된 값을 쓰므로 다페이지 글에서도 파일 열기는 글당 1회다.
+    record_for = post_store.lookup(directory)
     posts = {}
     for root, dirs, files in os.walk(directory):
         dirs[:] = [name for name in dirs if name not in utils.EXCLUDED_DIRNAMES]
@@ -647,9 +645,9 @@ def iter_source_posts(directory, source):
             path = os.path.join(root, name)
             rel = os.path.relpath(path, directory)
             info = _load_info(utils._find_info_path(directory, path))
-            if info is None and records:
-                # 미디어별 JSON 이 없는 디시 글은 글 기록에서 지표·주소를 얻는다.
-                info = _record_info(records.get(str(parse_filename(name).get("post_id") or "")))
+            if info is None:
+                # 미디어별 JSON 이 없으면 글 기록에서 지표·주소를 얻는다.
+                info = _record_info(record_for(parse_filename(name).get("post_id")))
             entry = _post_from_media(path, rel, name, info, source)
             key = entry["post_id"]
             existing = posts.get(key)
@@ -798,23 +796,104 @@ def _apply(row, post):
 
 
 # ------------------------------------------------------------------- indexing
+# 디렉터리 지문 캐시. 키가 (소스 id, 경로)라 이름·경로를 바꾼 소스는 자동으로 빗나간다.
+_FINGERPRINTS: dict[tuple, tuple] = {}
+_FINGERPRINT_LOCK = threading.Lock()
+
+
 def scan_source(source) -> list[dict]:
     """소스 디렉터리를 훑어 게시물 dict 목록을 만든다(파일 I/O, DB 불필요).
 
     색인 호출자는 이 스캔을 **세션 밖**에서 수행해야 한다. 스캔이 세션 안에서 돌면
     큰 라이브러리에서 커넥션을 수 분간 쥐어 풀을 고갈시킨다.
+
+    스캔한 시점의 디렉터리 지문을 기억해 둔다 — 다음 호출이 바뀐 게 없으면 이 스캔을
+    통째로 건너뛴다(`should_scan`).
     """
-    return iter_source_posts(source.get("download_directory"), source)
+    directory = source.get("download_directory")
+    posts = iter_source_posts(directory, source)
+    _remember_fingerprint(source, directory_fingerprint(directory))
+    return posts
 
 
-def refresh_source(session, source, prune=True, posts=None):
+def directory_fingerprint(directory) -> tuple | None:
+    """디렉터리의 지문 ``(파일 수, 최신 mtime_ns, 총 크기)``. 못 보면 None.
+
+    파일을 열지 않고 stat 만 한다(스캔 비용의 약 1/5). 셋 중 하나라도 바뀌면 다시
+    훑어야 한다는 뜻이고, 셋 다 같으면 글·지표·수집 시각이 그대로다. 새 파일, 삭제,
+    내용 갱신(크기 또는 mtime 변화)이 모두 여기에 걸린다.
+    """
+    if not directory or not os.path.isdir(directory):
+        return None
+    count = 0
+    total = 0
+    latest = 0
+    for root, dirs, files in os.walk(directory):
+        dirs[:] = [name for name in dirs if name not in utils.EXCLUDED_DIRNAMES]
+        for name in files:
+            try:
+                stat = os.stat(os.path.join(root, name))
+            except OSError:
+                continue
+            count += 1
+            total += stat.st_size
+            if stat.st_mtime_ns > latest:
+                latest = stat.st_mtime_ns
+    return (count, latest, total)
+
+
+def _fingerprint_key(source):
+    return (
+        source.get("id"),
+        os.path.normcase(str(source.get("download_directory") or "")),
+    )
+
+
+def should_scan(source, force: bool = False) -> bool:
+    """이 소스를 다시 훑어야 하는가.
+
+    지문은 프로세스 안에서만 기억한다(DB 스키마를 늘리지 않으려는 선택). 앱을 다시
+    띄우면 각 소스를 한 번은 전부 훑는다 — 그 뒤로는 바뀐 게 없으면 건너뛴다.
+    """
+    if force:
+        return True
+    fingerprint = directory_fingerprint(source.get("download_directory"))
+    if fingerprint is None:
+        # 디렉터리를 못 봤다. 지금까지처럼 스캔해서(0건) "못 봤다" 상태를 남긴다.
+        return True
+    with _FINGERPRINT_LOCK:
+        return _FINGERPRINTS.get(_fingerprint_key(source)) != fingerprint
+
+
+def _remember_fingerprint(source, fingerprint) -> None:
+    if fingerprint is None:
+        return
+    with _FINGERPRINT_LOCK:
+        _FINGERPRINTS[_fingerprint_key(source)] = fingerprint
+
+
+def refresh_source(session, source, prune=True, posts=None, force: bool = False):
     """소스 하나를 (재)색인한다. source 는 ``models.source_to_dict`` 결과.
 
     ``posts`` 를 주면 디렉터리 스캔을 생략한다(``scan_source`` 결과 재사용).
+    바뀐 게 없으면(지문 동일) DB 쓰기까지 통째로 건너뛴다 — 결과가 같기 때문이다.
     """
     source_id = source.get("id")
     directory = source.get("download_directory")
     if posts is None:
+        if not force and not should_scan(source):
+            return {
+                "source_id": source_id,
+                "name": source.get("name"),
+                "directory": directory,
+                "found": None,
+                "created": 0,
+                "updated": 0,
+                "skipped": 0,
+                "removed": 0,
+                "prune_skipped": None,
+                "unchanged": True,
+            }
         posts = scan_source(source)
     # 디렉터리가 없으면 "게시물이 0개"가 아니라 "아직 못 봤다"이다. 드라이브 문자 변경·
     # 폴더 이름 변경·일시적 경로 불일치로 색인이 통째로 지워지면 안 되므로 prune 을 건너뛴다.
@@ -899,11 +978,11 @@ def refresh_source(session, source, prune=True, posts=None):
     }
 
 
-def refresh_sources(sources, prune=True, session_factory=None) -> dict:
+def refresh_sources(sources, prune=True, session_factory=None, force: bool = False) -> dict:
     """여러 소스를 (재)색인한다. 스캔은 세션 밖, 쓰기만 소스별 짧은 세션에서 한다.
 
     전체 재색인(수백 소스)이 세션 하나를 오래 쥐면 커넥션 풀이 마르므로,
-    소스마다 세션을 열고 닫는다.
+    소스마다 세션을 열고 닫는다. 바뀐 게 없는 소스는 스캔도 DB 쓰기도 건너뛴다.
     """
     if session_factory is None:
         from .database import get_session
@@ -911,6 +990,22 @@ def refresh_sources(sources, prune=True, session_factory=None) -> dict:
         session_factory = get_session
     results = []
     for source in sources:
+        if not force and not should_scan(source):
+            results.append(
+                {
+                    "source_id": source.get("id"),
+                    "name": source.get("name"),
+                    "directory": source.get("download_directory"),
+                    "found": None,
+                    "created": 0,
+                    "updated": 0,
+                    "skipped": 0,
+                    "removed": 0,
+                    "prune_skipped": None,
+                    "unchanged": True,
+                }
+            )
+            continue
         posts = scan_source(source)
         session = session_factory()
         try:
@@ -919,6 +1014,7 @@ def refresh_sources(sources, prune=True, session_factory=None) -> dict:
             session.close()
     return {
         "sources": len(results),
+        "unchanged": sum(1 for item in results if item.get("unchanged")),
         "created": sum(item["created"] for item in results),
         "updated": sum(item["updated"] for item in results),
         "removed": sum(item["removed"] for item in results),

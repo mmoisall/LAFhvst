@@ -53,7 +53,7 @@ from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
 import requests
 
-from . import site_url, utils
+from . import post_store, site_url, utils
 
 SITE = "dcinside"
 ROOT = "https://gall.dcinside.com"
@@ -1812,45 +1812,15 @@ def post_records(directory: str) -> dict[str, dict]:
 
     미디어별 `.metadata/<파일명>.json` 을 쓰지 않으므로, 색인(`post_index`)이 반영 지표·
     게시 주소·작성자를 이 기록에서 얻는다. 읽기 실패는 건너뛴다(색인에 파일명 폴백이 있다).
+    사이트별 미디어 JSON 을 합친 기록(`<site>-<번호>.json`)도 같은 폴더에 있으므로
+    `post_store` 에 맡긴다 — 이름 규칙이 둘이어도 읽는 쪽은 하나다.
     """
-    folder = records_directory(directory)
-    records: dict[str, dict] = {}
-    try:
-        names = os.listdir(folder)
-    except OSError:
-        return records
-    for name in names:
-        if not name.lower().endswith(".json"):
-            continue
-        try:
-            with open(os.path.join(folder, name), "r", encoding="utf-8") as handle:
-                record = json.load(handle)
-        except (OSError, ValueError):
-            continue
-        if not isinstance(record, dict):
-            continue
-        post_id = str(record.get("id") or "").strip()
-        if post_id:
-            records[post_id] = record
-    return records
+    return post_store.load(directory)
 
 
 def post_record_paths(directory: str) -> dict[str, str]:
     """게시물 번호 → 기록 파일 경로. 파일을 열지 않고 이름만 쓴다(감사 격리용)."""
-    folder = records_directory(directory)
-    paths: dict[str, str] = {}
-    try:
-        names = os.listdir(folder)
-    except OSError:
-        return paths
-    for name in names:
-        stem, extension = os.path.splitext(name)
-        if extension.lower() != ".json":
-            continue
-        _board, sep, number = stem.rpartition("-")
-        if sep and number:
-            paths[number] = os.path.join(folder, name)
-    return paths
+    return post_store.paths(directory)
 
 
 def write_post_file(
@@ -1881,6 +1851,9 @@ def write_post_file(
         return None
     posted = detail.get("posted") or post.get("posted")
     record = {
+        # 다른 사이트의 글 기록과 같은 스키마 표식. 읽는 쪽은 없으면 1 로 본다.
+        "schema": post_store.SCHEMA,
+        "site": SITE,
         "category": SITE,
         "board": board,
         "id": str(post.get("no") or ""),
@@ -1910,13 +1883,8 @@ def write_post_file(
             record["comment_excluded"] = excluded
     record["collected_at"] = datetime.now().isoformat(timespec="seconds")
     path = post_file_path(directory, board, post.get("no"))
-    try:
-        utils.ensure_dir(os.path.dirname(path))
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(record, handle, ensure_ascii=False, indent=1)
-    except OSError:
-        return None
-    return path
+    # 반쪽 JSON 을 남기지 않는다(임시 파일 → os.replace).
+    return path if post_store.dump(path, record) else None
 
 
 def _collect_post_text(
