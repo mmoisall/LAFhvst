@@ -2139,6 +2139,35 @@ def test_key_spec_round_trips_subject_recommend_floor():
 
 
 
+def test_key_spec_round_trips_comment_exclude():
+    """`댓글제외:댓글돌이` 가 config 로 풀리고 같은 문장으로 다시 그려진다."""
+    text = "gallery(minor):furry, 말머리:창작, 작성자:어스름빛+fer1597, 댓글제외:댓글돌이"
+    spec = dcinside.parse_key_spec(text)
+    assert spec["filters"]["comment_exclude"] == ["댓글돌이"]
+    assert spec["text"] == text
+
+    payload = dcinside.expand_key_spec({"key": text})
+    assert payload["config"]["filter_comment_exclude"] == "댓글돌이"
+    # 저장된 config 에서도 같은 줄이 나온다(사본이 아니라 매번 계산).
+    assert dcinside.key_spec(
+        {
+            "url": "https://gall.dcinside.com/mgallery/board/lists/?id=furry",
+            "key": "furry",
+            "config": {
+                "filter_subject": "창작",
+                "filter_author": "어스름빛, fer1597",
+                "filter_comment_exclude": "댓글돌이",
+            },
+        }
+    ) == text
+
+    # 스펙에 적지 않았다고 이미 걸어 둔 배제를 풀지 않는다. 푸는 자리는 설정 화면이다.
+    kept = dcinside.expand_key_spec(
+        {"key": "gallery(minor):furry", "config": {"filter_comment_exclude": "댓글돌이"}}
+    )["config"]
+    assert kept["filter_comment_exclude"] == "댓글돌이"
+
+
 def test_collect_filters_rows_but_walks_to_the_last_page(tmp_path, monkeypatch):
     """갤러리 목록을 끝까지 훑되 필터에 맞는 글만 받는다.
 
@@ -2906,6 +2935,90 @@ def test_comments_enabled_reads_config():
     assert dcinside.comments_enabled({"config": {"collect_comments": "off"}}) is False
 
 
+def test_comment_exclusions_reads_config():
+    assert dcinside.comment_exclusions({}) == []
+    assert dcinside.comment_exclusions({"config": {"filter_comment_exclude": "댓글돌이"}}) == [
+        "댓글돌이"
+    ]
+    # 설정 화면은 `, ` 로 잇고, JSON 문자열로 저장된 config 도 그대로 받는다.
+    assert dcinside.comment_exclusions(
+        {"config": json.dumps({"filter_comment_exclude": "댓글돌이, bot2"})}
+    ) == ["댓글돌이", "bot2"]
+    assert dcinside.comment_exclusions({"config": {"filter_comment_exclude": ""}}) == []
+
+
+def test_filter_comments_drops_author_and_its_replies():
+    items = [
+        {"no": "1", "parent": "", "depth": 0, "nick": "댓글돌이", "uid": "", "ip": ""},
+        {"no": "2", "parent": "1", "depth": 1, "nick": "ㅇㅇ", "uid": "abc", "ip": ""},
+        {"no": "3", "parent": "", "depth": 0, "nick": "3Gs", "uid": "djydb1", "ip": ""},
+        {"no": "4", "parent": "3", "depth": 1, "nick": "ㅇㅇ", "uid": "", "ip": "1.2.3.4"},
+    ]
+    kept, removed = dcinside.filter_comments(items, ["댓글돌이"])
+    # 배제한 댓글에 매달린 답글은 화면에서 붙을 자리가 없으므로 함께 뺀다.
+    assert [item["no"] for item in kept] == ["3", "4"]
+    assert removed == 2
+    # 닉네임은 바뀌므로 고정 아이디·IP 로도 같은 작성자를 잡는다.
+    assert dcinside.filter_comments(items, ["djydb1"])[1] == 2
+    assert dcinside.filter_comments(items, ["1.2.3.4"])[1] == 1
+    # 목록이 비면 아무것도 빼지 않는다(기본 동작 그대로).
+    assert dcinside.filter_comments(items, []) == (items, 0)
+
+
+def _comment_page(page, *, bots=5, size=20):
+    """한 쪽 분량의 댓글 JSON. 앞 `bots` 건이 도배 봇이다."""
+    items = []
+    for index in range(size):
+        bot = index < bots
+        items.append(
+            {
+                "no": "%d%03d" % (page, index),
+                "c_no": 0,
+                "depth": 0,
+                "name": "댓글돌이" if bot else "ㅇㅇ",
+                "user_id": "" if bot else "user%d" % index,
+                "ip": "",
+                "reg_date": "12.15 13:45:20",
+                "memo": "뉴스 링크" if bot else "댓글 %d-%d" % (page, index),
+                "del_yn": "N",
+            }
+        )
+    return json.dumps({"total_cnt": 60, "comments": items}, ensure_ascii=False)
+
+
+def test_fetch_comments_excludes_author_after_paging():
+    """배제는 쪽을 넘기는 판단에 끼어들지 않는다.
+
+    받은 댓글에서 미리 빼면 `len(items) >= total` 이 성립하지 않아 마지막 쪽 뒤로 한 번
+    더 요청한다(429쪽 게시물마다 요청 1회 추가). 거르고도 3쪽에서 끝나야 한다.
+    """
+    pages = []
+
+    def respond(url):
+        page = len(pages) + 1
+        pages.append(page)
+        return FakeResponse(url, text=_comment_page(page))
+
+    session = FakeSession([("/board/comment/", respond)])
+    result = dcinside.fetch_comments(
+        session,
+        "https://gall.dcinside.com/mgallery/board/view/?id=furry&no=100",
+        _view_with_tokens(),
+        "furry",
+        "100",
+        prefix="mgallery/",
+        sleep_request=(0, 0),
+        retries=0,
+        exclude=["댓글돌이"],
+    )
+    assert pages == [1, 2, 3]
+    assert result["excluded"] == 15
+    assert len(result["items"]) == 45
+    # 전체(total_cnt 60)에서 뺀 만큼 줄어든다 — 뷰어가 "덜 받았다"를 표시하지 않는다.
+    assert result["total"] == 45
+    assert all(item["nick"] != "댓글돌이" for item in result["items"])
+
+
 def test_collect_saves_body_and_comments_per_post(tmp_path, monkeypatch):
     image = b"\xff\xd8" + b"0" * 500
     session = FakeSession(
@@ -2938,6 +3051,44 @@ def test_collect_saves_body_and_comments_per_post(tmp_path, monkeypatch):
     assert record["post_url"].endswith("?id=furry&no=100")
     assert len(record["comments"]) == 3
     assert record["comment_total"] == 3
+
+
+def test_collect_drops_excluded_comment_author_from_record(tmp_path, monkeypatch):
+    """설정에 적은 작성자의 댓글은 글 기록에 남지 않는다.
+
+    `ㅇㅇ` 을 배제하면 9001 댓글과 거기 달린 답글 9002 가 함께 빠지고, 남는 것은 9003 하나다.
+    댓글 요청은 그대로 1회 — 거르는 일은 받은 뒤에 한다.
+    """
+    image = b"\xff\xd8" + b"0" * 500
+    session = FakeSession(
+        [
+            ("/board/lists/", FakeResponse("https://gall.dcinside.com/mgallery/board/lists/?id=furry&page=1", text=LIST_PAGE)),
+            ("/board/view/", FakeResponse("https://gall.dcinside.com/mgallery/board/view/?id=furry&no=100", text=_view_with_tokens())),
+            ("/board/comment/", FakeResponse("https://gall.dcinside.com/board/comment/", text=COMMENT_PAYLOAD)),
+            ("download.php", FakeResponse("https://image.dcinside.com/download.php", content=image)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {
+            "site": "dcinside",
+            "key": "furry",
+            "url": "https://gall.dcinside.com/mgallery/board/lists/?id=furry",
+            "config": {"filter_comment_exclude": "ㅇㅇ"},
+        },
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert len([call for call in session.calls if call["url"].endswith("/board/comment/")]) == 1
+    assert result["comments_collected"] == 1
+    assert result["comments_excluded"] == 2
+
+    record = json.loads((tmp_path / ".metadata" / "posts" / "furry-100.json").read_text(encoding="utf-8"))
+    assert [comment["no"] for comment in record["comments"]] == ["9003"]
+    # 전체 댓글 수도 남은 것에 맞춘다. 3 으로 두면 뷰어가 영원히 1/3 으로 보인다.
+    assert record["comment_total"] == 1
+    assert record["comment_excluded"] == 2
 
 
 def test_collect_skips_comment_request_when_list_row_has_no_comments(tmp_path, monkeypatch):

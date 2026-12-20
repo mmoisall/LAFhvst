@@ -1738,9 +1738,14 @@ async def _collect_dcinside(
         # 본문·댓글은 파일이 아니라 `.metadata/posts/*.json` 으로 남으므로 내려받은 파일
         # 줄만 보면 안 보인다. 실행 로그에 한 줄로 남겨 무엇이 얼마나 쌓였는지 보이게 한다.
         # `[site]` 로 시작해야 서버의 다운로드/건너뜀 집계에 섞이지 않는다.
+        excluded = outcome.get("comments_excluded") or 0
         on_line(
-            "[dcinside] 본문·댓글 %d건 기록(댓글 %d개)"
-            % (outcome["posts_written"], outcome.get("comments_collected") or 0)
+            "[dcinside] 본문·댓글 %d건 기록(댓글 %d개%s)"
+            % (
+                outcome["posts_written"],
+                outcome.get("comments_collected") or 0,
+                ", %d개 배제" % excluded if excluded else "",
+            )
         )
     detail = {
         key: outcome.get(key)
@@ -1756,6 +1761,7 @@ async def _collect_dcinside(
             "new_posts",
             "posts_written",
             "comments_collected",
+            "comments_excluded",
             "comment_errors",
             "downloaded",
             "failed",

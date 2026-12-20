@@ -1045,6 +1045,10 @@ KEY_SPEC_SEARCH_LABELS = {
 }
 KEY_SPEC_SUBJECT_LABELS = ("말머리", "head")
 KEY_SPEC_AUTHOR_LABELS = ("작성자", "writer", "author", "nick")
+# 댓글 작성자 배제. 갤러리에는 뉴스 링크를 도배하는 봇(`댓글돌이`)이 있어 댓글 수를
+# 부풀리고 뷰어를 링크 목록으로 만든다. 닉네임은 바뀌므로 고정 아이디·IP 까지 `작성자`
+# 필터와 같은 방식으로 본다.
+KEY_SPEC_COMMENT_EXCLUDE_LABELS = ("댓글제외", "comment-exclude", "comment_exclude")
 # 말머리별 추천 하한은 말머리 토큰에 괄호로 붙인다 — `말머리:창작+일반(추천>9)`.
 # 말머리를 넓히면(창작 → 창작+일반) 잡담까지 딸려 오므로, 넓힌 말머리에만 문턱을 둔다.
 KEY_SPEC_RECOMMEND_LABEL = "추천>"
@@ -1102,6 +1106,13 @@ def render_key_spec(spec: dict) -> str:
         ]
         if items:
             parts.append("%s:%s" % (label, "+".join(items)))
+    excludes = [
+        str(item).strip()
+        for item in (filters.get("comment_exclude") or [])
+        if str(item or "").strip()
+    ]
+    if excludes:
+        parts.append("%s:%s" % (KEY_SPEC_COMMENT_EXCLUDE_LABELS[0], "+".join(excludes)))
     return ", ".join(parts)
 
 
@@ -1128,7 +1139,12 @@ def parse_key_spec(value) -> dict | None:
     board = ""
     prefix = ""
     params: dict = {}
-    filters: dict = {"subject": [], "author": [], "subject_recommend": {}}
+    filters: dict = {
+        "subject": [],
+        "author": [],
+        "subject_recommend": {},
+        "comment_exclude": [],
+    }
     found = False
     for chunk in _KEY_SPEC_SPLIT_RE.split(text):
         token = chunk.strip()
@@ -1170,6 +1186,9 @@ def parse_key_spec(value) -> dict | None:
         elif base in KEY_SPEC_AUTHOR_LABELS:
             filters["author"].extend(_spec_values(value_text))
             found = True
+        elif base in KEY_SPEC_COMMENT_EXCLUDE_LABELS:
+            filters["comment_exclude"].extend(_spec_values(value_text))
+            found = True
     if not found or not board:
         return None
     kind = KIND_SEARCH if params.get("s_keyword") else KIND_GALLERY
@@ -1198,6 +1217,7 @@ def key_spec(source) -> str:
         "subject": _raw_list(config.get("filter_subject")),
         "author": _raw_list(config.get("filter_author")),
         "subject_recommend": _recommend_floor(config.get("filter_subject_recommend")),
+        "comment_exclude": _raw_list(config.get("filter_comment_exclude")),
     }
     return render_key_spec(spec)
 
@@ -1229,6 +1249,11 @@ def expand_key_spec(payload, *, site=None) -> dict | None:
     # 하한이 남아 있으면, 문턱이 조용히 붙은 채로 수집이 돈다.
     if spec["filters"]["subject"]:
         config["filter_subject_recommend"] = dict(spec["filters"].get("subject_recommend") or {})
+    # 댓글 배제는 적었을 때만 건다. 키 칸을 다른 이유로 고쳐 저장했다고 해서 이미 걸어 둔
+    # 배제가 조용히 풀리면, 봇 댓글이 다시 쌓이기 시작한다(설정 화면에서 지울 수 있다).
+    excludes = spec["filters"].get("comment_exclude") or []
+    if excludes:
+        config["filter_comment_exclude"] = ", ".join(excludes)
     params = dict(spec.get("params") or {})
     params["id"] = spec["board"]
     return {
@@ -1250,6 +1275,16 @@ def comments_enabled(source) -> bool:
     if value is None:
         return True
     return str(value).strip().casefold() not in ("0", "false", "no", "off", "")
+
+
+def comment_exclusions(source) -> list[str]:
+    """댓글에서 뺄 작성자 목록. config ``filter_comment_exclude``.
+
+    갤러리에는 같은 댓글(뉴스 링크·짤)을 반복해서 다는 계정이 있고, 이 작가 글에서는
+    ``댓글돌이`` 하나가 댓글의 13%를 차지했다. 그대로 두면 댓글 수가 부풀고 뷰어가
+    링크 목록이 된다. 닉네임·고정 아이디·IP 중 하나라도 맞으면 그 작성자로 본다.
+    """
+    return _text_list(source_config(source).get("filter_comment_exclude"))
 
 
 def incremental_extra_pages(source) -> int:
@@ -1413,6 +1448,41 @@ def _fetch(session, url: str, *, timeout: int, retries: int, headers=None, data=
     return None, reason or "알 수 없는 오류"
 
 
+def filter_comments(items, exclude=None) -> tuple[list[dict], int]:
+    """배제 목록에 걸린 댓글과 그 답글을 뺀다 → `(남은 댓글, 뺀 수)`.
+
+    답글은 부모 번호로만 붙는다. 부모를 빼 놓고 답글을 남기면 화면에서 붙을 자리가 없는
+    줄이 남으므로 함께 뺀다. 디시는 부모를 먼저 주므로 한 번만 훑어도 되지만, 순서가
+    뒤집힌 응답이 와도 새지 않게 부모가 빠질 때까지 되풀이한다.
+    """
+    wanted = {str(value).strip().casefold() for value in (exclude or [])} - {""}
+    if not wanted:
+        return [item for item in (items or []) if isinstance(item, dict)], 0
+    pending = [item for item in (items or []) if isinstance(item, dict)]
+    dropped: set[str] = set()
+    removed = 0
+    while True:
+        kept: list[dict] = []
+        changed = False
+        for item in pending:
+            identity = {
+                str(item.get(field) or "").strip().casefold()
+                for field in ("nick", "uid", "ip")
+            } - {""}
+            parent = str(item.get("parent") or "").strip()
+            if identity & wanted or (parent and parent in dropped):
+                number = str(item.get("no") or "").strip()
+                if number:
+                    dropped.add(number)
+                removed += 1
+                changed = True
+                continue
+            kept.append(item)
+        pending = kept
+        if not changed:
+            return pending, removed
+
+
 def fetch_comments(
     session,
     page_url: str,
@@ -1426,8 +1496,9 @@ def fetch_comments(
     sleep_request=None,
     cancelled=None,
     max_pages: int = COMMENT_MAX_PAGES,
+    exclude=None,
 ) -> dict:
-    """게시물 1건의 댓글 전체 → `{"total", "items", "error"}`.
+    """게시물 1건의 댓글 전체 → `{"total", "items", "excluded", "error"}`.
 
     게시물 페이지에서 읽은 `e_s_n_o`·`cvt` 토큰이 없으면 요청 자체가 거부되므로(200 +
     "정상적인 접근이 아닙니다.") 페이지를 이미 받은 호출부가 그 HTML 을 넘긴다.
@@ -1501,7 +1572,18 @@ def fetch_comments(
         # 댓글 페이지 요청도 사이트 요청이다. 목록·게시물과 같은 간격을 둔다.
         if not _sleep_between(sleep_request, cancelled):
             break
-    return {"total": max(total, len(items)), "items": items, "error": error}
+    # 배제는 페이징이 끝난 뒤에 건다. 쪽을 넘길지 판단하는 값(`total`·항목 수)은 서버가
+    # 준 원본이어야 한다 — 미리 빼면 "전체에 닿았다"는 조건이 영영 성립하지 않는다.
+    raw_total = max(total, len(items))
+    kept, removed = filter_comments(items, exclude)
+    # 남은 댓글이 전체에 닿지 못한 채 끝났다면(차단·상한) 그 사실은 남긴다. 빼고 남은
+    # 수를 전체로 쓰면 뷰어가 "덜 받았다"를 표시할 근거를 잃는다.
+    return {
+        "total": max(len(kept), raw_total - removed),
+        "items": kept,
+        "excluded": removed,
+        "error": error,
+    }
 
 
 
@@ -1787,6 +1869,11 @@ def write_post_file(
         "comments": items,
         "collected_at": datetime.now().isoformat(timespec="seconds"),
     }
+    # 배제한 댓글이 있을 때만 남긴다. 봇이 댓글을 도배한 글에서 "왜 3개인데 40개로
+    # 보였나"를 기록만 보고 알 수 있어야 한다.
+    excluded = int((comments or {}).get("excluded") or 0)
+    if excluded:
+        record["comment_excluded"] = excluded
     path = post_file_path(directory, board, post.get("no"))
     try:
         utils.ensure_dir(os.path.dirname(path))
@@ -1810,6 +1897,7 @@ def _collect_post_text(
     prefix: str,
     expect_comments=None,
     want_comments: bool = True,
+    exclude_comments=None,
     sleep_request=None,
     cancelled=None,
     retries: int = 2,
@@ -1820,8 +1908,11 @@ def _collect_post_text(
     `expect_comments` 는 목록 행이 알려준 댓글 수다. 0 이면 댓글 요청을 보내지 않는다 —
     갤러리를 수만 장 훑는 역스캔에서 글마다 요청을 하나 더 붙이면 차단 위험이 그만큼 커진다.
     `None`(모르는 경우: 게시물 단건 수집)이면 언제나 확인한다.
+
+    `exclude_comments` 는 댓글에서 뺄 작성자(닉네임·고정 아이디·IP) 목록이다. 요청 수는
+    늘지 않는다 — 받은 댓글에서 거르기만 한다.
     """
-    comments = {"total": 0, "items": [], "error": ""}
+    comments = {"total": 0, "items": [], "excluded": 0, "error": ""}
     if want_comments and (expect_comments is None or _int(expect_comments) > 0):
         comments = fetch_comments(
             session,
@@ -1834,6 +1925,7 @@ def _collect_post_text(
             retries=retries,
             sleep_request=sleep_request,
             cancelled=cancelled,
+            exclude=exclude_comments,
         )
         if comments["error"]:
             # 댓글 실패는 수집 실패가 아니다. errors 에 넣으면 실행이 실패로 기록되고
@@ -1848,6 +1940,9 @@ def _collect_post_text(
     if path:
         result["posts_written"] = int(result.get("posts_written") or 0) + 1
     result["comments_collected"] = int(result.get("comments_collected") or 0) + len(comments["items"])
+    result["comments_excluded"] = int(result.get("comments_excluded") or 0) + int(
+        comments.get("excluded") or 0
+    )
     return path
 
 
@@ -1958,6 +2053,7 @@ def _empty_result(board) -> dict:
         "new_posts": 0,
         "posts_written": 0,
         "comments_collected": 0,
+        "comments_excluded": 0,
         "comment_errors": [],
         "errors": [],
         "cancelled": False,
@@ -2004,6 +2100,11 @@ def describe_command(source, directory: str) -> list[str]:
             if part
         )
         command.extend(["--filter", condition])
+    excludes = comment_exclusions(source)
+    if excludes:
+        # 원본 동작이 없는 우리 확장이다. 로그만 보고 "왜 댓글이 이보다 많은데 3개인가"를
+        # 알 수 있게 여기 적는다.
+        command.extend(["--drop-comments", ",".join(excludes)])
     return command + ["-D", directory or "."]
 
 
@@ -2089,6 +2190,7 @@ def collect(
     # 댓글 수집 여부. 끄면 댓글 요청을 보내지 않고 본문만 남긴다(본문은 게시물 페이지에서
     # 이미 읽은 값이라 요청이 늘지 않는다).
     want_comments = comments_enabled(source)
+    exclude_comments = comment_exclusions(source)
     # 실행 예산(`page_budget`)이 있는 수집은 갤러리 끝까지 가는 역스캔이다. 검색 소스라도
     # 이때는 검색 목록이 아니라 갤러리 목록을 훑는다(검색은 1페이지에서 끝나고 인덱스도
     # 89건에서 끊긴다 — `walk_target` 참고). 필터가 없으면 갤러리 전체를 받게 되므로
@@ -2398,6 +2500,7 @@ def collect(
                 prefix=post_prefix,
                 expect_comments=post.get("comments"),
                 want_comments=want_comments,
+                exclude_comments=exclude_comments,
                 sleep_request=sleep_request,
                 cancelled=cancelled,
                 retries=retries,
@@ -2548,6 +2651,7 @@ def collect_post(
         prefix=prefix,
         expect_comments=None,
         want_comments=comments_enabled(source),
+        exclude_comments=comment_exclusions(source),
         retries=retries,
         timeout=timeout,
     )

@@ -974,8 +974,10 @@
       return;
     }
     var subjects = splitDcList(byId("entityDcSubjects").value);
+    var excludes = splitDcList(byId("entityDcCommentExclude").value);
+    var dropped = excludes.length ? " · 댓글 제외 " + excludes.join(", ") : "";
     if (!subjects.length) {
-      hint.textContent = "말머리 필터 없음 — 갤러리 전체 글을 받습니다.";
+      hint.textContent = "말머리 필터 없음 — 갤러리 전체 글을 받습니다." + dropped;
       return;
     }
     var parsed = parseDcFloors(byId("entityDcRecommend").value);
@@ -990,6 +992,7 @@
     });
     hint.textContent = parts.join(" · ")
       + (byId("entityDcConcept").checked ? " · 개념글만" : "")
+      + dropped
       + (parsed.invalid.length ? " (형식을 읽지 못함: " + parsed.invalid.join(", ") + ")" : "");
   }
 
@@ -1042,6 +1045,7 @@
     var url = (data && data.url) || byId("entityUrl").value;
     byId("entityDcSubjects").value = splitDcList(config.filter_subject).join(", ");
     byId("entityDcAuthors").value = splitDcList(config.filter_author).join(", ");
+    byId("entityDcCommentExclude").value = splitDcList(config.filter_comment_exclude).join(", ");
     byId("entityDcRecommend").value = formatDcFloors(config.filter_subject_recommend);
     byId("entityDcExtraPages").value = config.incremental_extra_pages == null
       ? ""
@@ -1056,6 +1060,7 @@
     }
     var subjects = splitDcList(byId("entityDcSubjects").value);
     var authors = splitDcList(byId("entityDcAuthors").value);
+    var excludes = splitDcList(byId("entityDcCommentExclude").value);
     var parsed = parseDcFloors(byId("entityDcRecommend").value);
     if (parsed.invalid.length) {
       throw new Error(
@@ -1091,6 +1096,11 @@
       config.filter_author = authors.join(", ");
     } else {
       delete config.filter_author;
+    }
+    if (excludes.length) {
+      config.filter_comment_exclude = excludes.join(", ");
+    } else {
+      delete config.filter_comment_exclude;
     }
     if (Object.keys(floors).length) {
       config.filter_subject_recommend = floors;
@@ -2474,7 +2484,7 @@
         window.setTimeout(updateDcFilterVisibility, 400);
       });
     }
-    ["entityDcSubjects", "entityDcAuthors", "entityDcRecommend", "entityDcExtraPages"].forEach(function (id) {
+    ["entityDcSubjects", "entityDcAuthors", "entityDcCommentExclude", "entityDcRecommend", "entityDcExtraPages"].forEach(function (id) {
       var field = byId(id);
       if (field) {
         field.addEventListener("input", renderDcFilterHint);

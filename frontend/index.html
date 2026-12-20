@@ -1224,6 +1224,10 @@
           </div>
           <div class="form-row">
             <div class="form-group">
+              <label class="label-help" for="entityDcCommentExclude">댓글 제외 작성자<span class="help-icon" role="button" tabindex="0" data-help="이 작성자의 댓글은 저장하지 않습니다(쉼표 구분, 닉네임·고정 아이디·IP). 뉴스 링크를 도배하는 봇이 댓글 수를 부풀리고 뷰어를 링크 목록으로 만드는 것을 막습니다. 뺀 댓글 수는 글 기록에 comment_excluded 로 남습니다. 요청은 늘지 않습니다.">?</span></label>
+              <input type="text" id="entityDcCommentExclude" placeholder="댓글돌이" autocomplete="off">
+            </div>
+            <div class="form-group">
               <label class="label-help" for="entityDcExtraPages">회차당 추가 확인 페이지<span class="help-icon" role="button" tabindex="0" data-help="수집할 때 날짜 기준을 지난 페이지를 만나도 몇 페이지 더 볼지 정합니다(비우면 3, 0 = 만나는 즉시 멈춤). 목록에서 글이 밀려 내려간 새 글을 다음 회차까지 놓치지 않게 합니다. 목록 요청만 늘고 이미 받은 글은 다시 받지 않습니다.">?</span></label>
               <input type="number" id="entityDcExtraPages" min="0" max="50" step="1" placeholder="3">
             </div>
