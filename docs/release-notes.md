@@ -1,3 +1,80 @@
+## 하이라이트 (v0.3.0)
+
+### 인기글·반응 지표 확장
+
+- 추천 페이지의 인기글이 twitter·dcinside·instagram 외에도 **pixiv·bluesky·tumblr·e621·baraag** 지표를
+  반영하게 했습니다. 사이트별 메타데이터 키(`likeCount`, `total_bookmarks`, `note_count`,
+  `fav_count`, `score` dict 등)를 매핑하고, 텀블러 노트(좋아요+리블로그 합계)는 따로 세어
+  `recommendWeightNote` 가중치로 조정할 수 있습니다.
+- 기존 색인 71,144행을 백필해 인기글 후보가 7,127 → 8,595건으로 늘었습니다.
+
+### 폴더 이름 단일화 (e621 · bluesky)
+
+- 태그 보드(e621/e926)와 블루스카이는 폴더를 `사이트 - 키/핸들` 두 조각으로 통일합니다.
+  소스 이름이 게시물 본문으로 바뀌어도 폴더가 갈라지지 않습니다.
+- 이름 후보에서 BBCode·마크다운 링크·URL 단독 문자열을 거부하고, e621은 `tags_artist` 태그를
+  이름 근거로 씁니다. 본문에서 뽑은 후보는 3회 연속 관측해야만 반영합니다.
+- 갈라진 기존 폴더를 정규 폴더로 병합하는 복구 도구(`tools/repair_tag_board_names.py`,
+  `tools/repair_bluesky_names.py`)를 포함합니다. 병합은 내용이 같은 파일만 지우고 충돌은
+  `.dup`으로 보존해 삭제되는 파일이 없습니다.
+
+### 원격 소실 감사 오탐 수정
+
+- X 게시물 URL을 표시명이 아니라 핸들로 만들고(`x.com/<handle>/status/<id>`), 파일명이
+  들어간 깨진 URL 행은 `unverifiable` 상태로 분리해 집계에서 뺍니다.
+- 목록이 비정상적으로 짧게 와 색인 대부분이 누락으로 잡히는 패스(누락 50건 이상 + 로컬의
+  50% 이상)는 신뢰 실패로 보고 결과를 폐기합니다.
+- 검증 불가로 판정된 1만 6천 건을 `ignored`로 정리하고, 홈 피드는 최근 7일·소스당 한 줄로
+  접어 한 소스가 피드를 독점하지 않게 했습니다.
+
+### 추천 페이지 UX
+
+- 라이트박스에서 **소스 편집** 버튼으로 해당 소스 설정 창을 바로 엽니다.
+- **민감 포함**을 끄면 explicit 등급 게시물과 성인 전용 사이트의 등급 미상 글도 목록에서
+  빠집니다.
+
+### 디시inside 확장
+
+- 비디오 첨부를 수집하고, 삭제된 첨부는 외부 아카이브에서 복구해 뷰어에서 재생합니다.
+- 수집 조건에 개념글·회차당 추가 확인 페이지·말머리 없음·말머리별 추천 하한을 추가하고,
+  조건을 메모가 아니라 키 스펙으로 관리합니다. 소스별 추가 페이지 기본값은 3입니다.
+- 아카이브 동기화/번호 수집 도구와 크리덴셜 파일(`gitignored`) 기반 인증을 추가했습니다.
+
+### 기타 UI
+
+- 글 뷰어를 독립 문서로 분리해 하단 내비에 추가, 라이트박스는 게시물 단위로 넘기기.
+- 홈에서 소스 이름을 누르면 요약 카드, 실행 중인 소스에 시계형 진행 게이지와 남은 시간 표시.
+- 종료 소스 행에 부모 폴더 표시, 확인완료 소스를 휴지통처럼 독립 문서(`/confirmed`)로 열기.
+- 설정에서 수집 상한·정체 상한을 바꿀 수 있고(0=무제한), 상한으로 끊긴 실행은 재시도하지
+  않고 미완료로 기록합니다. 실행 기록을 시작 시점부터 남기고, 취소/실패 건의 파일 수도
+  폴더 증분 대신 실제 기록으로 셉니다.
+
+### English summary
+
+- **Engagement metrics widened**: recommendations now rank pixiv, bluesky, tumblr, e621 and baraag
+  posts too, mapping site-specific metadata keys (`likeCount`, `total_bookmarks`, `note_count`,
+  `fav_count`, dict `score`). Tumblr notes (likes+reblogs combined) are counted separately with a
+  `recommendWeightNote` weight. Backfilled 71k indexed rows; eligible posts 7,127 → 8,595.
+- **Folder names unified for tag boards and bluesky**: `site - key/handle` two-part folders, so a
+  source name change never splits folders. BBCode/markdown-link/URL-only strings are rejected as
+  name candidates; e621 uses the `tags_artist` tag, and text-derived candidates need 3 consecutive
+  observations. Repair tools merge split legacy folders without deleting files (conflicts kept as
+  `.dup`).
+- **Remote-loss audit false positives fixed**: X post URLs are built with the handle, broken
+  file-name URLs become `unverifiable`, and a listing pass missing 50+ posts or 50%+ of the local
+  index is discarded as untrusted. 16k unverifiable rows moved to `ignored`; the home feed shows
+  the last 7 days, one line per source.
+- **Recommend page UX**: a "edit source" button opens that source's settings directly from the
+  lightbox; with "include sensitive" off, explicit-rated and adult-site unrated posts are hidden.
+- **DCInside**: video attachments are collected and purged ones recovered from an external
+  archive; collection conditions gained concept-post/headless options, per-head recommend floors,
+  and per-source extra pages (default 3); archive sync/number-collect tools with credential-file auth.
+- **Misc UI**: post viewer as a standalone page, per-post lightbox navigation, source summary card
+  on home, spinner-style progress gauge for running sources, parent folder on ended-source rows,
+  standalone `/confirmed` document, configurable collect/stall caps (0 = unlimited) with
+  no-retry-on-cap runs recorded as incomplete, and run history written at start with per-run file
+  counts.
+
 ## 하이라이트 (v0.2.1)
 
 ### 대체경로(alt/cmb) 루트 설정
