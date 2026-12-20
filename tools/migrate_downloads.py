@@ -26,8 +26,8 @@
 - `--apply` 없이는 파일·DB 를 건드리지 않는다.
 - 병합은 `models.merge_directory` 를 쓴다 — 내용이 같은 파일만 지우고, 다른 내용은
   `.dup<N>` 으로 보존한다. 지워지는 것은 **중복뿐**이다.
-- 고아 폴더 중 `cache`(점 폴더)·`quarantine`(`[...]`)·`user` 는 건드리지 않는다.
-  `--merge-orphans` 도 `legacy`(소스의 옛 폴더)만 병합한다.
+- 고아 폴더 중 `cache`(점 폴더)·`quarantine`(`[...]`)·`user`·`mirror`(`_alt`/`_cmb`
+  대체경로 사본)는 건드리지 않는다. `--merge-orphans` 도 `legacy`(소스의 옛 폴더)만 병합한다.
 - 무엇을 어디로 옮겼는지 `backups/migrate-<시각>.json` 에 남긴다.
 
 되돌리기:
@@ -66,6 +66,8 @@ MANIFEST_DIRNAME = os.path.join(ROOT, "backups")
 INNER_DIRNAMES = {utils.METADATA_DIRNAME, consolidate_media_json.MOVED_DIRNAME, "_pruned"}
 #: 격리 저장소 이름. `[...]` 로 시작한다고 다 격리는 아니다(사람이 쓰는 폴더도 있다).
 QUARANTINE_NAMES = {"[RESCUED]", "[DELETED]", "[TRASH]", "[HVST]"}
+#: 대체경로(alt/cmb) 사본의 접미사. 원본을 복제한 폴더라 병합하면 사본이 지워진다.
+MIRROR_SUFFIXES = ("_alt", "_cmb")
 #: 폴더 체인이 깊어도 이 아래는 보지 않는다(소스 폴더 자체가 보통 3~4단계).
 MAX_DEPTH = 6
 
@@ -167,7 +169,11 @@ def scan_orphans(roots, source_dirs: set, containers: set) -> list[dict]:
 
 
 def classify(orphans, rows) -> list[dict]:
-    """`legacy`(소스의 옛 폴더)·`unclaimed`(소스 없는 수집 폴더)·`user`·`cache`·`quarantine`."""
+    """`legacy`(소스의 옛 폴더)·`unclaimed`(소스 없는 수집 폴더)·`user`·`cache`·`quarantine`·`mirror`.
+
+    `mirror` 는 대체경로(`<원본>_alt`/`<원본>_cmb`) 사본이다. 이름이 소스 접두사로 시작해도
+    원본을 복제한 폴더이므로 **절대 병합하지 않는다** — 합치면 사본이 중복으로 지워진다.
+    """
     prefixes = {}
     for row in rows:
         if not row["key"]:
@@ -184,6 +190,9 @@ def classify(orphans, rows) -> list[dict]:
             continue
         if name in QUARANTINE_NAMES:
             entry["kind"] = "quarantine"
+            continue
+        if name.endswith(MIRROR_SUFFIXES):
+            entry["kind"] = "mirror"
             continue
         matched = None
         for prefix, row in prefixes.items():
@@ -354,6 +363,7 @@ def print_report(report: dict, apply: bool, merge_orphans: bool) -> None:
         ("user", "사람이 만든 폴더"),
         ("cache", "캐시"),
         ("quarantine", "격리"),
+        ("mirror", "대체경로 사본"),
     ):
         items = [entry for entry in report["orphans"] if entry["kind"] == kind]
         if not items:

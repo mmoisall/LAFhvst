@@ -215,6 +215,8 @@ def test_classify_separates_kinds():
         ".laf_gallery_thumbs",
         "[RESCUED]",
         "[TACO] TACO Jikiden",
+        "twitter - 1695494457855270912 - GAMOU_alt",
+        "twitter - 1695494457855270912 - GAMOU_cmb",
     ]
     orphans = [
         {
@@ -237,6 +239,9 @@ def test_classify_separates_kinds():
     assert kinds["[RESCUED]"] == "quarantine"
     # `[...]` 로 시작한다고 다 격리는 아니다(사람이 만든 폴더).
     assert kinds["[TACO] TACO Jikiden"] == "user"
+    # 대체경로 사본(`_alt`/`_cmb`)은 소스 접두사로 시작해도 병합 대상이 아니다.
+    assert kinds["twitter - 1695494457855270912 - GAMOU_alt"] == "mirror"
+    assert kinds["twitter - 1695494457855270912 - GAMOU_cmb"] == "mirror"
     legacy = next(entry for entry in orphans if entry["kind"] == "legacy")
     assert legacy["target"].endswith("twitter - 1695494457855270912 - GAMOU")
     assert legacy["source"] == 7
@@ -311,6 +316,27 @@ def test_orphan_scan_still_uses_all_sources_when_filtered(tmp_path):
         )
 
         assert report["orphans"] == []
+    finally:
+        session.rollback()
+        session.close()
+
+
+def test_merge_orphans_leaves_alt_path_mirrors_alone(tmp_path):
+    """`_alt`/`_cmb` 는 대체경로 사본이다. 병합하면 중복으로 지워져 사본이 사라진다."""
+    session = _session()
+    try:
+        row = _tree(session, tmp_path, site="pixiv", key="60", name="taracod")
+        mirror = tmp_path / "pixiv - 60 - taracod_alt"
+        mirror.mkdir()
+        (mirror / "same.jpg").write_bytes(b"same")
+        with open(os.path.join(row["dir"], "same.jpg"), "wb") as handle:
+            handle.write(b"same")
+
+        report = _run(session, row, tmp_path, apply=True, merge_orphans=True)
+
+        assert report["merged"] == []
+        assert (mirror / "same.jpg").is_file()
+        assert [entry["kind"] for entry in report["orphans"]] == ["mirror"]
     finally:
         session.rollback()
         session.close()

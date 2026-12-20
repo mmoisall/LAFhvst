@@ -84,7 +84,8 @@ gallery-dl 사이트는 미디어 파일마다 생기는 JSON 을 수집 뒤에 
 | ③ 고아 폴더 | 분류만 한다. `--merge-orphans` 면 `legacy`(그 소스의 옛 폴더)만 병합 |
 
 - 고아 분류: `legacy`(소스의 옛 폴더)·`unclaimed`(소스 없는 수집 폴더)·`user`·`cache`(점
-  폴더)·`quarantine`(`[RESCUED]`). 병합은 `legacy` 이고 파일이 있으며 정규 폴더가 있을 때만.
+  폴더)·`quarantine`(`[RESCUED]`)·`mirror`(`_alt`/`_cmb` 대체경로 사본). 병합은 `legacy` 이고
+  파일이 있으며 정규 폴더가 있을 때만 한다 — `mirror` 를 합치면 사본이 중복으로 지워진다.
 - `--apply` 는 `backups/migrate-<시각>.json` 에 무엇을 어디로 옮겼는지 남긴다.
 - 재실행은 0건(멱등). 되돌리기는 명세서의 `renames`·`merged` 를 보고 되돌린다.
 
