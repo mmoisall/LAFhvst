@@ -216,8 +216,8 @@ def missing_files(attachments, local, *, force=False) -> list[dict]:
 
 
 def _load_record(directory, board, number):
-    path = dcinside.post_file_path(directory, board, number)
-    if not os.path.isfile(path):
+    path = dcinside.post_file_find(directory, board, number)
+    if not path:
         return None
     try:
         with open(path, encoding="utf-8") as handle:

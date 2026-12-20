@@ -168,6 +168,83 @@ def load_keyed(directory: str) -> dict[tuple, dict]:
     return keyed
 
 
+def legacy_record_plan(directory: str) -> dict:
+    """옛 이름으로 남은 기록의 이름 통일 계획(파일은 그대로).
+
+    이름을 잘라 비교하지 않고 **기록 안의** `site`·`id` 를 믿는다. 디시는 갤러리 이름이
+    파일명 접두사였으므로 `<갤러리>-<번호>.json` 이 `site` 와 다르고, 그것을
+    `<site>-<번호>.json` 으로 옮기는 것이 이 단계의 목적이다.
+
+    돌려주는 dict: `rename` [{path, target, site, post_id}], `skipped` [(경로, 이유)],
+    `canonical`(이미 공통 이름인 기록 수).
+    """
+    folder = records_directory(directory)
+    plan = {"rename": [], "skipped": [], "canonical": 0}
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return plan
+    for name in names:
+        _stem, extension = os.path.splitext(name)
+        if extension.lower() != ".json":
+            continue
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path):
+            continue
+        record = read(path)
+        if record is None:
+            plan["skipped"].append((path, "읽기 실패"))
+            continue
+        site = site_of(record)
+        post_id = post_id_of(record)
+        if not site or not post_id:
+            plan["skipped"].append((path, "사이트·번호를 알 수 없음"))
+            continue
+        target = record_path(directory, site, post_id)
+        if os.path.normcase(target) == os.path.normcase(path):
+            plan["canonical"] += 1
+            continue
+        if os.path.isfile(target):
+            # 같은 번호의 새 이름 기록이 이미 있다. 내용이 같아도 지우지 않는다 —
+            # 이름 통일은 옮기기만 하고, 중복 정리는 따로 판단할 일이다.
+            plan["skipped"].append((path, "같은 번호의 새 이름 기록이 이미 있음"))
+            continue
+        plan["rename"].append(
+            {"path": path, "target": target, "site": site, "post_id": post_id}
+        )
+    return plan
+
+
+def rename_legacy_records(directory: str, apply: bool = False) -> dict:
+    """옛 이름 기록을 공통 이름으로 옮긴다(`apply=False` 면 계획만).
+
+    돌려주는 dict: `renamed`·`failed`·`skipped`·`canonical`·`items` [(옛 경로, 새 경로)].
+    """
+    plan = legacy_record_plan(directory)
+    summary = {
+        "renamed": 0,
+        "failed": 0,
+        "skipped": len(plan["skipped"]),
+        "canonical": plan["canonical"],
+        "items": [],
+    }
+    for entry in plan["rename"]:
+        if apply:
+            # 계획을 세운 뒤 같은 이름이 생겼을 수 있다(같은 폴더에 갤러리 둘이 같은 번호를
+            # 쓰는 경우). 덮어쓰면 기록 하나가 사라지므로 옮기지 않고 건너뛴다.
+            if os.path.isfile(entry["target"]):
+                summary["skipped"] += 1
+                continue
+            try:
+                os.replace(entry["path"], entry["target"])
+            except OSError:
+                summary["failed"] += 1
+                continue
+        summary["renamed"] += 1
+        summary["items"].append((entry["path"], entry["target"]))
+    return summary
+
+
 def lookup(directory: str):
     """번호로 기록을 꺼내는 메모이즈 함수를 돌려준다(스캔 1회 안에서 재사용).
 

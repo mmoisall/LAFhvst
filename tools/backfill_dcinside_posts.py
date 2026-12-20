@@ -135,9 +135,8 @@ def main() -> int:
         pending = [
             item
             for item in targets
-            if refresh or not os.path.isfile(
-                dcinside.post_file_path(directory, item["board"], item["no"])
-            )
+            if refresh
+            or not dcinside.post_file_find(directory, item["board"], item["no"])
         ]
         print(
             "dry-run: 대상 %d건 (이미 기록 있음 %d건). --apply 로 실행하세요."
@@ -155,8 +154,7 @@ def main() -> int:
     skipped = 0
     failed = []
     for index, item in enumerate(targets, 1):
-        path = dcinside.post_file_path(directory, item["board"], item["no"])
-        if not refresh and os.path.isfile(path):
+        if not refresh and dcinside.post_file_find(directory, item["board"], item["no"]):
             skipped += 1
             continue
         if limit and written >= limit:

@@ -83,8 +83,8 @@ def plan(directory):
         if not board or not number:
             result["kept"].append((path, "게시물 번호를 알 수 없음"))
             continue
-        record_path = dcinside.post_file_path(directory, board, number)
-        if not os.path.isfile(record_path):
+        record_path = dcinside.post_file_find(directory, board, number)
+        if not record_path:
             result["kept"].append((path, "글 기록 없음"))
             continue
         result["redundant"].append((path, record_path))

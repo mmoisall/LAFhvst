@@ -95,3 +95,60 @@ def test_lookup_opens_each_post_once(tmp_path, monkeypatch):
     assert lookup("999") is None
     assert lookup("999") is None
     assert len(calls) == 1
+
+
+def test_legacy_record_plan_renames_by_site_not_by_filename_prefix(tmp_path):
+    """이름을 자르지 않고 기록 안의 `site`·`id` 를 믿는다(디시는 갤러리 이름이 접두사)."""
+    folder = post_store.records_directory(str(tmp_path))
+    os.makedirs(folder, exist_ok=True)
+    post_store.dump(
+        os.path.join(folder, "furry-100.json"),
+        _record(site="dcinside", category="dcinside", board="furry", id="100"),
+    )
+    post_store.dump(os.path.join(folder, "pixiv-11.json"), _record(site="pixiv", id="11"))
+
+    plan = post_store.legacy_record_plan(str(tmp_path))
+
+    assert [os.path.basename(entry["target"]) for entry in plan["rename"]] == [
+        "dcinside-100.json"
+    ]
+    assert plan["canonical"] == 1
+    assert plan["skipped"] == []
+
+
+def test_rename_legacy_records_keeps_both_when_target_exists(tmp_path):
+    """같은 번호의 새 이름 기록이 이미 있으면 덮어쓰지 않는다(기록 하나가 사라진다)."""
+    folder = post_store.records_directory(str(tmp_path))
+    os.makedirs(folder, exist_ok=True)
+    post_store.dump(
+        os.path.join(folder, "furry-100.json"),
+        _record(site="dcinside", category="dcinside", board="furry", id="100", title="옛 글"),
+    )
+    post_store.dump(
+        os.path.join(folder, "dcinside-100.json"),
+        _record(site="dcinside", category="dcinside", board="mgallery", id="100", title="새 글"),
+    )
+
+    summary = post_store.rename_legacy_records(str(tmp_path), apply=True)
+
+    assert summary["renamed"] == 0
+    assert summary["skipped"] == 1
+    assert post_store.read(os.path.join(folder, "furry-100.json"))["title"] == "옛 글"
+    assert post_store.read(os.path.join(folder, "dcinside-100.json"))["title"] == "새 글"
+
+
+def test_rename_legacy_records_is_idempotent(tmp_path):
+    folder = post_store.records_directory(str(tmp_path))
+    os.makedirs(folder, exist_ok=True)
+    post_store.dump(
+        os.path.join(folder, "furry-100.json"),
+        _record(site="dcinside", category="dcinside", board="furry", id="100"),
+    )
+
+    first = post_store.rename_legacy_records(str(tmp_path), apply=True)
+    second = post_store.rename_legacy_records(str(tmp_path), apply=True)
+
+    assert first["renamed"] == 1
+    assert second["renamed"] == 0
+    assert second["canonical"] == 1
+    assert sorted(os.listdir(folder)) == ["dcinside-100.json"]

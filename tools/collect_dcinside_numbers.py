@@ -71,7 +71,7 @@ def _numbers(argv) -> list[str]:
 
 def _already_have(directory: str, board: str, number: str) -> bool:
     """이미 받은 글인지 — 글 기록이 있거나 1번 이미지가 저장돼 있으면 True."""
-    if os.path.isfile(dcinside.post_file_path(directory, board, number)):
+    if dcinside.post_file_find(directory, board, number):
         return True
     marker = "- dcinside - %s-1(" % number
     try:

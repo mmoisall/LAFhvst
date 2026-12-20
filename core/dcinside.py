@@ -1799,12 +1799,37 @@ def records_directory(directory: str) -> str:
 
 
 def post_file_path(directory: str, board, no) -> str:
-    """게시물 1건의 본문·댓글 기록 경로."""
-    board_part = safe_filename_part(board, 40) or "board"
-    number_part = safe_filename_part(no, 20) or "0"
-    return os.path.join(
-        records_directory(directory), "%s-%s.json" % (board_part, number_part)
-    )
+    """게시물 1건의 본문·댓글 기록 경로(쓰기용).
+
+    이름은 사이트 공통 규칙(`<site>-<번호>.json`)을 쓴다. 예전에는 갤러리 이름을
+    접두사로 썼고(`<갤러리>-<번호>.json`), 그 이름으로 남은 기록은 `post_file_find`
+    가 찾는다(`post_store.find_path`).
+    """
+    return post_store.record_path(directory, SITE, no)
+
+
+def post_file_find(directory: str, board, no) -> str | None:
+    """이 갤러리 글의 기록 경로. 새 이름 → 옛 이름(`<갤러리>-<번호>.json`) 순으로 본다.
+
+    새 이름에는 갤러리가 없으므로 **기록 안의 `board` 로 확인**한다. 한 폴더에 갤러리 둘을
+    모으면(갤로그) 같은 번호가 겹칠 수 있고, 그때 다른 갤러리의 기록을 이 글의 것으로
+    쓰면 지표·주소가 엉뚱하게 붙는다.
+    """
+    candidates = [post_store.record_path(directory, SITE, no)]
+    if board:
+        candidates.append(post_store.legacy_path(directory, board, no))
+    for path in candidates:
+        if not os.path.isfile(path):
+            continue
+        record = post_store.read(path)
+        if record is None:
+            # 깨진 기록은 남의 갤러리 것인지 알 수 없다. 예전처럼 "있다"로 본다.
+            return path
+        stored = str(record.get("board") or "").strip()
+        if board and stored and stored != board:
+            continue
+        return path
+    return None
 
 
 def post_records(directory: str) -> dict[str, dict]:
@@ -1835,7 +1860,7 @@ def write_post_file(
     want_comments: bool = True,
     want_metrics: bool = True,
 ) -> str | None:
-    """게시물 1건의 본문·댓글·지표를 `.metadata/posts/<갤러리>-<번호>.json` 으로 남긴다.
+    """게시물 1건의 본문·댓글·지표를 `.metadata/posts/<site>-<번호>.json` 으로 남긴다.
 
     이 파일이 게시물의 유일한 기록이다(미디어별 `.metadata/<파일명>.json` 은 쓰지 않는다).
     그래서 남길 본문·댓글이 없어도 첨부가 있는 글은 쓴다 — 지표·주소·작성자를 색인과 감사가
@@ -1883,6 +1908,13 @@ def write_post_file(
             record["comment_excluded"] = excluded
     record["collected_at"] = datetime.now().isoformat(timespec="seconds")
     path = post_file_path(directory, board, post.get("no"))
+    # 같은 번호의 다른 갤러리 기록이 이미 있으면 덮어쓰지 않는다. 새 이름에는 갤러리가
+    # 없어서(갤로그처럼 한 폴더에 갤러리 둘을 모으는 경우) 그대로 쓰면 한 글이 사라진다.
+    previous = post_store.read(path)
+    if previous is not None:
+        stored = str(previous.get("board") or "").strip()
+        if board and stored and stored != board:
+            path = post_store.legacy_path(directory, board, post.get("no"))
     # 반쪽 JSON 을 남기지 않는다(임시 파일 → os.replace).
     return path if post_store.dump(path, record) else None
 

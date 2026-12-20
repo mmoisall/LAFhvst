@@ -7,11 +7,22 @@ gallery-dl 사이트는 미디어 파일마다 생기는 JSON 을 수집 뒤에 
 
 | 이름 | 쓰는 쪽 | 읽는 쪽 |
 |---|---|---|
-| `.metadata/posts/<site>-<번호>.json` | 신규 (모든 사이트) | 우선 |
-| `.metadata/posts/<갤러리>-<번호>.json` | 디시(기존 588개 유지) | 폴백 |
+| `.metadata/posts/<site>-<번호>.json` | 모든 사이트(디시 포함) | 우선 |
+| `.metadata/posts/<갤러리>-<번호>.json` | 디시의 옛 이름(마이그레이션 전 588개) | 폴백 |
 
-디시 기록의 이름을 바꾸지 않는 이유: 감사 격리(`[RESCUED]`)와 뷰어가 그 rel 경로를
-참조한다. 이름을 통일하려면 읽기 폴백을 둔 채로 별도 단계에서 옮긴다.
+디시는 한때 `<갤러리>-<번호>.json` 을 썼고, 지금은 다른 사이트와 같은
+`<site>-<번호>.json` 으로 쓴다. 읽기는 두 이름을 다 본다(`post_store.find_path`,
+`post_store.paths` — 번호만 보므로 이름이 달라도 찾는다). 옛 이름을 새 이름으로 옮기는
+일은 `tools/migrate_downloads.py` 가 한 번에 한다.
+
+이름에서 갤러리가 사라졌으므로 **갤러리는 기록 안의 `board` 로 확인한다**. 갤로그처럼
+한 폴더에 갤러리 둘을 모으면 같은 번호가 겹칠 수 있고, 그때 다른 갤러리의 기록을 이 글의
+것으로 쓰면 지표·주소가 엉뚱하게 붙는다.
+
+- 읽기: `dcinside.post_file_find` 가 후보(새 이름 → 옛 이름)를 열어 `board` 가 같은 것을
+  고른다. 기록이 깨져 읽을 수 없으면 "있다"로 본다(예전 동작).
+- 쓰기: 같은 번호의 다른 갤러리 기록이 이미 있으면 옛 이름(`<갤러리>-<번호>.json`)으로
+  쓴다. 그래서 두 글이 서로를 덮지 않는다.
 
 ## 색인이 읽는 순서
 
@@ -55,6 +66,27 @@ gallery-dl 사이트는 미디어 파일마다 생기는 JSON 을 수집 뒤에 
 - 디시 미디어 JSON 은 대상이 아니다 — `tools/prune_media_metadata.py` 담당.
 - 되돌리기: `_media_json/` 의 파일을 `.metadata/` 로 되돌리고, 새로 만든
   `posts/<site>-<번호>.json` 을 지운다. 색인은 다음 스캔에 다시 읽는다.
+
+## 형식 마이그레이션(전체)
+
+폴더·기록·메타데이터의 옛 형식을 한 번에 정리하려면 `tools/migrate_downloads.py` 를 쓴다.
+
+```
+.venv\Scripts\python.exe tools\migrate_downloads.py                          # 보고만
+.venv\Scripts\python.exe tools\migrate_downloads.py --apply                  # ①② 적용
+.venv\Scripts\python.exe tools\migrate_downloads.py --apply --merge-orphans   # ③ 까지
+```
+
+| 축 | 하는 일 |
+|---|---|
+| ① 미디어별 JSON | `consolidate_media_json` 를 소스마다 실행(원본은 `_media_json/` 으로 이동) |
+| ② 기록 이름 | `<갤러리>-<번호>.json` → `<site>-<번호>.json` (같은 이름이 있으면 건너뛴다) |
+| ③ 고아 폴더 | 분류만 한다. `--merge-orphans` 면 `legacy`(그 소스의 옛 폴더)만 병합 |
+
+- 고아 분류: `legacy`(소스의 옛 폴더)·`unclaimed`(소스 없는 수집 폴더)·`user`·`cache`(점
+  폴더)·`quarantine`(`[RESCUED]`). 병합은 `legacy` 이고 파일이 있으며 정규 폴더가 있을 때만.
+- `--apply` 는 `backups/migrate-<시각>.json` 에 무엇을 어디로 옮겼는지 남긴다.
+- 재실행은 0건(멱등). 되돌리기는 명세서의 `renames`·`merged` 를 보고 되돌린다.
 
 ## 증분 스캔
 

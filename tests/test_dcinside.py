@@ -380,7 +380,7 @@ def test_collect_downloads_with_referer_and_writes_post_record(tmp_path, monkeyp
     # 미디어별 JSON 은 만들지 않는다. 글 기록 1건(`posts/`)이 그 값을 대신한다.
     assert [path.name for path in meta_dir.iterdir() if path.is_file()] == []
     record = json.loads(
-        (meta_dir / "posts" / "furry-100.json").read_text(encoding="utf-8")
+        (meta_dir / "posts" / "dcinside-100.json").read_text(encoding="utf-8")
     )
     assert record["id"] == "100"
     assert record["post_url"] == "https://gall.dcinside.com/mgallery/board/view/?id=furry&no=100"
@@ -1095,7 +1095,7 @@ def test_audit_rescue_takes_post_record_with_media(tmp_path):
     files = post_audit._post_files(str(tmp_path), posts, "dcinside")
     rels = [os.path.normpath(rel) for rel in files["100"]]
     assert os.path.normpath(media.name) in rels
-    assert os.path.normpath(os.path.join(".metadata", "posts", "furry-100.json")) in rels
+    assert os.path.normpath(os.path.join(".metadata", "posts", "dcinside-100.json")) in rels
 
 
 @pytest.mark.parametrize(
@@ -3043,7 +3043,7 @@ def test_collect_saves_body_and_comments_per_post(tmp_path, monkeypatch):
     comments_calls = [call for call in session.calls if call["url"].endswith("/board/comment/")]
     assert len(comments_calls) == 1
 
-    record = json.loads((tmp_path / ".metadata" / "posts" / "furry-100.json").read_text(encoding="utf-8"))
+    record = json.loads((tmp_path / ".metadata" / "posts" / "dcinside-100.json").read_text(encoding="utf-8"))
     assert record["id"] == "100"
     assert record["board"] == "furry"
     assert "본문" in record["body"]
@@ -3084,7 +3084,7 @@ def test_collect_drops_excluded_comment_author_from_record(tmp_path, monkeypatch
     assert result["comments_collected"] == 1
     assert result["comments_excluded"] == 2
 
-    record = json.loads((tmp_path / ".metadata" / "posts" / "furry-100.json").read_text(encoding="utf-8"))
+    record = json.loads((tmp_path / ".metadata" / "posts" / "dcinside-100.json").read_text(encoding="utf-8"))
     assert [comment["no"] for comment in record["comments"]] == ["9003"]
     # 전체 댓글 수도 남은 것에 맞춘다. 3 으로 두면 뷰어가 영원히 1/3 으로 보인다.
     assert record["comment_total"] == 1
@@ -3118,7 +3118,7 @@ def test_collect_skips_comment_request_when_list_row_has_no_comments(tmp_path, m
     assert [call for call in session.calls if call["url"].endswith("/board/comment/")] == []
     assert result["comments_collected"] == 0
     # 이미지가 없어도 본문은 글 단위 기록으로 남는다.
-    record = json.loads((tmp_path / ".metadata" / "posts" / "furry-100.json").read_text(encoding="utf-8"))
+    record = json.loads((tmp_path / ".metadata" / "posts" / "dcinside-100.json").read_text(encoding="utf-8"))
     assert record["body"] == "이미지 없는 본문"
     assert record["comments"] == []
 
@@ -3147,7 +3147,7 @@ def test_collect_respects_collect_comments_false(tmp_path, monkeypatch):
     )
     assert [call for call in session.calls if call["url"].endswith("/board/comment/")] == []
     assert result["comments_collected"] == 0
-    record = json.loads((tmp_path / ".metadata" / "posts" / "furry-100.json").read_text(encoding="utf-8"))
+    record = json.loads((tmp_path / ".metadata" / "posts" / "dcinside-100.json").read_text(encoding="utf-8"))
     # 끈 항목은 빈 값이 아니라 키 자체가 없다 — "수집했는데 비어 있었다"와 구분한다.
     assert "comments" not in record
     assert "comment_total" not in record
@@ -3240,7 +3240,7 @@ def test_collect_respects_collect_body_and_metrics_false(tmp_path, monkeypatch):
     assert result["posts_written"] == 1
     # 댓글은 켜 둔 그대로다. 본문·지표를 꺼도 댓글 요청은 보낸다.
     assert result["comments_collected"] == 3
-    record = json.loads((tmp_path / ".metadata" / "posts" / "furry-100.json").read_text(encoding="utf-8"))
+    record = json.loads((tmp_path / ".metadata" / "posts" / "dcinside-100.json").read_text(encoding="utf-8"))
     assert "body" not in record
     assert "views" not in record and "recommend" not in record and "dislike" not in record
     assert len(record["comments"]) == 3
@@ -3289,7 +3289,7 @@ def test_collect_post_writes_text_only_post(tmp_path, monkeypatch):
     # 게시물 단건은 목록 행이 없어 댓글 수를 모른다. 한 건뿐이므로 항상 확인한다.
     assert result["comments_collected"] == 3
     record = json.loads(
-        (tmp_path / ".metadata" / "posts" / ("furry-%s.json" % no)).read_text(encoding="utf-8")
+        (tmp_path / ".metadata" / "posts" / ("dcinside-%s.json" % no)).read_text(encoding="utf-8")
     )
     assert record["body"] == "본문만 있는 글"
     assert len(record["comments"]) == 3
