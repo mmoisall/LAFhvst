@@ -3147,7 +3147,122 @@ def test_collect_respects_collect_comments_false(tmp_path, monkeypatch):
     )
     assert [call for call in session.calls if call["url"].endswith("/board/comment/")] == []
     assert result["comments_collected"] == 0
-    assert (tmp_path / ".metadata" / "posts" / "furry-100.json").is_file()
+    record = json.loads((tmp_path / ".metadata" / "posts" / "furry-100.json").read_text(encoding="utf-8"))
+    # 끈 항목은 빈 값이 아니라 키 자체가 없다 — "수집했는데 비어 있었다"와 구분한다.
+    assert "comments" not in record
+    assert "comment_total" not in record
+    assert "본문" in record["body"]
+
+
+def test_collection_flags_read_config():
+    assert dcinside.body_enabled({}) is True
+    assert dcinside.metrics_enabled({}) is True
+    assert dcinside.body_enabled({"config": {"collect_body": False}}) is False
+    assert dcinside.metrics_enabled({"config": json.dumps({"collect_metrics": "off"})}) is False
+    # 빈 값은 예전 `collect_comments` 판정 그대로 "끄기"다(양쪽 화면이 쓰는 값도 같다).
+    assert dcinside.body_enabled({"config": {"collect_body": ""}}) is False
+    assert dcinside.metrics_enabled({"config": {"collect_metrics": "yes"}}) is True
+
+
+def test_write_post_file_omits_disabled_sections(tmp_path):
+    detail = {
+        "title": "글",
+        "posted": None,
+        "nick": "Shiron",
+        "uid": "",
+        "ip": "",
+        "body": "본문",
+        "views": 133,
+        "recommend": 7,
+        "dislike": None,
+        "attachments": [],
+        "inline": [],
+    }
+    post = {"no": "100"}
+    comments = {"total": 3, "items": [{"no": "9001"}], "excluded": 0}
+    # 남길 항목이 하나도 없으면 첨부도 없는 글은 기록을 만들지 않는다.
+    assert dcinside.write_post_file(
+        str(tmp_path),
+        "furry",
+        "/mgallery/",
+        post,
+        detail,
+        comments,
+        want_body=False,
+        want_comments=False,
+        want_metrics=False,
+    ) is None
+    path = dcinside.write_post_file(
+        str(tmp_path),
+        "furry",
+        "/mgallery/",
+        post,
+        detail,
+        comments,
+        has_media=True,
+        want_body=False,
+        want_comments=False,
+        want_metrics=False,
+    )
+    record = json.loads(open(path, encoding="utf-8").read())
+    assert "body" not in record
+    assert "comments" not in record and "comment_total" not in record
+    assert "views" not in record and "recommend" not in record and "dislike" not in record
+    # 주소·작성자·제목은 항목과 무관하게 남는다(색인과 뷰어가 쓰는 값).
+    assert record["id"] == "100"
+    assert record["title"] == "글"
+    assert record["post_url"].endswith("?id=furry&no=100")
+    assert record["author"]["name"] == "Shiron"
+
+
+def test_collect_respects_collect_body_and_metrics_false(tmp_path, monkeypatch):
+    image = b"\xff\xd8" + b"0" * 500
+    session = FakeSession(
+        [
+            ("/board/lists/", FakeResponse("https://gall.dcinside.com/mgallery/board/lists/?id=furry&page=1", text=LIST_PAGE)),
+            ("/board/view/", FakeResponse("https://gall.dcinside.com/mgallery/board/view/?id=furry&no=100", text=_view_with_tokens())),
+            ("/board/comment/", FakeResponse("https://gall.dcinside.com/board/comment/", text=COMMENT_PAYLOAD)),
+            ("download.php", FakeResponse("https://image.dcinside.com/download.php", content=image)),
+        ]
+    )
+    monkeypatch.setattr(dcinside, "build_session", lambda *args, **kwargs: session)
+    result = dcinside.collect(
+        {
+            "site": "dcinside",
+            "key": "furry",
+            "url": "https://gall.dcinside.com/mgallery/board/lists/?id=furry",
+            "config": {"collect_body": False, "collect_metrics": False},
+        },
+        str(tmp_path),
+        sleep_request=(0, 0),
+        max_pages=1,
+    )
+    assert result["posts_written"] == 1
+    # 댓글은 켜 둔 그대로다. 본문·지표를 꺼도 댓글 요청은 보낸다.
+    assert result["comments_collected"] == 3
+    record = json.loads((tmp_path / ".metadata" / "posts" / "furry-100.json").read_text(encoding="utf-8"))
+    assert "body" not in record
+    assert "views" not in record and "recommend" not in record and "dislike" not in record
+    assert len(record["comments"]) == 3
+
+
+def test_ui_saved_collect_flags_survive_key_spec_expand():
+    """설정 화면이 저장하는 config 모양이 그대로 수집기까지 간다."""
+    expanded = dcinside.expand_key_spec(
+        {
+            "site": "dcinside",
+            "key": "gallery(minor):furry",
+            "config": {"collect_body": False, "collect_comments": False, "collect_metrics": False},
+        }
+    )
+    assert expanded is not None
+    assert expanded["config"]["collect_body"] is False
+    assert expanded["config"]["collect_comments"] is False
+    assert expanded["config"]["collect_metrics"] is False
+    source = {"config": expanded["config"]}
+    assert dcinside.body_enabled(source) is False
+    assert dcinside.comments_enabled(source) is False
+    assert dcinside.metrics_enabled(source) is False
 
 
 def test_collect_post_writes_text_only_post(tmp_path, monkeypatch):

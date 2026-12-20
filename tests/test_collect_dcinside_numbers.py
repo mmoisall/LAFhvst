@@ -158,7 +158,9 @@ def test_apply_saves_image_and_post_record(monkeypatch, download_dir):
     assert record["author"]["id"] == "fer1597"
     assert record["body"] == "\uc624\ub298 \ub0b4\uac00 \uadf8\ub9b0\uac70"
     assert record["date"] == "2026-12-16T18:20:11"
-    assert record["comments"] == []
+    # 이 소스는 `collect_comments: False` 다. 댓글 키 자체가 없다(빈 목록과 구분).
+    assert "comments" not in record
+    assert "comment_total" not in record
 
 
 def test_apply_skips_number_already_downloaded(monkeypatch, download_dir):

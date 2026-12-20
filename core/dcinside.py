@@ -1265,16 +1265,41 @@ def expand_key_spec(payload, *, site=None) -> dict | None:
     }
 
 
-def comments_enabled(source) -> bool:
-    """본문·댓글까지 남길지. config `collect_comments` 가 false 일 때만 끈다.
+def _config_flag(source, name: str) -> bool:
+    """config 의 켜기/끄기 값. 설정이 없으면 켜짐으로 본다.
 
-    기본값이 켜짐인 이유는 목록 행이 이미 댓글 수를 알려주기 때문이다. 댓글이 0건인 글에는
-    요청을 하나도 더 보내지 않으므로, 켜 두어도 실제 비용은 댓글이 달린 글 수만큼이다.
+    기본을 켜짐으로 두는 이유는, 설정이 없는 기존 소스가 조용히 덜 모으기 시작하면
+    기록이 반쪽이 된 걸 나중에야 알게 되기 때문이다. 끄는 쪽은 명시적으로 적는다.
     """
-    value = source_config(source).get("collect_comments")
+    value = source_config(source).get(name)
     if value is None:
         return True
     return str(value).strip().casefold() not in ("0", "false", "no", "off", "")
+
+
+def comments_enabled(source) -> bool:
+    """댓글까지 남길지. config `collect_comments` 가 false 일 때만 끈다.
+
+    기본값이 켜짐인 이유는 목록 행이 이미 댓글 수를 알려주기 때문이다. 댓글이 0건인 글에는
+    요청을 하나도 더 보내지 않으므로, 켜 두어도 실제 비용은 댓글이 달린 글 수만큼이다.
+    이 값을 끄는 것이 세 항목 중 유일하게 요청 수를 줄인다(본문·지표는 이미 받은 게시물
+    페이지에서 읽는 값이라 요청이 늘지 않는다).
+    """
+    return _config_flag(source, "collect_comments")
+
+
+def body_enabled(source) -> bool:
+    """본문을 글 기록에 남길지. config `collect_body`."""
+    return _config_flag(source, "collect_body")
+
+
+def metrics_enabled(source) -> bool:
+    """추천·비추·조회 지표를 글 기록에 남길지. config `collect_metrics`.
+
+    끄면 글 기록에 `views`·`recommend`·`dislike` 가 없다. 색인은 이 값이 없으면 0 으로
+    보고(추천 순위에서 뒤로 밀린다), 뷰어는 지표 줄을 비워 둔다.
+    """
+    return _config_flag(source, "collect_metrics")
 
 
 def comment_exclusions(source) -> list[str]:
@@ -1836,15 +1861,22 @@ def write_post_file(
     detail: dict,
     comments: dict | None = None,
     has_media: bool = False,
+    want_body: bool = True,
+    want_comments: bool = True,
+    want_metrics: bool = True,
 ) -> str | None:
     """게시물 1건의 본문·댓글·지표를 `.metadata/posts/<갤러리>-<번호>.json` 으로 남긴다.
 
     이 파일이 게시물의 유일한 기록이다(미디어별 `.metadata/<파일명>.json` 은 쓰지 않는다).
     그래서 남길 본문·댓글이 없어도 첨부가 있는 글은 쓴다 — 지표·주소·작성자를 색인과 감사가
     이 기록에서 읽는다. 본문도 첨부도 없는 글만 건너뛴다.
+
+    `want_*` 는 소스 설정(`collect_body`·`collect_comments`·`collect_metrics`)이다. 끈 항목은
+    키 자체를 쓰지 않는다 — 빈 문자열이나 0 으로 남기면 "수집했는데 비어 있었다"와
+    "수집하지 않았다"가 구분되지 않는다.
     """
-    items = list((comments or {}).get("items") or [])
-    body = detail.get("body") or ""
+    items = list((comments or {}).get("items") or []) if want_comments else []
+    body = (detail.get("body") or "") if want_body else ""
     if not body and not items and not has_media:
         return None
     posted = detail.get("posted") or post.get("posted")
@@ -1860,20 +1892,23 @@ def write_post_file(
             "ip": detail.get("ip") or post.get("ip") or "",
         },
         "date": posted.isoformat() if posted else None,
-        "views": max(detail.get("views") or 0, post.get("views") or 0),
-        "recommend": max(detail.get("recommend") or 0, post.get("recommend") or 0),
-        # 비추천 수를 보여 주지 않는 갤러리(마이너 갤러리)는 0 이 아니라 null 로 남긴다.
-        "dislike": detail.get("dislike"),
-        "body": body,
-        "comment_total": max((comments or {}).get("total") or 0, len(items)),
-        "comments": items,
-        "collected_at": datetime.now().isoformat(timespec="seconds"),
     }
-    # 배제한 댓글이 있을 때만 남긴다. 봇이 댓글을 도배한 글에서 "왜 3개인데 40개로
-    # 보였나"를 기록만 보고 알 수 있어야 한다.
-    excluded = int((comments or {}).get("excluded") or 0)
-    if excluded:
-        record["comment_excluded"] = excluded
+    if want_metrics:
+        record["views"] = max(detail.get("views") or 0, post.get("views") or 0)
+        record["recommend"] = max(detail.get("recommend") or 0, post.get("recommend") or 0)
+        # 비추천 수를 보여 주지 않는 갤러리(마이너 갤러리)는 0 이 아니라 null 로 남긴다.
+        record["dislike"] = detail.get("dislike")
+    if want_body:
+        record["body"] = body
+    if want_comments:
+        record["comment_total"] = max((comments or {}).get("total") or 0, len(items))
+        record["comments"] = items
+        # 배제한 댓글이 있을 때만 남긴다. 봇이 댓글을 도배한 글에서 "왜 3개인데 40개로
+        # 보였나"를 기록만 보고 알 수 있어야 한다.
+        excluded = int((comments or {}).get("excluded") or 0)
+        if excluded:
+            record["comment_excluded"] = excluded
+    record["collected_at"] = datetime.now().isoformat(timespec="seconds")
     path = post_file_path(directory, board, post.get("no"))
     try:
         utils.ensure_dir(os.path.dirname(path))
@@ -1897,6 +1932,8 @@ def _collect_post_text(
     prefix: str,
     expect_comments=None,
     want_comments: bool = True,
+    want_body: bool = True,
+    want_metrics: bool = True,
     exclude_comments=None,
     sleep_request=None,
     cancelled=None,
@@ -1911,6 +1948,9 @@ def _collect_post_text(
 
     `exclude_comments` 는 댓글에서 뺄 작성자(닉네임·고정 아이디·IP) 목록이다. 요청 수는
     늘지 않는다 — 받은 댓글에서 거르기만 한다.
+
+    `want_body`·`want_metrics` 는 저장 여부만 정한다. 둘 다 게시물 페이지에서 이미 읽은
+    값이라, 꺼도 요청이 줄지 않고 글 기록에서 그 키만 빠진다.
     """
     comments = {"total": 0, "items": [], "excluded": 0, "error": ""}
     if want_comments and (expect_comments is None or _int(expect_comments) > 0):
@@ -1935,7 +1975,16 @@ def _collect_post_text(
             )
     has_media = bool(detail.get("attachments") or detail.get("inline"))
     path = write_post_file(
-        directory, board, prefix, post, detail, comments, has_media=has_media
+        directory,
+        board,
+        prefix,
+        post,
+        detail,
+        comments,
+        has_media=has_media,
+        want_body=want_body,
+        want_comments=want_comments,
+        want_metrics=want_metrics,
     )
     if path:
         result["posts_written"] = int(result.get("posts_written") or 0) + 1
@@ -2188,8 +2237,10 @@ def collect(
     # 로컬 필터(말머리·작성자). 갤러리 목록을 끝까지 훑어 과거 글을 찾을 때만 쓴다.
     filters = collection_filters(source)
     # 댓글 수집 여부. 끄면 댓글 요청을 보내지 않고 본문만 남긴다(본문은 게시물 페이지에서
-    # 이미 읽은 값이라 요청이 늘지 않는다).
+    # 이미 읽은 값이라 요청이 늘지 않는다). 본문·지표는 저장 여부만 정한다.
     want_comments = comments_enabled(source)
+    want_body = body_enabled(source)
+    want_metrics = metrics_enabled(source)
     exclude_comments = comment_exclusions(source)
     # 실행 예산(`page_budget`)이 있는 수집은 갤러리 끝까지 가는 역스캔이다. 검색 소스라도
     # 이때는 검색 목록이 아니라 갤러리 목록을 훑는다(검색은 1페이지에서 끝나고 인덱스도
@@ -2500,6 +2551,8 @@ def collect(
                 prefix=post_prefix,
                 expect_comments=post.get("comments"),
                 want_comments=want_comments,
+                want_body=want_body,
+                want_metrics=want_metrics,
                 exclude_comments=exclude_comments,
                 sleep_request=sleep_request,
                 cancelled=cancelled,
@@ -2651,6 +2704,8 @@ def collect_post(
         prefix=prefix,
         expect_comments=None,
         want_comments=comments_enabled(source),
+        want_body=body_enabled(source),
+        want_metrics=metrics_enabled(source),
         exclude_comments=comment_exclusions(source),
         retries=retries,
         timeout=timeout,

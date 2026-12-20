@@ -967,6 +967,30 @@
     }).join(", ");
   }
 
+  /** 수집 항목 config 는 켜짐이 기본이다. 값이 없으면 켜짐, 끄는 값만 꺼짐. */
+  function dcFlag(value) {
+    if (value == null) {
+      return true;
+    }
+    var text = String(value).trim().toLowerCase();
+    return text !== "" && ["0", "false", "no", "off"].indexOf(text) < 0;
+  }
+
+  /** 끈 수집 항목을 한 조각으로 — 힌트에서 "저장 안 함: 본문·댓글" 로 보여 준다. */
+  function dcOmittedLabel() {
+    var omitted = [];
+    if (!byId("entityDcBody").checked) {
+      omitted.push("본문");
+    }
+    if (!byId("entityDcComments").checked) {
+      omitted.push("댓글");
+    }
+    if (!byId("entityDcMetrics").checked) {
+      omitted.push("지표");
+    }
+    return omitted.length ? " · 저장 안 함: " + omitted.join("·") : "";
+  }
+
   /** 지금 입력값이 어떤 글을 받는지 한 줄로 — 말머리 OR 추천 하한 조합을 눈으로 확인시킨다. */
   function renderDcFilterHint() {
     var hint = byId("entityDcFilterHint");
@@ -976,8 +1000,9 @@
     var subjects = splitDcList(byId("entityDcSubjects").value);
     var excludes = splitDcList(byId("entityDcCommentExclude").value);
     var dropped = excludes.length ? " · 댓글 제외 " + excludes.join(", ") : "";
+    var stored = dcOmittedLabel();
     if (!subjects.length) {
-      hint.textContent = "말머리 필터 없음 — 갤러리 전체 글을 받습니다." + dropped;
+      hint.textContent = "말머리 필터 없음 — 갤러리 전체 글을 받습니다." + dropped + stored;
       return;
     }
     var parsed = parseDcFloors(byId("entityDcRecommend").value);
@@ -993,6 +1018,7 @@
     hint.textContent = parts.join(" · ")
       + (byId("entityDcConcept").checked ? " · 개념글만" : "")
       + dropped
+      + stored
       + (parsed.invalid.length ? " (형식을 읽지 못함: " + parsed.invalid.join(", ") + ")" : "");
   }
 
@@ -1046,6 +1072,9 @@
     byId("entityDcSubjects").value = splitDcList(config.filter_subject).join(", ");
     byId("entityDcAuthors").value = splitDcList(config.filter_author).join(", ");
     byId("entityDcCommentExclude").value = splitDcList(config.filter_comment_exclude).join(", ");
+    byId("entityDcBody").checked = dcFlag(config.collect_body);
+    byId("entityDcComments").checked = dcFlag(config.collect_comments);
+    byId("entityDcMetrics").checked = dcFlag(config.collect_metrics);
     byId("entityDcRecommend").value = formatDcFloors(config.filter_subject_recommend);
     byId("entityDcExtraPages").value = config.incremental_extra_pages == null
       ? ""
@@ -1102,6 +1131,17 @@
     } else {
       delete config.filter_comment_exclude;
     }
+    // 수집 항목: 켠 항목은 키를 지운다(설정 없음이 기본값). 끈 항목만 false 로 남기므로
+    // config 에 기본값과 같은 값이 쌓이지 않는다.
+    [["entityDcBody", "collect_body"],
+      ["entityDcComments", "collect_comments"],
+      ["entityDcMetrics", "collect_metrics"]].forEach(function (pair) {
+      if (byId(pair[0]).checked) {
+        delete config[pair[1]];
+      } else {
+        config[pair[1]] = false;
+      }
+    });
     if (Object.keys(floors).length) {
       config.filter_subject_recommend = floors;
     } else {
@@ -2499,6 +2539,12 @@
         renderDcFilterHint();
       });
     }
+    ["entityDcBody", "entityDcComments", "entityDcMetrics"].forEach(function (id) {
+      var field = byId(id);
+      if (field) {
+        field.addEventListener("change", renderDcFilterHint);
+      }
+    });
     byId("entitySave").addEventListener("click", saveEntity);
     byId("entityCollectAllBtn").addEventListener("click", collectAllNow);
     bindTagAutocomplete(byId("entityTags"));
