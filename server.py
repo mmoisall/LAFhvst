@@ -214,6 +214,8 @@ DEFAULT_SETTINGS = {
     "friendInvites": [],
     "friendPresenceEnabled": True,
     "friendAutoSync": False,
+    # 홈 '빠른 링크' 의 디스코드 참여 초대 링크.
+    "discordUrl": "https://discord.gg/atA5n2TN2P",
 }
 SETTINGS = dict(DEFAULT_SETTINGS)
 

@@ -1224,7 +1224,7 @@
       link.href = url;
       link.classList.remove("disabled");
     } else {
-      link.href = "https://discord.com";
+      link.href = "https://discord.gg/atA5n2TN2P";
     }
   }
 

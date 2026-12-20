@@ -307,3 +307,7 @@ def test_notify_recent_clear_requires_control_from_remote(local_client, remote_c
 
 def test_notify_local_is_on_by_default():
     assert server.DEFAULT_SETTINGS.get("notifyLocal") is True
+
+
+def test_discord_url_default_is_invite_link():
+    assert server.DEFAULT_SETTINGS.get("discordUrl") == "https://discord.gg/atA5n2TN2P"
