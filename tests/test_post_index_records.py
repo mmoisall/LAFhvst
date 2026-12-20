@@ -117,6 +117,77 @@ def test_media_json_still_wins_over_the_record(tmp_path):
     assert posts[0]["title"] == "미디어 JSON 제목"
 
 
+def test_record_keys_cover_the_site_filename_shapes():
+    """사이트마다 다른 파일명 꼴에서 글 번호를 뽑는다(병합 뒤 지표를 잇는 유일한 열쇠)."""
+    cases = {
+        # 꼬리 `-{n}(` 형식. `.bsky.social` 의 점에 속지 않아야 한다.
+        "2024-02-02 104926 - taracod.bsky.social - bluesky - 3kkgjjejzgz2f-1(bafkrei).jpg": "3kkgjjejzgz2f",
+        # 페이지 접미사
+        "2026-03-25 113422 - taco1704 - instagram - 3860591769310699781-1.jpg": "3860591769310699781",
+        "2012-11-22 094238 - dentyou - tumblr - 36275697530-1.jpg": "36275697530",
+        # 번호 + 제목
+        "2020-11-18 104127 - freeedon - furaffinity - 39253740 Lombax girl.jpg": "39253740",
+        # 번호만
+        "2026-10-10 150655 - woobin94 - e621 - 6769446.jpg": "6769446",
+        # 제목의 괄호 때문에 꼬리 형식이 깨진 픽시브
+        "2025-03-26 095848 - 黒狐 - pixiv - 森の気運 (ウェンティ)-0(128629782_p0).png": "128629782",
+    }
+    for name, expected in cases.items():
+        assert expected in post_index.record_keys(name), name
+
+
+def test_record_without_a_tail_format_still_feeds_the_index(tmp_path):
+    directory = tmp_path
+    _media(directory, "2026-10-10 150655 - woobin94 - e621 - 6769446.jpg")
+    _record(
+        directory,
+        {
+            "schema": post_store.SCHEMA,
+            "site": "e621",
+            "category": "e621",
+            "id": "6769446",
+            "title": "e621 제목",
+            "likes": 110,
+            "files": [{"num": 0, "url": "https://static1.e621.net/data/67/69/6769446.jpg"}],
+        },
+    )
+
+    posts = post_index.iter_source_posts(str(directory), _source(directory, site="e621"))
+
+    assert len(posts) == 1
+    assert posts[0]["post_id"] == "6769446"
+    assert posts[0]["origin"] == "metadata"
+    assert posts[0]["counts"]["likes"] == 110
+
+
+def test_carousel_filename_falls_back_to_the_moved_media_json(tmp_path):
+    """파일마다 번호가 다른 글(인스타그램 캐러셀)은 옮겨 둔 원본으로 지표를 채운다."""
+    directory = tmp_path
+    name = "2026-04-30 135027 - jaredpike.art - instagram - 3886752502335573399-1.jpg"
+    _media(directory, name)
+    _record(
+        directory,
+        {
+            "schema": post_store.SCHEMA,
+            "site": "instagram",
+            "category": "instagram",
+            "id": "3886752516931740641",
+            "likes": 4200,
+            "files": [{"num": 1, "url": ""}],
+        },
+    )
+    moved = post_store.moved_info_path(str(directory), name)
+    os.makedirs(os.path.dirname(moved), exist_ok=True)
+    with open(moved, "w", encoding="utf-8") as handle:
+        json.dump({"category": "instagram", "id": "3886752502335573399", "likes": 4200}, handle)
+
+    posts = post_index.iter_source_posts(str(directory), _source(directory, site="instagram"))
+
+    assert len(posts) == 1
+    assert posts[0]["post_id"] == "3886752502335573399"
+    assert posts[0]["counts"]["likes"] == 4200
+
+
 def test_dcinside_legacy_board_record_still_feeds_the_index(tmp_path):
     directory = tmp_path
     _media(directory, "2026-12-14 144057 - 어스름빛 - dcinside - 1001647-1(창작).png")

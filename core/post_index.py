@@ -158,6 +158,15 @@ _FILENAME_HEAD = re.compile(
     r"^(?P<date>\d{4}-\d{2}-\d{2}[ T]\d{2}:?\d{2}:?\d{2}) - (?P<rest>.+)$"
 )
 _FILENAME_TAIL = re.compile(r"(?P<post>[^-()/\\]+)-(?P<num>\d+)\((?P<inner>[^)]*)\)$")
+# 꼬리 `-{n}(` 없이 끝나는 이름의 게시물 번호. 사이트마다 꼴이 달라 단계별로 본다.
+#   `...(67789388_p0)`  괄호 안 번호(제목에 괄호가 있어 꼬리 형식이 깨진 픽시브)
+#   `...-3886752502335573399-1`  페이지 접미사
+#   `39253740 Lombax girl`  번호 + 제목(퓨라파니티)
+#   `... - 6769446`  번호만(e621)
+_INNER_ID = re.compile(r"\((\d+)(?:_p\d+)?\)$")
+_PAGE_SUFFIX = re.compile(r"-\d{1,3}$")
+_LEADING_ID = re.compile(r"^(\d{3,})(?![0-9])")
+_TRAILING_ID = re.compile(r"(?:^|[\s_-])(\d{3,})$")
 
 _URL_TEMPLATES = {
     "twitter": "https://x.com/{author}/status/{post}",
@@ -387,6 +396,42 @@ def parse_filename(name):
         "site": site.strip(),
         "post_id": post,
     }
+
+
+def record_keys(name) -> list[str]:
+    """미디어 파일명 → 글 기록을 찾을 번호 후보(우선순위 순).
+
+    gallery-dl 은 사이트마다 파일명 꼴이 다르고, ``parse_filename`` 이 번호를 못 뽑는 이름이
+    흔하다(꼬리 ``-{n}(`` 형식이 없는 인스타그램·텀블러·e621, 제목에 괄호가 있는 픽시브).
+    미디어별 JSON 을 글 기록으로 합친 뒤로는 이 후보가 없으면 그 글의 지표·주소를 잃으므로,
+    이름 구조에서 뽑을 수 있는 번호를 차례로 모은다. 실제로 쓰이는 것은 폴더에 그 번호의
+    기록이 있을 때뿐이다(호출측이 조회 결과로 거른다).
+    """
+    text = str(name or "")
+    stem = os.path.splitext(text)[0]
+    keys: list[str] = []
+
+    def add(value):
+        value = _as_text(value)
+        if len(value) >= 3 and value not in keys:
+            keys.append(value)
+
+    # 확장자를 뗀 이름을 parse_filename 에 넘기면 안 된다 — `.bsky.social` 처럼 이름 안의
+    # 점에서 다시 잘린다(splitext 는 마지막 점을 확장자로 본다).
+    add(parse_filename(text).get("post_id"))
+    inner = _INNER_ID.search(stem)
+    if inner:
+        add(inner.group(1))
+    tail = stem.rpartition(" - ")[2]
+    add(_PAGE_SUFFIX.sub("", tail))
+    add(tail)
+    leading = _LEADING_ID.match(tail)
+    if leading:
+        add(leading.group(1))
+    trailing = _TRAILING_ID.search(stem)
+    if trailing:
+        add(trailing.group(1))
+    return keys
 
 
 def _load_info(path):
@@ -647,7 +692,15 @@ def iter_source_posts(directory, source):
             info = _load_info(utils._find_info_path(directory, path))
             if info is None:
                 # 미디어별 JSON 이 없으면 글 기록에서 지표·주소를 얻는다.
-                info = _record_info(record_for(parse_filename(name).get("post_id")))
+                for key in record_keys(name):
+                    info = _record_info(record_for(key))
+                    if info is not None:
+                        break
+            if info is None:
+                # 글 번호와 파일명이 어긋나는 글(인스타그램 캐러셀처럼 파일마다 번호가
+                # 다른 경우)은 기록으로 이어 붙일 수 없다. 합칠 때 옮겨 둔 원본이 있으면
+                # 그것으로 채운다 — 실패한 파일에서만 확인하므로 비용은 무시할 수 있다.
+                info = _load_info(post_store.moved_info_path(directory, name))
             entry = _post_from_media(path, rel, name, info, source)
             key = entry["post_id"]
             existing = posts.get(key)

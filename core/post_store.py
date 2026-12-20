@@ -17,6 +17,7 @@ import re
 from . import utils
 
 POST_DIRNAME = "posts"
+MOVED_DIRNAME = "_media_json"
 SCHEMA = 2
 _UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -24,6 +25,17 @@ _UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 def records_directory(directory: str) -> str:
     """글 기록 폴더(`.metadata/posts`)."""
     return os.path.join(str(directory or ""), utils.METADATA_DIRNAME, POST_DIRNAME)
+
+
+def moved_info_path(directory: str, name) -> str:
+    """합치면서 옮겨 둔 미디어별 JSON 의 경로(`.metadata/_media_json/<파일명>.json`).
+
+    글 번호와 파일명이 어긋나는 글(인스타그램 캐러셀처럼 파일마다 번호가 다르다)은
+    기록으로 이어 붙일 수 없다. 그때만 이 원본을 읽는다 — 지우지 않고 옮겨 두는 이유다.
+    """
+    return os.path.join(
+        str(directory or ""), utils.METADATA_DIRNAME, MOVED_DIRNAME, "%s.json" % str(name or "")
+    )
 
 
 def safe_part(value, limit: int = 60) -> str:
