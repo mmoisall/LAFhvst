@@ -104,3 +104,69 @@ def test_shell_cache_carries_the_new_document():
     worker = _read("sw.js")
     assert '"confirmed.html"' in worker
     assert '"js/confirmed-page.js"' in worker
+
+
+def test_confirmed_html_tabs_bulk_bar_and_versions():
+    html = _read("confirmed.html")
+    assert "css/style.css?v=134" in html
+    assert "js/db.js?v=128" in html
+    assert "js/confirmed-page.js?v=5" in html
+    assert 'data-tab="unconfirmed"' in html
+    assert 'data-tab="confirmed"' in html
+    assert 'id="confirmedBulkBar"' in html
+    assert 'id="confirmedSelectAll"' in html
+    assert 'id="confirmedSelectedCount"' in html
+    assert 'id="confirmedBulkConfirm"' in html
+    assert 'id="confirmedBulkRestore"' in html
+    assert 'id="confirmedBulkUnconfirm"' in html
+    assert 'id="confirmedBulkArchive"' in html
+
+
+def test_confirmed_script_supports_tabs_bulk_and_shortcuts():
+    script = _read("js", "confirmed-page.js")
+    # Tabs & query param
+    assert 'params.get("tab") === "confirmed"' in script
+    assert "data-source-check" in script
+    assert "data-source-confirm" in script
+    assert "data-source-status-id" in script
+    # Bulk actions
+    for fn_id in (
+        "confirmedBulkConfirm",
+        "confirmedBulkRestore",
+        "confirmedBulkUnconfirm",
+        "confirmedBulkArchive",
+    ):
+        assert fn_id in script, fn_id
+    # Keyboard shortcuts
+    assert "keydown" in script
+    assert "is-focused" in script
+    assert "scrollIntoView" in script
+    assert "ArrowDown" in script
+    assert "ArrowUp" in script
+    assert 'key === " "' in script
+    assert 'lower === "o"' in script
+    assert 'lower === "f"' in script
+    assert 'lower === "c"' in script
+    assert "isContentEditable" in script
+
+
+def test_dashboard_reports_stopped_sources_summary(local_client):
+    _stopped_source(local_client, "ended-unconf", status="ENDED")
+    _stopped_source(local_client, "deleted-unconf", status="DELETED")
+    conf_id = _stopped_source(local_client, "ended-conf", status="ENDED")
+    assert local_client.put(f"/api/sources/{conf_id}", json={"confirmed": True}).status_code == 200
+    conf_del_id = _stopped_source(local_client, "deleted-conf", status="DELETED")
+    assert local_client.put(f"/api/sources/{conf_del_id}", json={"confirmed": True}).status_code == 200
+    active_resp = local_client.post("/api/sources", json={"name": "still-active", "url": "https://example.com/active"})
+    assert active_resp.status_code == 201, active_resp.text
+
+    import server
+
+    dash = server._build_dashboard()
+    summary = dash.get("stopped_sources")
+    assert summary == {
+        "unconfirmed": 2,
+        "confirmed": 2,
+        "ended": 1,
+        "deleted": 1,
+    }, summary

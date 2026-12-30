@@ -1939,10 +1939,15 @@ def _key_variants(site, key) -> set[str]:
     return variants
 
 
-def _account_pairs(session, artist: Artist) -> set[tuple[str, str]]:
-    """작가 계정의 (site, 키 표기) 조합 — 표기가 달라도 같은 계정이면 만난다."""
+def _account_pairs(session, artist: Artist, accounts=None) -> set[tuple[str, str]]:
+    """작가 계정의 (site, 키 표기) 조합 — 표기가 달라도 같은 계정이면 만난다.
+
+    ``accounts`` 를 주면 다시 조회하지 않는다(작가를 여러 명 볼 때 N+1 을 만들지 않으려는 것).
+    """
+    if accounts is None:
+        accounts = _artist_accounts(session, artist)
     pairs: set[tuple[str, str]] = set()
-    for account in _artist_accounts(session, artist):
+    for account in accounts:
         site = site_url.normalize_site(account.site)
         pairs.update(
             (site, variant) for variant in _key_variants(site, account.account_key)
@@ -1950,12 +1955,37 @@ def _account_pairs(session, artist: Artist) -> set[tuple[str, str]]:
     return pairs
 
 
+def _accounts_by_artist(session, artist_ids=None) -> dict[int, list[ArtistAccount]]:
+    """작가 id → 계정 목록. 작가 수와 무관하게 쿼리 한 번으로 읽는다.
+
+    ``artist_ids`` 가 None 이면 전체 계정을 읽는다. 관계 컬렉션 대신 질의를 쓰는 이유는
+    ``_artist_accounts`` 와 같다(새로 add 한 행이 컬렉션에 안 보일 수 있다).
+    """
+    query = select(ArtistAccount).order_by(ArtistAccount.artist_id, ArtistAccount.id)
+    if artist_ids is not None:
+        ids = [int(value) for value in artist_ids if value is not None]
+        if not ids:
+            return {}
+        query = query.where(ArtistAccount.artist_id.in_(ids))
+    grouped: dict[int, list[ArtistAccount]] = {}
+    for account in session.execute(query).scalars().all():
+        if account.artist_id is None:
+            continue
+        grouped.setdefault(int(account.artist_id), []).append(account)
+    return grouped
+
+
 def _source_artist_map(session, targets):
-    """작가 목록 → (계정 표기 색인, 표시 이름 색인). 계정 표기가 우선이다."""
+    """작가 목록 → (계정 표기 색인, 표시 이름 색인). 계정 표기가 우선이다.
+
+    계정은 작가마다 다시 묻지 않고 한 번에 읽어 묶는다 — 작가 1,000명이면 1,000쿼리였고,
+    소스 목록(SSE 틱마다 돈다)이 그 비용을 매번 냈다.
+    """
     by_pair: dict[tuple[str, str], Artist] = {}
     by_key: dict[str, Artist] = {}
+    grouped = _accounts_by_artist(session, [getattr(artist, "id", None) for artist in targets])
     for artist in targets:
-        for pair in _account_pairs(session, artist):
+        for pair in _account_pairs(session, artist, grouped.get(artist.id, ())):
             by_pair.setdefault(pair, artist)
         by_key.setdefault(artist.dedupe_key, artist)
     return by_pair, by_key

@@ -3,19 +3,20 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>확인완료 · LAFhvst</title>
+  <title>종료·소실 소스 · LAFhvst</title>
   <link rel="icon" href="data:,">
+  <meta name="theme-color" content="#000000">
   <script>/* 테마 FOUC 방지: 첫 페인트 전에 data-theme 적용 (js/theme.js 참조) */try{var __lafTheme=localStorage.getItem("lafhvst-theme");if(__lafTheme){document.documentElement.setAttribute("data-theme",__lafTheme);}}catch(e){}</script>
-  <link rel="stylesheet" href="css/style.css?v=122">
-  <link rel="stylesheet" href="css/themes.css?v=85">
+  <link rel="stylesheet" href="css/style.css?v=134">
+  <link rel="stylesheet" href="css/themes.css?v=87">
 </head>
 <body>
   <main class="trash-page">
     <header class="trash-page-head">
       <div>
-        <h1>확인완료</h1>
-        <p class="field-help">수집이 멈춘 소스(종료·계정 소실) 중 설정에서 <b>확인</b>을 누른 것을 모아 둡니다. 확인은 소스를 지우지 않으므로 상태·수집 여부·다운로드한 파일은 그대로입니다.</p>
-        <p class="field-help">되돌리면 설정의 확인 대상으로 돌아갑니다. 휴지통으로 옮기면 백업을 만든 뒤 DB 행만 지웁니다 — 다운로드한 파일은 남고 휴지통에서 복원할 수 있습니다. 상태를 바꾸면 확인은 자동으로 풀립니다.</p>
+        <h1>종료·소실 소스</h1>
+        <p class="field-help">수집이 멈춘 소스(종료·계정 소실)를 <b>미확인</b>과 <b>확인완료</b> 탭에서 빠르게 확인·복구·정리합니다. 확인은 소스를 지우지 않으므로 상태·수집 여부·다운로드한 파일은 그대로입니다.</p>
+        <p class="field-help">되돌리면 미확인 대상으로 돌아갑니다. 휴지통으로 옮기면 백업을 만든 뒤 DB 행만 지웁니다 — 다운로드한 파일은 남고 휴지통에서 복원할 수 있습니다. 상태를 바꾸면 확인은 자동으로 풀립니다.</p>
       </div>
       <div class="trash-page-actions">
         <!-- 링크는 앱 상대(./)로 쓴다. 원격(릴레이 `/h/<host_id>/`)처럼 서브패스에
@@ -24,21 +25,41 @@
         <button class="btn primary" id="confirmedRefresh" type="button">새로고침</button>
       </div>
     </header>
+    <div class="confirmed-tabs" role="tablist" aria-label="종료·소실 소스 분류">
+      <button class="btn btn-sm active" type="button" role="tab" data-tab="unconfirmed" aria-selected="true">미확인 <span id="tabCountUnconfirmed">0</span></button>
+      <button class="btn btn-sm" type="button" role="tab" data-tab="confirmed" aria-selected="false">확인완료 <span id="tabCountConfirmed">0</span></button>
+    </div>
+    <div class="confirmed-bulk-bar" id="confirmedBulkBar">
+      <label class="confirmed-select-all">
+        <input type="checkbox" id="confirmedSelectAll">
+        <span>전체 선택</span>
+      </label>
+      <span class="muted tabular-nums" id="confirmedSelectedCount">0개 선택</span>
+      <div class="confirmed-bulk-actions" id="confirmedBulkUnconfirmed">
+        <button class="btn btn-sm primary" type="button" id="confirmedBulkConfirm" disabled>일괄 확인</button>
+        <button class="btn btn-sm" type="button" id="confirmedBulkRestore" disabled>일괄 정상 복구</button>
+      </div>
+      <div class="confirmed-bulk-actions hidden" id="confirmedBulkConfirmed">
+        <button class="btn btn-sm" type="button" id="confirmedBulkUnconfirm" disabled>일괄 되돌리기</button>
+        <button class="btn btn-sm danger" type="button" id="confirmedBulkArchive" disabled>일괄 휴지통</button>
+      </div>
+    </div>
+    <p class="field-help confirmed-shortcuts" aria-label="키보드 단축키">단축키: <kbd>J</kbd>/<kbd>K</kbd>(↑/↓) 이동 · <kbd>Space</kbd> 선택 · <kbd>O</kbd> 링크 열기 · <kbd>F</kbd> 폴더 열기 · <kbd>C</kbd> 확인/되돌리기</p>
     <p class="muted tabular-nums" id="confirmedStatus" role="status" aria-live="polite">불러오는 중…</p>
     <div class="trash-list" id="confirmedList"></div>
-    <p class="empty-tip hidden" id="confirmedEmpty">확인완료한 소스가 없습니다. 설정의 종료 소스 목록에서 <b>확인</b>을 누르면 여기로 옮겨집니다.</p>
+    <p class="empty-tip hidden" id="confirmedEmpty">미확인 종료·소실 소스가 없습니다.</p>
   </main>
 
   <script src="js/e2e.js?v=84"></script>
-  <script src="js/theme.js?v=85"></script>
+  <script src="js/theme.js?v=86"></script>
   <!-- 기기 토큰(Bearer)·E2E 봉투·401 시 페어링 화면 이동을 담당하는 공용 클라이언트.
        이 페이지는 독립 문서라 index.html 의 스크립트를 물려받지 못한다. -->
-  <script src="js/api.js?v=103"></script>
-  <script src="js/toast.js?v=1"></script>
+  <script src="js/api.js?v=107"></script>
+  <script src="js/toast.js?v=2"></script>
   <!-- 소스 주소 규칙(트위터 숫자 키 → x.com/i/user/<id>)을 세 번째로 복제하지 않으려고
        DB 목록 스크립트를 그대로 쓴다. 이 문서에는 DB 목록 DOM 이 없으므로 init 은 부르지
        않는다(js/db.js 는 로드만으로 DOM 을 건드리지 않는다). -->
-  <script src="js/db.js?v=122"></script>
-  <script src="js/confirmed-page.js?v=1"></script>
+  <script src="js/db.js?v=128"></script>
+  <script src="js/confirmed-page.js?v=5"></script>
 </body>
 </html>

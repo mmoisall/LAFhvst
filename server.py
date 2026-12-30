@@ -25,15 +25,18 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import func, select
+from starlette.middleware.gzip import GZipMiddleware
 
 import scheduler
 from core import (
     alt_paths,
     artists,
+    browse,
     browser_manager,
     browser_watcher,
     database,
     dcinside,
+    discord_report,
     dpi_relay,
     error_logger,
     favicons,
@@ -43,6 +46,7 @@ from core import (
     kde,
     metadata,
     models,
+    network_link,
     notifier,
     peer_sync,
     post_audit,
@@ -53,6 +57,7 @@ from core import (
     remote_listener,
     site_url,
     sites,
+    storage_gc,
     trash,
     updater,
     utils,
@@ -191,6 +196,15 @@ DEFAULT_SETTINGS = {
     "notifyOnPostMissing": True,
     "notifyMinIntervalSec": 60,
     "notifyLocal": True,
+    # 정기 수집 현황 보고 (Discord 웹훅 + [RESCUED] 이미지 업로드)
+    "discordReportEnabled": False,
+    "discordReportWebhookUrl": "",
+    "discordReportIntervalMinutes": 60,
+    "discordReportIncludeRescued": True,
+    "discordReportMaxRescuedImages": 4,
+    "discordReportSpoiler": True,
+    "discordReportSkipEmpty": False,
+    "discordReportLastAt": "",
     # 과거 재조회 감사(원격 소실 감지). 수집 여유분의 일부만 쓴다.
     "auditEnabled": True,
     "auditBudgetShare": 0.15,
@@ -240,8 +254,75 @@ _LOCAL_ONLY_SETTINGS = frozenset(
         "peerNodeUrl",
         "peerNodes",
         "peerAutoSync",
+        # 웹훅 URL 은 원격이 내부 네트워크로 SSRF 를 유도할 수 있는 경로다.
+        "notifyWebhookUrl",
+        "discordReportWebhookUrl",
+        # 친구 초대는 로컬에서만 발급/회수한다(시크릿·토큰·코드가 평문으로 저장된다).
+        "friendInvites",
+        # 대체경로 루트는 원격이 임의 디렉터리를 가리키게 할 수 있는 경로 설정이다.
+        "altRootDir",
+        "cmbRootDir",
     }
 )
+
+
+def _masked_settings(data: dict) -> dict:
+    """Return a copy of settings with secrets and embedded tokens redacted."""
+    payload = dict(data)
+    for key in SECRET_SETTINGS:
+        payload[key] = ""
+    if isinstance(payload.get("peerNodes"), list):
+        masked_nodes = []
+        for node in payload["peerNodes"]:
+            if isinstance(node, dict):
+                copy = dict(node)
+                if "token" in copy:
+                    copy["token"] = ""
+                masked_nodes.append(copy)
+            else:
+                masked_nodes.append(node)
+        payload["peerNodes"] = masked_nodes
+    if isinstance(payload.get("friendInvites"), list):
+        masked_invites = []
+        for inv in payload["friendInvites"]:
+            if isinstance(inv, dict):
+                copy = dict(inv)
+                for secret_field in ("secret", "token", "code"):
+                    if secret_field in copy:
+                        copy[secret_field] = ""
+                masked_invites.append(copy)
+            else:
+                masked_invites.append(inv)
+        payload["friendInvites"] = masked_invites
+    return payload
+
+
+def _preserve_peer_node_tokens(incoming: list, existing: list) -> list:
+    """마스킹된 설정 왕복 시 peerNodes 의 기존 토큰을 살린다.
+
+    `GET /api/settings` 는 node token 을 "" 로 가려 보내므로, 로컬 화면이 그 응답을
+    그대로 `POST /api/settings` 로 돌려보내도 저장된 토큰이 빈 문자열로 덮어써지지 않는다.
+    같은 id(또는 url) 의 노드가 기존에 있고 토큰이 비어 왔을 때만 기존 값을 유지한다.
+    """
+    by_id = {}
+    by_url = {}
+    for node in existing or []:
+        if not isinstance(node, dict):
+            continue
+        by_id[str(node.get("id") or "")] = node
+        by_url[str(node.get("url") or "")] = node
+    merged = []
+    for item in incoming:
+        if not isinstance(item, dict):
+            merged.append(item)
+            continue
+        node = dict(item)
+        if not str(node.get("token") or ""):
+            prior = by_id.get(str(node.get("id") or "")) or by_url.get(str(node.get("url") or ""))
+            if prior is not None and prior.get("token"):
+                node["token"] = prior["token"]
+        merged.append(node)
+    return merged
 
 _running: set[int] = set()
 _cancel_tokens: dict[int, "gdl_executor.CancelToken"] = {}
@@ -567,6 +648,12 @@ class ReactiveRulePayload(BaseModel):
     is_active: bool | None = None
 
 
+class SourceReactiveRulePayload(BaseModel):
+    keyword_pattern: list[str] | str | None = None
+    is_active: bool | None = None
+    name: str | None = None
+
+
 class WatcherTogglePayload(BaseModel):
     enabled: bool | None = None
     headless: bool | None = None
@@ -753,6 +840,11 @@ async def lifespan(_app: FastAPI):
         await asyncio.to_thread(db_maintain)
     except Exception:
         pass
+    # 썸네일 캐시 TTL/LRU 정리. 실패해도 기동은 계속.
+    try:
+        await asyncio.to_thread(storage_gc.prune_thumbnails, THUMBNAIL_DIR)
+    except Exception:
+        pass
     persisted = models.get_app_settings()
     for key in DEFAULT_SETTINGS:
         if key in persisted:
@@ -776,7 +868,7 @@ async def lifespan(_app: FastAPI):
         pass
     scheduler.start_scheduler(
         _start_collection, lambda: SETTINGS, _alt_scheduler_tick, _peer_scheduler_tick,
-        _friend_scheduler_tick, _audit_tick,
+        _friend_scheduler_tick, _audit_tick, _discord_report_tick,
     )
     # SNI 기반 차단(예: gelbooru) 우회용 로컬 릴레이. 허용 목적지가 제한돼 있고
     # 실패해도 나머지 사이트 수집에는 영향이 없다.
@@ -801,19 +893,37 @@ async def lifespan(_app: FastAPI):
         except Exception:
             pass
     if SETTINGS.get("watcherAutoStart") and browser_watcher.is_available():
-        try:
-            await browser_watcher.start(
-                headless=bool(SETTINGS.get("watcherHeadless", True)),
-                sites=list(SETTINGS.get("watcherSites") or []) or None,
-            )
-        except Exception as exc:  # pragma: no cover - 환경 의존
-            error_logger.log("ERROR", "watcher", "watcher start failed: " + str(exc), scope="watcher")
+        # 활성 반응형 규칙이 0건이면 감시 브라우저를 띄우지 않는다 (SPEC §3.3)
+        has_rules = await asyncio.to_thread(browser_watcher.has_active_rules)
+        if has_rules:
+            try:
+                await browser_watcher.start(
+                    headless=bool(SETTINGS.get("watcherHeadless", True)),
+                    sites=list(SETTINGS.get("watcherSites") or []) or None,
+                )
+            except Exception as exc:  # pragma: no cover - 환경 의존
+                error_logger.log("ERROR", "watcher", "watcher start failed: " + str(exc), scope="watcher")
     asyncio.create_task(_startup_update_check())
     if SETTINGS.get("remoteEnabled") and SETTINGS.get("remoteAutoStart"):
         asyncio.create_task(_remote_autostart())
     try:
         yield
     finally:
+        # 앱 종료 시 실행 중 수집 태스크·자식 프로세스를 정상 취소한다.
+        # _cancel_tokens: source_id → CancelToken 매핑
+        # _tasks: 백그라운드 태스크 집합
+        for token in list(_cancel_tokens.values()):
+            try:
+                token.cancel()
+            except Exception:
+                pass
+        _cancel_tokens.clear()
+        for task in list(_tasks):
+            try:
+                task.cancel()
+            except Exception:
+                pass
+        _tasks.clear()
         try:
             await _remote_stop_transport()
         except Exception:  # 종료 경로는 실패해도 계속 진행한다
@@ -824,9 +934,39 @@ async def lifespan(_app: FastAPI):
             pass
         dpi_relay.stop()
         await scheduler.stop_scheduler()
+        # 앱 종료 시 WAL 체크포인트(TRUNCATE)로 -wal 파일 회수. 실패해도 계속.
+        try:
+            await asyncio.to_thread(database.checkpoint_wal)
+        except Exception:
+            pass
 
 
 app = FastAPI(title="LAFhvst", lifespan=lifespan)
+
+
+# SSE 경로(/api/events)는 GZip이 스트리밍을 버퍼링하면 하트비트가 지연된다.
+# /api/e2e, /api/peer/file 도 바이너리 스트리밍이라 압축하면 깨진다.
+# 이 경로들은 GZip을 완전히 바이패스한다.
+_GZIP_BYPASS_PREFIXES = ("/api/events", "/api/e2e", "/api/peer/file")
+
+
+class _SafeGZipMiddleware:
+    """GZipMiddleware 를 감싸 SSE·E2E·peer/file 경로를 바이패스한다."""
+
+    def __init__(self, app):
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=1024)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            path = scope.get("path", "")
+            if any(path.startswith(prefix) for prefix in _GZIP_BYPASS_PREFIXES):
+                await self.app(scope, receive, send)
+                return
+        await self.gzip(scope, receive, send)
+
+
+app.add_middleware(_SafeGZipMiddleware)
 
 
 def _session():
@@ -841,16 +981,17 @@ def read_settings(request: Request) -> dict:
     쓰기 쪽에서도 같은 키를 버린다(왕복해도 비밀이 지워지지 않는다).
     """
     _require_scope(request, "view")
-    payload = dict(SETTINGS)
-    for key in SECRET_SETTINGS:
-        payload[key] = ""
-    return payload
+    return _masked_settings(SETTINGS)
 
 
 @app.post("/api/settings")
 def write_settings(payload: dict, request: Request) -> dict:
     _require_scope(request, "manage")
     values = {key: value for key, value in payload.items() if key not in SECRET_SETTINGS}
+    if isinstance(values.get("peerNodes"), list):
+        values["peerNodes"] = _preserve_peer_node_tokens(
+            values["peerNodes"], SETTINGS.get("peerNodes") or []
+        )
     if getattr(request.state, "remote_device", None) is not None:
         blocked = sorted(set(values) & _LOCAL_ONLY_SETTINGS)
         if blocked:
@@ -858,6 +999,8 @@ def write_settings(payload: dict, request: Request) -> dict:
                 status_code=403,
                 detail="원격에서는 바꿀 수 없는 설정입니다: " + ", ".join(blocked),
             )
+    # friendInvites is redacted on GET and managed exclusively via /api/friends/* endpoints.
+    values.pop("friendInvites", None)
     SETTINGS.update(values)
     SETTINGS["itemConfig"] = _normalize_item_config(SETTINGS.get("itemConfig"))
     SETTINGS["siteConcurrency"] = _normalize_site_concurrency(SETTINGS.get("siteConcurrency"))
@@ -874,7 +1017,7 @@ def write_settings(payload: dict, request: Request) -> dict:
                 session.close()
         except Exception:
             pass
-    return dict(SETTINGS)
+    return _masked_settings(SETTINGS)
 
 
 def _normalize_twitter_sources_worker() -> int:
@@ -921,6 +1064,9 @@ _REMOTE_PUBLIC_PATHS = {
     "/recommend",
     "/trash",
     "/confirmed",
+    "/browse",
+    "/browse/",
+    "/browse.html",
     "/manifest.webmanifest",
     "/sw.js",
     "/favicon.ico",
@@ -1176,7 +1322,7 @@ async def static_cache_control(request: Request, call_next):
     path = request.url.path
     if request.method == "GET" and (
         path.endswith(".html")
-        or path in ("/", "/recommend", "/trash", "/posts", "/confirmed")
+        or path in ("/", "/recommend", "/trash", "/posts", "/confirmed", "/browse", "/browse/")
         or path.startswith(_SHELL_CACHE_PREFIXES)
     ):
         response.headers["Cache-Control"] = "no-cache"
@@ -1698,7 +1844,11 @@ async def api_e2e(request: Request) -> Response:
         raise HTTPException(status_code=400, detail="중첩 봉투는 허용하지 않습니다.")
     if not remote_access.accept_counter(device_id, inner["counter"]):
         raise HTTPException(status_code=401, detail="재전송된 요청입니다.")
-    status, headers, payload = await _e2e_inner_request(inner)
+    try:
+        status, headers, payload = await _e2e_inner_request(inner)
+    except ValueError:
+        # 봉투 안의 method/path/header 가 HTTP/1.1 요청 형식에 어긋나면 400 으로 거부한다.
+        raise HTTPException(status_code=400, detail="잘못된 요청 형식입니다.")
     counter = _e2e_next_counter(device_id)
     envelope = remote_crypto.encode_response(
         device_id,
@@ -1793,6 +1943,81 @@ async def notify_recent_clear(request: Request) -> dict:
     """최근 알림 기록을 비운다."""
     _require_scope(request, "control")
     return {"cleared": await asyncio.to_thread(notifier.clear_recent)}
+
+
+class DiscordReportSendPayload(BaseModel):
+    since_minutes: int | None = None
+
+
+_DISCORD_REPORT_LOCK = asyncio.Lock()
+
+
+async def _discord_report_tick() -> None:
+    """정기 Discord 수집 현황 보고 틱."""
+    if _DISCORD_REPORT_LOCK.locked():
+        return
+    if not discord_report.is_report_due(SETTINGS):
+        return
+    async with _DISCORD_REPORT_LOCK:
+        if not discord_report.is_report_due(SETTINGS):
+            return
+        result = await asyncio.to_thread(
+            discord_report.send_report, settings=SETTINGS, force=False
+        )
+        sent_at = result.get("sent_at")
+        if sent_at and (result.get("ok") or result.get("skipped") == "empty"):
+            SETTINGS["discordReportLastAt"] = sent_at
+            try:
+                await asyncio.to_thread(
+                    models.update_app_settings, {"discordReportLastAt": sent_at}
+                )
+            except Exception:
+                pass
+
+
+@app.get("/api/notify/report/status")
+def notify_report_status() -> dict:
+    """정기 Discord 현황 보고 설정·상태 요약."""
+    return discord_report.report_status(SETTINGS)
+
+
+@app.get("/api/notify/report/preview")
+async def notify_report_preview(
+    since_minutes: int | None = Query(default=None, ge=1, le=10080),
+) -> dict:
+    """전송 없이 현재 시점의 Discord 현황 보고 스냅샷과 첨부 예정 목록을 미리본다."""
+    return await asyncio.to_thread(
+        discord_report.preview_report,
+        settings=SETTINGS,
+        since_minutes=since_minutes,
+    )
+
+
+@app.post("/api/notify/report/send")
+async def notify_report_send(
+    request: Request,
+    payload: DiscordReportSendPayload | None = None,
+) -> dict:
+    """Discord 수집 현황 보고를 즉시 1회 전송한다."""
+    _require_scope(request, "control")
+    since_minutes = payload.since_minutes if payload is not None else None
+    async with _DISCORD_REPORT_LOCK:
+        result = await asyncio.to_thread(
+            discord_report.send_report,
+            settings=SETTINGS,
+            force=True,
+            since_minutes=since_minutes,
+        )
+        sent_at = result.get("sent_at")
+        if sent_at and result.get("ok"):
+            SETTINGS["discordReportLastAt"] = sent_at
+            try:
+                await asyncio.to_thread(
+                    models.update_app_settings, {"discordReportLastAt": sent_at}
+                )
+            except Exception:
+                pass
+    return result
 
 
 class PairClaimPayload(BaseModel):
@@ -2032,7 +2257,9 @@ def api_update_status() -> dict:
 
 
 @app.post("/api/update/apply")
-def api_update_apply() -> dict:
+def api_update_apply(request: Request) -> dict:
+    # 앱 파일을 교체하는 작업이라 데스크톱(loopback)에서만 실행한다.
+    _require_local_client(request)
     info = _update_state.get("last") or updater.check_for_update()
     if not info.get("available"):
         raise HTTPException(status_code=400, detail="이미 최신 버전입니다.")
@@ -2235,8 +2462,28 @@ def create_folder(payload: FolderPayload) -> dict:
         session.close()
 
 
+def _require_no_remote_alt_path_change(request: Request, config) -> None:
+    """원격 기기가 대체경로(alt_paths/cmb_paths)를 바꿀 수 없게 막는다.
+
+    대체경로는 동기화가 파일을 써 넣는 경로라, 원격 설정 변경이 임의
+    디렉터리 쓰기/삭제로 이어질 수 있다. 로컬 절대경로 기능은 유지한다.
+    """
+    if getattr(request.state, "remote_device", None) is None:
+        return
+    if not isinstance(config, dict):
+        return
+    changed = [key for key in ("alt_paths", "cmb_paths") if key in config]
+    if changed:
+        raise HTTPException(
+            status_code=403,
+            detail="원격에서는 대체경로를 바꿀 수 없습니다: " + ", ".join(changed),
+        )
+
+
 @app.put("/api/folders/{folder_id}")
-def update_folder(folder_id: int, payload: FolderPayload) -> dict:
+def update_folder(folder_id: int, payload: FolderPayload, request: Request) -> dict:
+    _require_scope(request, "control")
+    _require_no_remote_alt_path_change(request, payload.config)
     session = _session()
     try:
         try:
@@ -2558,90 +2805,112 @@ async def dashboard_live() -> dict:
     return await asyncio.to_thread(_build_dashboard)
 
 
-# 실행 상태 → 타임라인 배지. 문구를 서버에서 정해 UI 와 로그가 갈라지지 않게 한다.
-_RUN_FEED = {
-    models.RUN_STATUS_OK: ("수집 완료", "ok"),
-    models.RUN_STATUS_ERROR: ("수집 실패", "danger"),
-    models.RUN_STATUS_CANCELLED: ("정지", "warn"),
-    models.RUN_STATUS_SKIPPED: ("건너뜀", "warn"),
-    models.RUN_STATUS_INCOMPLETE: ("중단", "warn"),
-}
+def _fmt_duration_ms(duration_ms) -> str:
+    """실행 소요 시간(ms)을 홈 피드용 읽기 쉬운 한국어 문자열로 변환한다."""
+    ms = int(duration_ms or 0)
+    if ms <= 0:
+        return ""
+    seconds = ms / 1000.0
+    if seconds < 10.0:
+        rounded = round(seconds, 1)
+        return ("%g초" % rounded) if rounded > 0 else ""
+    total_sec = int(round(seconds))
+    if total_sec < 60:
+        return "%d초" % total_sec
+    if total_sec < 3600:
+        mins, rem = divmod(total_sec, 60)
+        return ("%d분 %d초" % (mins, rem)) if rem else ("%d분" % mins)
+    hours, rem_mins = divmod(total_sec // 60, 60)
+    return ("%d시간 %d분" % (hours, rem_mins)) if rem_mins else ("%d시간" % hours)
 
 
 def _run_feed_text(row: dict) -> str:
     status = row.get("status")
     if status == models.RUN_STATUS_OK:
-        seconds = round((row.get("duration_ms") or 0) / 1000.0, 1)
+        duration = _fmt_duration_ms(row.get("duration_ms"))
         parts = ["신규 %d개" % int(row.get("new_files") or 0)]
         if row.get("attempts") and int(row["attempts"]) > 1:
             parts.append("시도 %d" % int(row["attempts"]))
-        if seconds:
-            parts.append("%s초" % ("%g" % seconds))
+        if duration:
+            parts.append(duration)
         return " · ".join(parts)
     return str(row.get("reason") or "")
 
 
-# 같은 게시물의 여러 장은 post_id 끝만 다르다(`...-3(127675012_p3)`).
-# 피드에 한 장씩 늘어놓으면 같은 게시물이 한 줄기를 다 차지한다.
-_MEDIA_SIBLING = re.compile(r"[-_]\d+\([0-9]+_p\d+\)$")
-_MISSING_STATE_LABEL = {
-    "suspect": "목록에서 확인 안 됨",
-    "gone": "원격에서 사라짐",
+# 감사 행은 게시물 상태를 보여 주지 않고, 해당 소스의 생애주기 상태만 표시한다.
+_SOURCE_FEED = {
+    models.SOURCE_STATUS_ACTIVE: ("정상", "ok"),
+    models.SOURCE_STATUS_ENDED: ("휴면", "warn"),
+    models.SOURCE_STATUS_DELETED: ("소실", "danger"),
 }
 
-# 홈 피드는 최근 확인분만 싣는다. 오래된 의심 건은 DB 탭의 원격 소실 목록에서 본다.
+
+def _source_feed_item(source, at, *, text="", new_files=0, site=None):
+    status = models.source_status_value(source.status)
+    kind, tone = _SOURCE_FEED.get(status, (status, ""))
+    return {
+        "at": at,
+        "kind": kind,
+        "tone": tone,
+        "source_id": source.id,
+        "source": source.name or source.key or "",
+        "site": source.site or site or "",
+        "status": status,
+        "new_files": int(new_files or 0),
+        "text": text,
+    }
+
+
+# 홈 피드는 최근 확인분만 싣는다. 소스 하나가 피드를 독점하지 않도록 소스당 한 줄만 둔다.
 MISSING_FEED_DAYS = 7
-#: 소스 하나가 피드를 독점하지 않도록 소스당 한 줄만 싣는다.
 MISSING_FEED_LIMIT = 6
-
-
-def _post_family(post_id: str | None) -> str:
-    return _MEDIA_SIBLING.sub("", post_id or "")
-
-
-def _post_label(post_id: str | None) -> str:
-    """피드 한 줄에 넣을 게시물 이름 — 파일명형 id는 업로더 뒤 구간만 남긴다."""
-    raw = _post_family(post_id)
-    tail = raw.rsplit(" - ", 1)[-1].strip() if raw else ""
-    return (tail or raw or "-")[:28]
 
 
 @app.get("/api/home/activity")
 def home_activity(limit: int = 30) -> dict:
-    """홈 타임라인 피드 — 수집 실행·원격 소실·자동 중지를 한 줄기로 합친다.
+    """홈 타임라인 피드 — 소스 상태와 수집 실행을 한 줄기로 합친다.
 
     ``gdl_error_logs`` 를 쓰지 않는 이유: SUCCESS 는 fingerprint 병합이라 소스당 1행만
     남고 ``last_at`` 만 갱신된다. 실행 단위 시계열은 ``run_history`` 에만 있다.
 
-    원격 소실·확인 항목은 ``MISSING_FEED_DAYS`` 안에 확인된 것만, 소스당 한 줄만
-    싣는다. 감사가 목록 조회에 실패하면 한 소스의 색인 전체가 같은 초에 몰려 잡혀
-    피드가 그것만으로 채워지기 때문이다(정리 기준은 ``core/post_audit`` 참고).
+    모든 행의 배지는 소스의 생애주기 상태(정상·휴면·소실)다. 수집 실행 행은
+    ``run_status`` 와 보조 텍스트로 실행 결과를 남기고, 과거 재조회 감사의 게시물
+    상태는 표시하지 않는다. 소스가 삭제돼 상태가 없는 옛 실행 행은 홈 피드에서 제외한다.
     """
     limit = max(1, min(int(limit), 200))
     session = _session()
     try:
         items = []
-        for row in models.list_runs(session, limit=limit):
-            kind, tone = _RUN_FEED.get(
-                row.get("status"), ("기록", "")
+        runs = models.list_runs(session, limit=limit)
+        source_ids = [
+            row.get("source_id") for row in runs if row.get("source_id") is not None
+        ]
+        sources = {}
+        if source_ids:
+            sources = {
+                source.id: source
+                for source in session.execute(
+                    select(models.Source).where(models.Source.id.in_(source_ids))
+                ).scalars().all()
+            }
+        for row in runs:
+            source = sources.get(row.get("source_id"))
+            if source is None:
+                continue
+            item = _source_feed_item(
+                source,
+                row.get("finished_at"),
+                text=_run_feed_text(row),
+                new_files=row.get("new_files"),
+                site=row.get("site"),
             )
-            items.append(
-                {
-                    "at": row.get("finished_at"),
-                    "kind": kind,
-                    "tone": tone,
-                    "source_id": row.get("source_id"),
-                    "source": row.get("name") or "",
-                    "site": row.get("site") or "",
-                    "status": row.get("status"),
-                    "new_files": int(row.get("new_files") or 0),
-                    "text": _run_feed_text(row),
-                }
-            )
+            item["run_status"] = row.get("status")
+            items.append(item)
         missing = (
             session.execute(
                 select(models.PostMissing)
                 .where(models.PostMissing.state.in_(("suspect", "gone")))
+                .where(models.PostMissing.source_id.is_not(None))
                 .where(
                     models.PostMissing.last_checked_at
                     >= datetime.now() - timedelta(days=MISSING_FEED_DAYS)
@@ -2652,34 +2921,20 @@ def home_activity(limit: int = 30) -> dict:
             .scalars()
             .all()
         )
-        seen_posts = set()
         seen_sources = set()
         for row in missing:
-            key = (row.site or "", _post_family(row.post_id))
-            if key in seen_posts:
+            if row.source_id in seen_sources:
                 continue
-            seen_posts.add(key)
-            # 소스 하나가 여러 게시물로 피드를 다 채우면 다른 소스의 소식이 가려진다.
-            source_key = row.source_id if row.source_id else (row.site or "")
-            if source_key in seen_sources:
+            source = session.get(models.Source, row.source_id)
+            if source is None:
                 continue
-            seen_sources.add(source_key)
+            seen_sources.add(row.source_id)
             items.append(
-                {
-                    "at": models._iso(row.last_checked_at),
-                    "kind": "원격 소실" if row.state == "gone" else "원격 확인",
-                    "tone": "warn",
-                    "source_id": row.source_id,
-                    "source": row.site or "",
-                    "site": row.site or "",
-                    "status": row.state,
-                    "new_files": 0,
-                    "text": "게시물 %s… · %s"
-                    % (
-                        _post_label(row.post_id),
-                        _MISSING_STATE_LABEL.get(row.state, row.state or ""),
-                    ),
-                }
+                _source_feed_item(
+                    source,
+                    models._iso(row.last_checked_at),
+                    site=row.site,
+                )
             )
             if len(seen_sources) >= MISSING_FEED_LIMIT:
                 break
@@ -2704,17 +2959,11 @@ def home_activity(limit: int = 30) -> dict:
         for row in stopped:
             reason = str(row.status_reason or "")[len(models.SOURCE_AUTO_STATUS_PREFIX):]
             items.append(
-                {
-                    "at": models._iso(row.status_changed_at),
-                    "kind": "자동 중지",
-                    "tone": "danger",
-                    "source_id": row.id,
-                    "source": row.name or row.key or "",
-                    "site": row.site or "",
-                    "status": models.source_status_value(row.status),
-                    "new_files": 0,
-                    "text": reason,
-                }
+                _source_feed_item(
+                    row,
+                    models._iso(row.status_changed_at),
+                    text=reason,
+                )
             )
     finally:
         session.close()
@@ -2809,8 +3058,24 @@ def _build_dashboard() -> dict:
         typical = {
             sid: models.recent_run_seconds(session, sid) for sid in sorted(_running)
         }
+        stopped_rows = session.execute(
+            select(models.Source.status, models.Source.confirmed_at).where(
+                models.Source.status.in_(models.SOURCE_STOPPED_STATUSES)
+            )
+        ).all()
     finally:
         session.close()
+
+    stopped_summary = {"unconfirmed": 0, "confirmed": 0, "ended": 0, "deleted": 0}
+    for st, conf in stopped_rows:
+        if conf is not None:
+            stopped_summary["confirmed"] += 1
+        else:
+            stopped_summary["unconfirmed"] += 1
+            if st == models.SOURCE_STATUS_ENDED:
+                stopped_summary["ended"] += 1
+            elif st == models.SOURCE_STATUS_DELETED:
+                stopped_summary["deleted"] += 1
 
     running_ids = sorted(_running)
     active_set = set(_active)
@@ -2869,6 +3134,7 @@ def _build_dashboard() -> dict:
         "site_counts": agg.get("site_counts", []),
         "running_sources": len(active_set),
         "unresolved_errors": agg.get("unresolved_errors", 0),
+        "stopped_sources": stopped_summary,
         "trend": agg.get("trend", {"daily": [], "monthly": []}),
         "profiles": agg.get("profiles", []),
         "recent_alerts": agg.get("recent_alerts", []),
@@ -2901,7 +3167,9 @@ def create_source(payload: SourcePayload) -> dict:
 
 
 @app.put("/api/sources/{source_id}")
-def update_source(source_id: int, payload: SourcePayload) -> dict:
+def update_source(source_id: int, payload: SourcePayload, request: Request) -> dict:
+    _require_scope(request, "control")
+    _require_no_remote_alt_path_change(request, payload.config)
     session = _session()
     try:
         source = models.update_source(
@@ -2988,6 +3256,19 @@ def _alt_root_dir(kind) -> str:
     return str(SETTINGS.get(key) or "").strip()
 
 
+def _cmb_hidden_rels(kind, base, source_id, context) -> set:
+    """cmb 에 내보내지 않을 파일 — 원격에서 사라진 게시물의 격리본.
+
+    ``[RESCUED]`` 격리는 하드링크라 원본 폴더에 파일이 그대로 남는다. 그래서 평탄화
+    뷰인 cmb 에는 격리한 게시물이 계속 보인다. 감사가 ``gone`` 으로 올린 파일만 빼고,
+    alt 는 원본 구조의 반영본이므로 그대로 둔다.
+    """
+    if kind != "cmb" or not base or source_id is None:
+        return set()
+    save_path, root_path = context or ("", "")
+    return post_audit.hidden_rels(base, source_id, save_path, root_path)
+
+
 def _alt_shared_targets(kind) -> set[str]:
     """여러 아이템이 함께 쓰는 대체경로 대상 폴더.
 
@@ -3067,13 +3348,19 @@ def _run_alt_sync(item_type, item_id, kind, force) -> dict:
             return {"ok": False, "error": "item not found"}
         config = item.get("config") or {}
         base = _alt_base_dir(item_type, item)
+        context = (item.get("save_path") or "", item.get("root_name") or "")
     finally:
         session.close()
 
     kinds = ["alt", "cmb"] if kind == "both" else [kind]
     results = []
     for k in kinds:
-        report = alt_paths.sync(base, config, k, force=force, root_dir=_alt_root_dir(k))
+        hidden = _cmb_hidden_rels(
+            k, base, item_id if item_type == "source" else None, context
+        )
+        report = alt_paths.sync(
+            base, config, k, force=force, root_dir=_alt_root_dir(k), skip_rels=hidden
+        )
         results.append(report)
         for err in report.get("errors", [])[:5]:
             error_logger.log(
@@ -3095,7 +3382,10 @@ def _run_alt_sync(item_type, item_id, kind, force) -> dict:
 
 
 @app.post("/api/sources/{source_id}/alt-sync")
-async def alt_sync_source(source_id: int, payload: AltSyncPayload | None = None) -> dict:
+async def alt_sync_source(
+    source_id: int, request: Request, payload: AltSyncPayload | None = None
+) -> dict:
+    _require_scope(request, "manage")
     kind = (payload.kind if payload else "both") or "both"
     result = await asyncio.to_thread(_run_alt_sync, "source", source_id, kind, True)
     if not result.get("ok"):
@@ -3104,7 +3394,10 @@ async def alt_sync_source(source_id: int, payload: AltSyncPayload | None = None)
 
 
 @app.post("/api/folders/{folder_id}/alt-sync")
-async def alt_sync_folder(folder_id: int, payload: AltSyncPayload | None = None) -> dict:
+async def alt_sync_folder(
+    folder_id: int, request: Request, payload: AltSyncPayload | None = None
+) -> dict:
+    _require_scope(request, "manage")
     kind = (payload.kind if payload else "both") or "both"
     result = await asyncio.to_thread(_run_alt_sync, "folder", folder_id, kind, True)
     if not result.get("ok"):
@@ -3125,11 +3418,13 @@ async def alt_prune_source(
             raise HTTPException(status_code=404, detail="source not found")
         config = item.get("config") or {}
         base = item.get("download_directory") or item.get("save_path")
+        context = (item.get("save_path") or "", item.get("root_name") or "")
     finally:
         session.close()
     kinds = ["alt", "cmb"] if kind == "both" else [kind]
     reports = []
     for k in kinds:
+        hidden = _cmb_hidden_rels(k, base, source_id, context)
         # 다른 아이템과 겹치는 폴더는 그 아이템 파일을 지우지 않도록 건너뛴다.
         shared = await asyncio.to_thread(_alt_shared_targets, k)
         reports.append(
@@ -3140,6 +3435,7 @@ async def alt_prune_source(
                 k,
                 root_dir=_alt_root_dir(k),
                 skip_targets=shared,
+                skip_rels=hidden,
             )
         )
     return {"ok": True, "reports": reports}
@@ -3688,9 +3984,10 @@ def reveal_folder(folder_id: int, request: Request) -> dict:
     return {"ok": True, "path": target}
 
 
-@app.post("/api/library/reveal-deleted")
-def reveal_deleted_store(request: Request) -> dict:
-    """삭제됨 격리 저장소(`[DELETED]`)를 탐색기로 연다.
+@app.post("/api/library/reveal-rescued")
+@app.post("/api/library/reveal-deleted")  # 구 경로 — 배포된 예전 프론트가 아직 부른다
+def reveal_rescued_store(request: Request) -> dict:
+    """원격 소실 보존 저장소(`[RESCUED]`)를 탐색기로 연다.
 
     격리본은 저장소 루트(`[HVST]`)의 형제라 DB 폴더 행에 없다. 그래서 폴더 공개
     API 로는 열 수 없고, 루트에서 경로를 계산한다. 아직 격리본이 없으면 가장 가까운
@@ -3702,19 +3999,71 @@ def reveal_deleted_store(request: Request) -> dict:
         root_path = models.library_root(session)
     finally:
         session.close()
-    deleted_dir = post_audit.deleted_root(root_path)
-    if deleted_dir is None:
+    rescued_dir = post_audit.rescued_root(root_path)
+    if rescued_dir is None:
         raise HTTPException(status_code=404, detail="저장소 루트를 찾을 수 없습니다.")
-    target = _resolve_reveal_target(deleted_dir)
+    target = _resolve_reveal_target(rescued_dir)
     if target is None:
         raise HTTPException(
-            status_code=404, detail="삭제됨 저장소를 찾을 수 없습니다: " + deleted_dir
+            status_code=404, detail="구조된 저장소를 찾을 수 없습니다: " + rescued_dir
         )
     try:
         _open_in_explorer(target)
     except Exception as exc:  # pragma: no cover - 환경 의존
         raise HTTPException(status_code=500, detail="탐색기를 열지 못했습니다: " + str(exc))
-    return {"ok": True, "path": target, "exists": os.path.isdir(deleted_dir)}
+    return {"ok": True, "path": target, "exists": os.path.isdir(rescued_dir)}
+
+
+@app.get("/api/remote/network-link")
+def remote_network_link(
+    request: Request,
+    kind: Literal["source", "folder", "rescued"] = Query(...),
+    id: int | None = Query(default=None),
+) -> dict:
+    """원격(또는 로컬) 클라이언트에 대상 폴더의 LAF 갤러리 네트워크 딥링크를 반환한다.
+
+    읽기 전용이며 PC 탐색기를 열지 않는다.
+    """
+    raw_path: str | None = None
+    if kind == "source":
+        if id is None:
+            raise HTTPException(status_code=422, detail="source id is required")
+        directory = _source_directory(id)
+        if directory is None:
+            raise HTTPException(status_code=404, detail="source not found")
+        raw_path = directory
+    elif kind == "folder":
+        if id is None:
+            raise HTTPException(status_code=422, detail="folder id is required")
+        session = _session()
+        try:
+            folder = models.get_folder(session, id)
+        finally:
+            session.close()
+        if folder is None:
+            raise HTTPException(status_code=404, detail="folder not found")
+        raw_path = folder.get("save_path")
+    else:
+        session = _session()
+        try:
+            root_path = models.library_root(session)
+        finally:
+            session.close()
+        raw_path = post_audit.rescued_root(root_path)
+        if raw_path is None:
+            raise HTTPException(status_code=404, detail="저장소 루트를 찾을 수 없습니다.")
+
+    target = _resolve_reveal_target(raw_path)
+    if target is None:
+        raise HTTPException(
+            status_code=404,
+            detail="저장 폴더를 찾을 수 없습니다: " + str(raw_path or ""),
+        )
+    payload = network_link.build_laf_gallery_link(
+        target,
+        request_host=request.headers.get("host"),
+    )
+    return {"ok": True, **payload}
 
 
 def _open_config_in_editor(path: str) -> None:
@@ -4055,9 +4404,9 @@ def source_images(source_id: int, limit: int = 4) -> dict:
 def source_image(
     source_id: int, index: int, request: Request, full: int = 0
 ) -> FileResponse:
-    """이미지 서빙. 로컬(loopback)이면 원본, 외부면 축소본(가능 시).
+    """이미지 서빙. full=1 이면 원본, 아니면 축소본(가능 시)을 서빙한다.
 
-    full=1 이면 클라이언트와 무관하게 항상 원본을 반환한다.
+    로컬/외부와 무관하게 썸네일을 서빙해 대역폭을 줄인다.
     """
     directory = _source_directory(source_id)
     if not directory:
@@ -4071,15 +4420,17 @@ def source_image(
     if abs_path != base and not abs_path.startswith(base + os.sep):
         raise HTTPException(status_code=403, detail="forbidden")
     media_type = mimetypes.guess_type(abs_path)[0] or "application/octet-stream"
-    client_host = request.client.host if request.client else None
-    local = utils.is_loopback(client_host)
     serve_path = abs_path
-    if not full and not local:
+    if not full:
         thumb = ensure_thumbnail(abs_path, item["mtime"])
         if thumb:
             serve_path = thumb
             media_type = "image/jpeg"
-    return FileResponse(serve_path, media_type=media_type)
+    return FileResponse(
+        serve_path,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=300"},
+    )
 
 
 @app.get("/api/sources/{source_id}/thumbnail")
@@ -4228,8 +4579,9 @@ def get_site_credentials(site: str) -> dict:
 
 
 @app.post("/api/site-credentials/{site}")
-def set_site_credentials(site: str, payload: SiteCredentialPayload) -> dict:
+def set_site_credentials(site: str, payload: SiteCredentialPayload, request: Request) -> dict:
     """사이트 자격증명을 앱 config(`data/gallery-dl.conf`)에 저장한다(빈 값 → 삭제)."""
+    _require_scope(request, "manage")
     name = (site or "").strip().lower()
     keys = gdl_executor.SITE_CREDENTIAL_KEYS.get(name)
     if not keys:
@@ -4298,7 +4650,8 @@ def get_profile(profile_id: int) -> dict:
 
 
 @app.post("/api/profiles", status_code=201)
-def create_profile(payload: ProfilePayload) -> dict:
+def create_profile(payload: ProfilePayload, request: Request) -> dict:
+    _require_scope(request, "manage")
     session = _session()
     try:
         return models.create_profile(session, payload.model_dump(exclude_unset=True))
@@ -4309,7 +4662,8 @@ def create_profile(payload: ProfilePayload) -> dict:
 
 
 @app.put("/api/profiles/{profile_id}")
-def update_profile(profile_id: int, payload: ProfilePayload) -> dict:
+def update_profile(profile_id: int, payload: ProfilePayload, request: Request) -> dict:
+    _require_scope(request, "manage")
     session = _session()
     try:
         profile = models.update_profile(
@@ -4672,7 +5026,8 @@ def reset_egress_quota(quota_id: int, request: Request) -> dict:
 
 
 @app.get("/api/reactive-rules")
-def list_reactive_rules() -> list[dict]:
+def list_reactive_rules(request: Request) -> list[dict]:
+    _require_scope(request, "view")
     session = _session()
     try:
         return models.list_reactive_rules(session)
@@ -4681,7 +5036,8 @@ def list_reactive_rules() -> list[dict]:
 
 
 @app.get("/api/reactive-rules/{rule_id}")
-def get_reactive_rule(rule_id: int) -> dict:
+def get_reactive_rule(rule_id: int, request: Request) -> dict:
+    _require_scope(request, "view")
     session = _session()
     try:
         rule = models.get_reactive_rule(session, rule_id)
@@ -4693,7 +5049,8 @@ def get_reactive_rule(rule_id: int) -> dict:
 
 
 @app.post("/api/reactive-rules", status_code=201)
-def create_reactive_rule(payload: ReactiveRulePayload) -> dict:
+def create_reactive_rule(payload: ReactiveRulePayload, request: Request) -> dict:
+    _require_scope(request, "manage")
     session = _session()
     try:
         return models.create_reactive_rule(session, payload.model_dump(exclude_unset=True))
@@ -4702,7 +5059,8 @@ def create_reactive_rule(payload: ReactiveRulePayload) -> dict:
 
 
 @app.put("/api/reactive-rules/{rule_id}")
-def update_reactive_rule(rule_id: int, payload: ReactiveRulePayload) -> dict:
+def update_reactive_rule(rule_id: int, payload: ReactiveRulePayload, request: Request) -> dict:
+    _require_scope(request, "manage")
     session = _session()
     try:
         rule = models.update_reactive_rule(
@@ -4716,7 +5074,8 @@ def update_reactive_rule(rule_id: int, payload: ReactiveRulePayload) -> dict:
 
 
 @app.delete("/api/reactive-rules/{rule_id}")
-def delete_reactive_rule(rule_id: int) -> dict:
+def delete_reactive_rule(rule_id: int, request: Request) -> dict:
+    _require_scope(request, "manage")
     session = _session()
     try:
         return {"deleted": models.delete_reactive_rule(session, rule_id)}
@@ -4724,19 +5083,77 @@ def delete_reactive_rule(rule_id: int) -> dict:
         session.close()
 
 
+@app.get("/api/sources/{source_id}/reactive-rule")
+def get_source_reactive_rule(source_id: int, request: Request) -> dict:
+    _require_scope(request, "view")
+    session = _session()
+    try:
+        source = models.get_source(session, source_id)
+        if source is None:
+            raise HTTPException(status_code=404, detail="source not found")
+        rule = models.get_reactive_rule_for_source(session, source_id)
+        return {
+            "source_id": source_id,
+            "site": source.get("site"),
+            "rule": rule,
+            "suggested_keywords": models.suggest_reactive_keywords(source),
+            "watcher_running": browser_watcher.is_running(),
+        }
+    finally:
+        session.close()
+
+
+@app.post("/api/sources/{source_id}/reactive-rule")
+def upsert_source_reactive_rule(
+    source_id: int, payload: SourceReactiveRulePayload, request: Request
+) -> dict:
+    _require_scope(request, "manage")
+    session = _session()
+    try:
+        rule = models.upsert_reactive_rule_for_source(
+            session, source_id, payload.model_dump(exclude_unset=True)
+        )
+        if rule is None:
+            raise HTTPException(status_code=404, detail="source not found")
+        return {
+            "ok": True,
+            "rule": rule,
+            "watcher_running": browser_watcher.is_running(),
+        }
+    finally:
+        session.close()
+
+
+@app.delete("/api/sources/{source_id}/reactive-rule")
+def delete_source_reactive_rule(source_id: int, request: Request) -> dict:
+    _require_scope(request, "manage")
+    session = _session()
+    try:
+        deleted = models.delete_reactive_rule_for_source(session, source_id)
+        return {"ok": True, "deleted": deleted}
+    finally:
+        session.close()
+
+
 @app.get("/api/watcher/status")
-def watcher_status() -> dict:
+def watcher_status(request: Request) -> dict:
+    _require_scope(request, "view")
     return browser_watcher.status()
 
 
 @app.get("/api/watcher/events")
-def watcher_events(since: int = 0) -> dict:
+def watcher_events(request: Request, since: int = 0) -> dict:
+    _require_scope(request, "view")
     events = browser_watcher.events_since(since)
     return {"events": events, "last": events[-1]["seq"] if events else int(since or 0)}
 
 
 @app.post("/api/watcher/toggle")
-async def watcher_toggle(payload: WatcherTogglePayload) -> dict:
+async def watcher_toggle(payload: WatcherTogglePayload, request: Request) -> dict:
+    _require_scope(request, "manage")
+    # headless=False (UI 창 띄우기)는 로컬 클라이언트만 허용 (SPEC §3.3)
+    if payload.headless is False:
+        _require_local_client(request)
     if not browser_watcher.is_available() and payload.enabled is not False:
         raise HTTPException(
             status_code=400,
@@ -6088,7 +6505,7 @@ def list_logs(
 ) -> dict:
     session = _session()
     try:
-        return models.list_logs(
+        result = models.list_logs(
             session,
             limit=limit,
             offset=offset,
@@ -6101,6 +6518,10 @@ def list_logs(
             profile_id=profile_id,
             query=q,
         )
+        items = result.get("items", [])
+        total = result.get("total", 0)
+        result["has_more"] = (offset + len(items)) < total
+        return result
     finally:
         session.close()
 
@@ -6236,6 +6657,23 @@ def prune_trash(request: Request, dry_run: bool = Query(default=False)) -> dict:
     _require_scope(request, "manage")
     result = trash.prune(dry_run=dry_run)
     return {"ok": True, "dry_run": bool(dry_run), **result}
+
+
+@app.post("/api/maintenance/prune-caches")
+def prune_caches(request: Request) -> dict:
+    """로컬 전용: 썸네일 캐시 + Chromium 브라우저 캐시 정리.
+
+    쿠키·세션·로컬 스토리지·IndexedDB·Login Data 는 절대 삭제하지 않는다.
+    """
+    _require_local_client(request)
+    thumb_result = storage_gc.prune_thumbnails(THUMBNAIL_DIR)
+    data_dir = os.path.join(utils.project_root(), "data")
+    browser_result = storage_gc.prune_browser_caches(data_dir)
+    return {
+        "ok": True,
+        "thumbnails": thumb_result,
+        "browser_caches": browser_result,
+    }
 
 
 @app.post("/api/trash/{trash_id}/restore")
@@ -6434,7 +6872,7 @@ def _post_media_entries(meta: dict) -> list[dict]:
     """게시물 하나의 미디어 rel 목록.
 
     색인은 대표 파일만 저장하므로 형제는 ``post_index.media_rels_of_post`` 가 조회 시점에
-    파일명으로 다시 묶는다. 묶인 결과가 없으면(동영상·``[DELETED]`` 이동) 대표 파일만 남는다.
+    파일명으로 다시 묶는다. 묶인 결과가 없으면(동영상·``[RESCUED]`` 이동) 대표 파일만 남는다.
     """
     representative = meta.get("media_rel")
     if not representative:
@@ -6462,14 +6900,17 @@ def _serve_post_media_file(directory: str, rel: str, request: Request, full: int
     if not os.path.isfile(abs_path):
         raise HTTPException(status_code=404, detail="media not found")
     media_type = mimetypes.guess_type(abs_path)[0] or "application/octet-stream"
-    client_host = request.client.host if request.client else None
     serve_path = abs_path
-    if not full and not utils.is_loopback(client_host):
+    if not full:
         thumb = ensure_thumbnail(abs_path, os.path.getmtime(abs_path))
         if thumb:
             serve_path = thumb
             media_type = "image/jpeg"
-    return FileResponse(serve_path, media_type=media_type)
+    return FileResponse(
+        serve_path,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=300"},
+    )
 
 
 @app.get("/api/posts/{post_row_id}/thumbnail")
@@ -6540,6 +6981,23 @@ def post_media_file(
     return _serve_post_media_file(directory, rel, request, full)
 
 
+@app.get("/api/browse/media/{post_row_id}")
+def browse_media_file(post_row_id: int, request: Request, full: int = 0) -> FileResponse:
+    """browse 용 대표 미디어를 `PostIndex.media_rel` 그대로 서빙한다.
+
+    기존 `/api/posts/{id}/media/{index}` 는 이미지 전용 grouping 을 사용하므로,
+    혼합 미디어 게시물의 대표 파일이 동영상일 때 다른 형제를 반환할 수 있다.
+    이 경로는 기존 grouping 없이 대표 파일만 서빙한다.
+    """
+    meta = _post_media_row(post_row_id)
+    source_id = meta["source_id"]
+    media_rel = meta["media_rel"]
+    directory = _source_directory(source_id) if source_id else None
+    if not directory or not media_rel:
+        raise HTTPException(status_code=404, detail="media not found")
+    return _serve_post_media_file(directory, media_rel, request, full)
+
+
 # ------------------------------------------------------------ 글 본문·댓글 뷰어
 # 수집기가 남기는 `.metadata/posts/<갤러리>-<번호>.json` 을 그대로 보여 준다. 색인
 # (post_index)은 미디어에서 파생되므로 이미지 없는 글이 빠진다 — 뷰어는 기록 파일을 쓴다.
@@ -6598,6 +7056,120 @@ def post_record_media(
     if index < 0 or index >= len(entries):
         raise HTTPException(status_code=404, detail="media not found")
     return _serve_post_media_file(target["directory"], entries[index]["rel"], request, full)
+
+
+# ------------------------------------------------------------ 독립 열람(/browse) Phase 1
+# `/posts` 뷰어와 병행 유지. Phase 1 은 dcinside 의 목록·상세만 정규화하고, 미디어 서빙은
+# 기존 `/api/post-records*/{index}` 엔드포인트를 그대로 재사용한다.
+
+@app.get("/api/browse/sites")
+def browse_sites() -> dict:
+    """열람 페이지용 사이트 목록(레이아웃·지원 여부·건수). supported 가 맨 위다."""
+    session = _session()
+    try:
+        return browse.list_sites(session)
+    finally:
+        session.close()
+
+
+@app.get("/api/browse/posts")
+def browse_posts(
+    site: str | None = None,
+    sites: str | None = None,
+    source_id: int | None = None,
+    q: str | None = None,
+    tag: str | None = None,
+    sort: str = "latest",
+    seed: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    only: str | None = None,
+) -> dict:
+    """열람 페이지용 글 목록. `tag` 는 평면 태그의 대소문자 무시 정확히 일치 필터(q 와 AND).
+
+    `site` 는 단일 사이트, `sites` 는 쉼표 구분 다중 사이트를 받는다.
+    둘 다 들어오면 합집합으로 정규화한다.
+    `seed` 는 `foryou`·`random` 정렬의 결정적 시드다. 비어 있으면 서버가 생성한다.
+    `only` 는 피드백 필터(`liked`/`bookmarked`/`hidden`)다.
+    """
+    session = _session()
+    try:
+        return browse.list_posts(
+            session,
+            site=site,
+            sites=sites,
+            source_id=source_id,
+            q=q or "",
+            tag=tag or "",
+            sort=sort,
+            seed=seed,
+            offset=max(0, int(offset)),
+            limit=max(1, min(100, int(limit))),
+            only=only,
+        )
+    finally:
+        session.close()
+
+
+@app.post("/api/browse/feedback")
+def browse_feedback(payload: dict) -> dict:
+    """게시물 피드백(좋아요·북마크·숨김)을 생성/갱신/삭제한다.
+
+    Body: `{site, post_id, source_id?, liked?, bookmarked?, hidden?, tags?}`.
+    세 플래그가 모두 false 가 되면 DB 행을 삭제한다.
+    """
+    site = str(payload.get("site") or "").strip()
+    post_id = str(payload.get("post_id") or "").strip()
+    if not site or not post_id:
+        raise HTTPException(status_code=400, detail="site와 post_id는 필수입니다")
+    source_id = payload.get("source_id")
+    if source_id is not None:
+        try:
+            source_id = int(source_id)
+        except (TypeError, ValueError):
+            source_id = None
+    tags = payload.get("tags")
+    if tags is not None and not isinstance(tags, list):
+        tags = None
+    session = _session()
+    try:
+        return browse.set_feedback(
+            session,
+            site=site,
+            post_id=post_id,
+            source_id=source_id,
+            liked=payload.get("liked"),
+            bookmarked=payload.get("bookmarked"),
+            hidden=payload.get("hidden"),
+            tags=tags,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        session.close()
+
+
+@app.get("/api/browse/taste")
+def browse_taste() -> dict:
+    """취향 학습 요약(좋아요·북마크·숨김 카운트, 상위 소스·태그·사이트)."""
+    session = _session()
+    try:
+        return browse.get_taste_summary(session)
+    finally:
+        session.close()
+
+
+@app.get("/api/browse/post/{source_id}/{post_id}")
+def browse_post(source_id: int, post_id: str) -> dict:
+    """열람 페이지용 글 1건. 미디어 URL 은 기존 `/api/post-records` 서빙을 재사용한다."""
+    session = _session()
+    try:
+        record = browse.get_post(session, source_id, post_id)
+    finally:
+        session.close()
+    if record is None:
+        raise HTTPException(status_code=404, detail="게시물 기록이 없습니다")
+    return record
 
 
 
@@ -7034,6 +7606,10 @@ async def peer_receive(
 ) -> dict:
     caller = _peer_auth(request)
     _require_permission(caller, "allow_upload")
+    if not peer_sync.is_allowed_upload_rel(rel):
+        raise HTTPException(status_code=400, detail="허용되지 않는 파일 형식입니다.")
+    if size and int(size) > peer_sync.MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="파일 크기가 제한을 초과했습니다.")
     target = await asyncio.to_thread(_peer_receive_target, site, key, rel)
     parent = os.path.dirname(target)
     if parent:
@@ -7049,6 +7625,7 @@ async def peer_receive(
             )
         start = peer_sync._seed_digest(digest, temp)
     written = start
+    too_large = False
     try:
         with open(temp, "ab" if start else "wb") as handle:
             async for chunk in request.stream():
@@ -7057,9 +7634,15 @@ async def peer_receive(
                 handle.write(chunk)
                 digest.update(chunk)
                 written += len(chunk)
+                if written > peer_sync.MAX_UPLOAD_BYTES:
+                    too_large = True
+                    break
     except Exception as exc:
         # 남은 부분은 지우지 않는다 — 다음 시도에서 이어 올린다(PART_MAX_AGE 후 정리).
         raise HTTPException(status_code=500, detail="수신 실패: %s" % exc)
+    if too_large:
+        _peer_remove_quiet(temp)
+        raise HTTPException(status_code=413, detail="파일 크기가 제한을 초과했습니다.")
     if size and int(size) != written:
         _peer_remove_quiet(temp)
         raise HTTPException(status_code=400, detail="크기 불일치(%s != %s)" % (written, size))
@@ -8511,6 +9094,18 @@ def posts_page() -> FileResponse:
     DB·홈 탭과 나란히 쓰게 한다. `/api/post-records*` 는 기존 스코프 검사를 그대로 받는다.
     """
     return FileResponse(os.path.join(FRONTEND_DIR, "posts.html"), media_type="text/html")
+
+
+@app.get("/browse")
+def browse_page() -> FileResponse:
+    """독립 열람 페이지(새 탭용 독립 문서). Phase 1 은 백엔드 API 만 제공한다."""
+    return FileResponse(os.path.join(FRONTEND_DIR, "browse.html"), media_type="text/html")
+
+
+@app.get("/browse/")
+def browse_page_slash() -> Response:
+    """끝 슬래시 경로는 상대 Location 으로 canonical 문서로 보낸다."""
+    return Response(status_code=302, headers={"Location": "../browse"})
 
 
 app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")

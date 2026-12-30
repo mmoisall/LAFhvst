@@ -1,3 +1,27 @@
+## 하이라이트 (v0.4.0)
+
+### 탐색 피드 (`/browse`)
+
+- 멀티 사이트(디시인사이드·트위터·픽시브·블루스카이·텀블러·e621 등) 게시물을 한 화면에서 훑어보는 독립 문서 `/browse`를 추가했습니다.
+- 최신순·조회·추천·댓글 외에 **추천 (For You)**·**랜덤** 피드 모드, **새로 섞기**, **안 본 글만 보기**, 좋아요·북마크·숨김 피드백과 필터(`only`)를 지원합니다.
+- 카드·게시판 레이아웃 전환, 무한 스크롤, 읽음 이력 기록을 포함합니다.
+
+### 종료·소실 소스 처리 UI 개선
+
+- 홈 빠른 처리 모달, 설정 > 종료 소스, `/confirmed` 일괄 처리 페이지의 각 행에 **소스 위치 열기**·**소스 링크 열기** 액션과 최근 수집 짤 **썸네일 미리보기**를 추가했습니다.
+
+### 저장소 정리·감사·보안·알림 확장
+
+- **저장소 정리(`core/storage_gc.py`, `tools/reclaim_library.py`)**: 오래된 캐시·파생물 정리 및 라이브러리 용량 회수 도구를 추가했습니다.
+- **디스코드 리포트(`core/discord_report.py`)** 및 **네트워크 링크(`core/network_link.py`)**: 수집 현황 리포트 전송과 원격 링크 관리를 확장했습니다.
+- **원격 소실 감사·보안**: 원격 격리 폴더를 `[RESCUED]`로 정리하고 디시인사이드 감사·수집 프로파일·E2E/미디어 인증 및 UI 성능을 보강했습니다.
+
+### English summary
+
+- **Browse feed (`/browse`)**: multi-site browsing page with `For You` and `Random` feed modes, shuffle, unseen filter, like/bookmark/hide feedback, board/card layout toggle, and infinite scroll.
+- **Ended/missing source management**: added open-folder / open-link actions and recent thumbnail previews on ended-source rows across the home quick modal, Settings, and `/confirmed`.
+- **Storage GC, Discord reports, audit & security**: added storage garbage collection (`core/storage_gc.py`, `tools/reclaim_library.py`), Discord reporting (`core/discord_report.py`), network link helpers (`core/network_link.py`), `[RESCUED]` store handling, and security/UI performance hardening.
+
 ## 하이라이트 (v0.3.1)
 
 ### 디스코드 초대 링크

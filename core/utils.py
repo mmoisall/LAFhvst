@@ -778,6 +778,11 @@ def build_download_directory(base_path: str | None, source: dict) -> str:
 
 
 def newest_file_mtime(directory: str, exclude_suffixes=(".info.json",)) -> datetime | None:
+    """디렉터리에서 가장 recente media 파일의 mtime을 로컬 naive datetime으로 반환.
+
+    DB 규약은 로컬 naive 벽시계이므로 `recent_run_at`과 같은 기준을 유지한다.
+    기존에는 aware UTC로 반환해 `resolve_date_filter`와 9시간 차이가 났다.
+    """
     if not directory or not os.path.isdir(directory):
         return None
     newest = None
@@ -801,7 +806,22 @@ def newest_file_mtime(directory: str, exclude_suffixes=(".info.json",)) -> datet
     chosen = newest if newest is not None else fallback
     if chosen is None:
         return None
-    return datetime.fromtimestamp(chosen, timezone.utc)
+    return datetime.fromtimestamp(chosen)
+
+
+def to_utc_naive(dt: datetime | None) -> datetime | None:
+    """aware/naive datetime을 UTC naive로 변환.
+
+    gallery-dl `--filter "datetime(...) <= date"`의 date는 UTC 기준이다.
+    DB의 로컬 naive 값은 로컬 시간대로 해석해 UTC로 변환하고,
+    이미 aware인 값은 UTC로 변환한 뒤 tzinfo를 제거한다.
+    """
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    # naive는 로컬 벽시계로 해석
+    return dt.astimezone().astimezone(timezone.utc).replace(tzinfo=None)
 
 
 _INFO_DATE_KEYS = (
@@ -1277,6 +1297,10 @@ def resolve_date_filter(
         return None
     if offset_hours:
         target = target - timedelta(hours=offset_hours)
+    # gallery-dl filter의 date는 UTC 기준이므로 로컬 naive/aware 값을 UTC naive로 변환
+    target = to_utc_naive(target)
+    if target is None:
+        return None
     return "%d,%d,%d,%d,%d,%d" % (
         target.year,
         target.month,

@@ -1,13 +1,13 @@
 """로컬 전용 동작(탐색기 열기)의 원격 차단 계약.
 
-`POST /api/sources/{id}/reveal`, `/api/folders/{id}/reveal`, `/api/library/reveal-deleted`
+`POST /api/sources/{id}/reveal`, `/api/folders/{id}/reveal`, `/api/library/reveal-rescued`
 는 loopback 전용이라 원격 기기에서 부르면 403 이다. 그런데 화면이 부르는 곳마다
 `window.RemoteMode.blockLocalOnly()` 로 미리 막지 않으면
 
 - 사용자에게는 실패 토스트가 뜨고,
 - 서버 로그(`gdl_error_logs`, scope=remote)에 미해결 WARN 이 쌓인다.
 
-실제로 설정 탭 '종료 소스'의 폴더 열기와 DB 탭 '🗂️ 삭제됨 저장소' 두 곳이 빠져 있었다.
+실제로 설정 탭 '종료 소스'의 폴더 열기와 DB 탭 '🗂️ 구조된 저장소' 두 곳이 빠져 있었다.
 """
 
 import os
@@ -18,7 +18,7 @@ from core import post_audit
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JS_DIR = os.path.join(ROOT, "frontend", "js")
 
-REVEAL_CALL = re.compile(r"window\.API\.(revealSource|revealFolder|revealDeletedStore|revealGalleryConfig)\(")
+REVEAL_CALL = re.compile(r"window\.API\.(revealSource|revealFolder|revealRescuedStore|revealGalleryConfig)\(")
 TOP_LEVEL_FUNCTION = "\n  function "
 
 

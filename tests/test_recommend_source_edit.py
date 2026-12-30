@@ -65,6 +65,6 @@ def test_pages_carry_the_bumped_versions():
     recommend = _read("recommend.html")
     shell = _read("index.html")
     worker = _read("sw.js")
-    assert "js/recommend.js?v=58" in recommend
-    assert "js/app.js?v=104" in shell
-    assert 'SHELL_CACHE = "lafhvst-shell-v109"' in worker
+    assert "js/recommend.js?v=59" in recommend
+    assert "js/app.js?v=108" in shell
+    assert 'SHELL_CACHE = "lafhvst-shell-v135"' in worker

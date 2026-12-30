@@ -47,6 +47,12 @@
   --surface-row-action: rgba(31, 41, 55, 0.96);
   --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.6);
   --danger-soft-text: #fecaca;
+  /* 시맨틱 소프트 글자색 — 반투명 배경(칩·배지) 위에 얹는 글자.
+     밝은 테마는 같은 계열의 진한 색으로 덮어써야 배경에 묻히지 않는다. */
+  --accent-soft-text: #fed7aa;
+  --success-soft-text: #bbf7d0;
+  --warn-soft-text: #fde68a;
+  --new-highlight-text: #fdba74;
 }
 
 /* ── light: 밝은 주간 테마 — 종이 위의 슬레이트, 채도 낮은 오렌지 액센트 ── */
@@ -112,6 +118,10 @@
   --danger-soft-strong: rgba(239, 68, 68, 0.18);
   --danger-border-strong: rgba(185, 28, 28, 0.6);
   --danger-soft-text: #b91c1c;
+  --accent-soft-text: #9a3412;
+  --success-soft-text: #166534;
+  --warn-soft-text: #854d0e;
+  --new-highlight-text: #c2410c;
   --progress-gradient: linear-gradient(90deg, #059669, #d97706, #dc2626);
   --selection-text: var(--text);
   --domain-inherited-tag: #15803d;
@@ -136,7 +146,6 @@
   --shadow-raised: 0 4px 14px rgba(15, 23, 42, 0.16);
   --shadow-chip: 0 2px 8px rgba(15, 23, 42, 0.16);
   --shadow-lightbox: 0 20px 60px rgba(15, 23, 42, 0.35);
-  --danger-soft-text: #b91c1c;
   --override-soft: rgba(2, 132, 199, 0.14);
   --override-soft-faint: rgba(2, 132, 199, 0.08);
   --override-border: rgba(2, 132, 199, 0.45);
@@ -247,7 +256,10 @@
   --shadow-raised: 0 4px 14px rgba(59, 50, 39, 0.18);
   --shadow-chip: 0 2px 8px rgba(59, 50, 39, 0.18);
   --shadow-lightbox: 0 20px 60px rgba(59, 50, 39, 0.35);
-  --danger-soft-text: #b91c1c;
+  --accent-soft-text: #92400e;
+  --success-soft-text: #3f6212;
+  --warn-soft-text: #854d0e;
+  --new-highlight-text: #9a3412;
   --override-soft: rgba(2, 132, 199, 0.12);
   --override-soft-faint: rgba(2, 132, 199, 0.07);
   --override-border: rgba(2, 132, 199, 0.40);
@@ -353,7 +365,10 @@
   --shadow-raised: 0 4px 14px rgba(0, 0, 0, 0.70);
   --shadow-chip: 0 2px 8px rgba(0, 0, 0, 0.60);
   --shadow-lightbox: 0 20px 60px rgba(0, 0, 0, 0.85);
-  --danger-soft-text: #fecaca;
+  --accent-soft-text: #fed7aa;
+  --success-soft-text: #bbf7d0;
+  --warn-soft-text: #fde68a;
+  --new-highlight-text: #fdba74;
   --override-soft: rgba(125, 211, 252, 0.18);
   --override-soft-faint: rgba(125, 211, 252, 0.10);
   --override-border: rgba(125, 211, 252, 0.45);
@@ -460,7 +475,10 @@
   --shadow-raised: 0 4px 14px rgba(5, 2, 15, 0.65);
   --shadow-chip: 0 2px 8px rgba(5, 2, 15, 0.60);
   --shadow-lightbox: 0 20px 60px rgba(5, 2, 15, 0.80), 0 0 80px rgba(168, 85, 247, 0.18);
-  --danger-soft-text: #fca5a5;
+  --accent-soft-text: #e9d5ff;
+  --success-soft-text: #bbf7d0;
+  --warn-soft-text: #fef08a;
+  --new-highlight-text: #f5d0fe;
   --override-soft: rgba(125, 211, 252, 0.20);
   --override-soft-faint: rgba(125, 211, 252, 0.10);
   --override-border: rgba(125, 211, 252, 0.55);
@@ -572,7 +590,10 @@
   --shadow-raised: 0 4px 14px rgba(0, 0, 0, 0.65);
   --shadow-chip: 0 2px 8px rgba(0, 0, 0, 0.60);
   --shadow-lightbox: 0 20px 60px rgba(0, 0, 0, 0.80), 0 0 70px rgba(74, 222, 128, 0.12);
-  --danger-soft-text: #fca5a5;
+  --accent-soft-text: #bbf7d0;
+  --success-soft-text: #bbf7d0;
+  --warn-soft-text: #fef08a;
+  --new-highlight-text: #d9f99d;
   --override-soft: rgba(74, 222, 128, 0.14);
   --override-soft-faint: rgba(74, 222, 128, 0.08);
   --override-border: rgba(74, 222, 128, 0.50);
@@ -656,6 +677,10 @@
   --danger-soft-strong: rgba(191, 97, 106, 0.22);
   --danger-border-strong: rgba(191, 97, 106, 0.65);
   --danger-soft-text: #e2b8bc;
+  --accent-soft-text: #d8dee9;
+  --success-soft-text: #c5e1a5;
+  --warn-soft-text: #ebcb8b;
+  --new-highlight-text: #88c0d0;
   --progress-gradient: linear-gradient(90deg, #a3be8c, #ebcb8b, #bf616a);
   --domain-inherited-tag: #a3be8c;
   --domain-inherited-prop: #8fbcbb;
@@ -770,6 +795,10 @@
   --danger-soft-strong: rgba(255, 85, 85, 0.22);
   --danger-border-strong: rgba(255, 85, 85, 0.65);
   --danger-soft-text: #ffb3b3;
+  --accent-soft-text: #e9d5ff;
+  --success-soft-text: #d1fae5;
+  --warn-soft-text: #fef9c3;
+  --new-highlight-text: #fbcfe8;
   --progress-gradient: linear-gradient(90deg, #50fa7b, #f1fa8c, #ff5555);
   --domain-inherited-tag: #50fa7b;
   --domain-inherited-prop: #8be9fd;
@@ -884,6 +913,10 @@
   --danger-soft-strong: rgba(251, 73, 52, 0.22);
   --danger-border-strong: rgba(251, 73, 52, 0.65);
   --danger-soft-text: #fdada4;
+  --accent-soft-text: #fef08a;
+  --success-soft-text: #d9f99d;
+  --warn-soft-text: #fed7aa;
+  --new-highlight-text: #fef08a;
   --progress-gradient: linear-gradient(90deg, #b8bb26, #fe8019, #fb4934);
   --domain-inherited-tag: #b8bb26;
   --domain-inherited-prop: #8ec07c;
@@ -998,6 +1031,10 @@
   --danger-soft-strong: rgba(251, 113, 133, 0.22);
   --danger-border-strong: rgba(251, 113, 133, 0.65);
   --danger-soft-text: #fdbfc8;
+  --accent-soft-text: #bae6fd;
+  --success-soft-text: #a7f3d0;
+  --warn-soft-text: #fef08a;
+  --new-highlight-text: #7dd3fc;
   --progress-gradient: linear-gradient(90deg, #34d399, #fbbf24, #fb7185);
   --domain-inherited-tag: #34d399;
   --domain-inherited-prop: #5eead4;
@@ -1112,6 +1149,10 @@
   --danger-soft-strong: rgba(190, 18, 60, 0.18);
   --danger-border-strong: rgba(190, 18, 60, 0.6);
   --danger-soft-text: #55081b;
+  --accent-soft-text: #9d174d;
+  --success-soft-text: #166534;
+  --warn-soft-text: #854d0e;
+  --new-highlight-text: #be185d;
   --progress-gradient: linear-gradient(90deg, #16a34a, #a16207, #be123c);
   --domain-inherited-tag: #15803d;
   --domain-inherited-prop: #0f766e;
@@ -1226,6 +1267,10 @@
   --danger-soft-strong: rgba(192, 41, 47, 0.18);
   --danger-border-strong: rgba(192, 41, 47, 0.6);
   --danger-soft-text: #561215;
+  --accent-soft-text: #0b5c8a;
+  --success-soft-text: #566600;
+  --warn-soft-text: #854d0e;
+  --new-highlight-text: #0b5c8a;
   --progress-gradient: linear-gradient(90deg, #6a7d00, #a16207, #c0292f);
   --domain-inherited-tag: #6a7d00;
   --domain-inherited-prop: #0e857a;

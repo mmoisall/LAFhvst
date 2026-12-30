@@ -165,13 +165,16 @@
     colOrder: DEFAULT_ORDER.slice(),
     colVis: {},
     colWidths: {},
-    // source_id -> 원격 소실(suspect+gone) 건수. `/api/agent/audit` 한 번으로 채운다.
+    // source_id -> 구조(suspect+gone) 건수. `/api/agent/audit` 한 번으로 채운다.
     missingCounts: {},
     missingItems: {},
     missingLoading: false,
     // 태그 facet. include 는 모두 있어야 하고(AND), exclude 는 하나라도 있으면 뺀다.
     // 이름·메모까지 걸리는 검색창과 달리 effective_tags(상속 포함)의 정확 일치다.
-    tagFilter: { include: [], exclude: [] }
+    tagFilter: { include: [], exclude: [] },
+    // 미확인 종료·소실 소스 평면 필터(전체 폴더 대상).
+    stoppedOnly: false,
+    allStoppedSources: []
   };
 
   COLUMNS.forEach(function (column) { state.colWidths[column.key] = column.width; });
@@ -400,6 +403,12 @@
       .replace(/'/g, "&#39;");
   }
 
+  // Only http(s) links become anchors — a record's post_url/url is external data.
+  function safeUrl(value) {
+    var url = String(value || "").trim();
+    return /^https?:\/\//i.test(url) ? url : "";
+  }
+
   function fmtDate(value) {
     if (!value) {
       return "-";
@@ -462,14 +471,14 @@
     return ' title="확인완료 — 설정의 종료 소스 목록에서 확인완료로 옮긴 소스입니다(수집은 그대로 중단)"';
   }
 
-  // 감사(core/post_audit)가 감지한 "원격 소실" 건수. 삭제가 아니라 원격 목록에서
-  // 사라졌다는 뜻이므로 문구도 "원격 소실"로 쓴다(비공개·밴과 구분할 수 없다).
+  // 감사(core/post_audit)가 감지한 "구조" 건수. 삭제가 아니라 원격 목록에서
+  // 사라졌다는 뜻이므로 문구도 "구조"로 쓴다(비공개·밴과 구분할 수 없다).
   function missingBadge(item) {
     if (item.type !== "source") return "";
     var count = Number(state.missingCounts[item.id] || 0);
     if (!count) return "";
     return '<button type="button" class="status-badge status-missing" data-missing-source="' +
-      escapeHtml(item.id) + '" title="원격 목록에서 사라진 게시물 보기">원격 소실 ' +
+      escapeHtml(item.id) + '" title="원격 목록에서 사라진 게시물 보기">구조 ' +
       escapeHtml(count) + "</button>";
   }
 
@@ -489,7 +498,7 @@
 
   var MISSING_STATE_LABEL = {
     suspect: { label: "의심", cls: "status-idle" },
-    gone: { label: "원격 소실", cls: "status-error" },
+    gone: { label: "구조", cls: "status-error" },
     restored: { label: "복구", cls: "status-done" },
     ignored: { label: "무시", cls: "status-idle" }
   };
@@ -502,8 +511,9 @@
   function missingRowHtml(item) {
     var meta = MISSING_STATE_LABEL[item.state] || { label: item.state, cls: "status-idle" };
     var posted = item.posted_at ? item.posted_at.replace("T", " ").slice(0, 16) : "";
-    var link = item.post_url
-      ? '<a href="' + escapeHtml(item.post_url) + '" target="_blank" rel="noreferrer">' +
+    var postUrl = safeUrl(item.post_url);
+    var link = postUrl
+      ? '<a href="' + escapeHtml(postUrl) + '" target="_blank" rel="noreferrer">' +
         escapeHtml(item.post_id) + "</a>"
       : escapeHtml(item.post_id);
     var archived = item.archived_rel
@@ -528,10 +538,10 @@
     host.id = "auditDialog";
     host.className = "audit-backdrop";
     host.innerHTML = '<div class="audit-panel">' +
-      '<header><strong>원격 소실</strong>' +
+      '<header><strong>구조</strong>' +
       '<button type="button" class="link-btn" data-close-audit="1">닫기</button></header>' +
       '<p class="muted">원격 목록에서 사라진 게시물입니다. 삭제·비공개·태그 이탈을 구분할 수 ' +
-      '없으므로 "원격 소실"로 표시합니다. 로컬 파일은 지우지 않고 [DELETED] 폴더에 ' +
+      '없으므로 "구조"로 표시합니다. 로컬 파일은 지우지 않고 [RESCUED] 폴더에 ' +
       '하드링크로 보관합니다.</p>' +
       '<ul class="audit-list"><li class="muted">불러오는 중…</li></ul>' +
       "</div>";
@@ -544,7 +554,7 @@
       });
       list.innerHTML = rows.length
         ? rows.map(missingRowHtml).join("")
-        : '<li class="muted">원격 소실 항목이 없습니다.</li>';
+        : '<li class="muted">구조 항목이 없습니다.</li>';
     }).catch(function (error) {
       var list = host.querySelector(".audit-list");
       if (list) list.innerHTML = '<li class="muted">' + escapeHtml(error.message || "조회 실패") + "</li>";
@@ -614,9 +624,45 @@
     write(LS.keepTop, state.keepTop ? "true" : "false");
   }
 
+  function isUnconfirmedStopped(item) {
+    return Boolean(item && (item.status === "ENDED" || item.status === "DELETED") && !item.confirmed_at);
+  }
+
+  function updateStoppedFilterChip() {
+    var btn = byId("dbStoppedFilterBtn");
+    var countEl = byId("dbStoppedFilterCount");
+    var count = state.allStoppedSources.length;
+    if (countEl) {
+      countEl.textContent = String(count);
+    }
+    if (!btn) {
+      return;
+    }
+    btn.classList.toggle("hidden", count === 0 && !state.stoppedOnly);
+    btn.classList.toggle("is-active", state.stoppedOnly);
+    btn.setAttribute("aria-pressed", state.stoppedOnly ? "true" : "false");
+  }
+
+  function loadStoppedCount(shouldRender) {
+    if (!window.API || !window.API.getSources) {
+      return Promise.resolve();
+    }
+    return window.API.getSources().then(function (sources) {
+      state.allStoppedSources = (sources || []).filter(isUnconfirmedStopped).map(function (item) {
+        return Object.assign({}, item, { type: "source" });
+      });
+      updateStoppedFilterChip();
+      if (shouldRender) {
+        render();
+      }
+    }).catch(function () {});
+  }
+
   function visibleItems() {
     var query = (byId("dbSearchInput").value || "").trim().toLowerCase();
-    var merged = state.folders.concat(state.sources);
+    var merged = state.stoppedOnly
+      ? state.allStoppedSources.slice()
+      : state.folders.concat(state.sources);
     if (state.tagFilter.include.length || state.tagFilter.exclude.length) {
       merged = merged.filter(matchesTagFilter);
     }
@@ -805,13 +851,17 @@
             '</span><span class="count-badge">' + count + "</span></div></td>";
         }
         var label = item.name || item.url || "(이름 없음)";
+        var sourceLink = safeUrl(sourceUrl(item));
+        var nameHtml = sourceLink
+          ? '<a class="source-link" href="' + escapeHtml(sourceLink) +
+            '" target="_blank" rel="noreferrer"' +
+            ((item.site || "").toLowerCase() === "twitter" || (item.site || "").toLowerCase() === "x"
+              ? ' data-source-id="' + item.id + '" data-current-key="' +
+                escapeHtml(item.key || "") + '" data-refresh-twitter="1"' : "") +
+            ">" + escapeHtml(label) + "</a>"
+          : '<span class="source-link">' + escapeHtml(label) + "</span>";
         return '<td class="col-name"><div class="cell-name">' + siteChipHtml(item.site, item.url) +
-          '<a class="source-link" href="' + escapeHtml(sourceUrl(item)) +
-          '" target="_blank" rel="noreferrer"' +
-          ((item.site || "").toLowerCase() === "twitter" || (item.site || "").toLowerCase() === "x"
-            ? ' data-source-id="' + item.id + '" data-current-key="' +
-              escapeHtml(item.key || "") + '" data-refresh-twitter="1"' : "") +
-          ">" + escapeHtml(label) + "</a></div></td>";
+          nameHtml + "</div></td>";
       }
       case "site":
         // 사이트는 이름만 두면 어느 사이트인지 매번 읽어야 한다 — 아이콘 + 이름.
@@ -875,6 +925,12 @@
     html += '<button class="btn btn-sm" type="button" data-action="reveal" ' +
       'title="저장 위치 열기 (탐색기)" aria-label="저장 위치 열기">' +
       (item.type === "folder" ? "🗂️" : "📂") + "</button>";
+    if (state.stoppedOnly && item.type === "source") {
+      html += '<span class="db-inline-stopped-actions">' +
+        '<button class="btn btn-sm" type="button" data-quick-confirm="' + escapeHtml(item.id) + '" title="확인완료로 옮기기">확인</button>' +
+        '<button class="btn btn-sm primary" type="button" data-quick-restore="' + escapeHtml(item.id) + '" title="정상(ACTIVE)으로 복구">정상 복구</button>' +
+        "</span>";
+    }
     return html;
   }
 
@@ -1009,6 +1065,19 @@
   var thumbObserver = null;
   var thumbData = {};
 
+  // 썸네일/미디어 목록 캐시 상한. 폴더를 오래 오가면 키가 무한히 쌓여(소스 수 × 파일 수)
+  // 세션이 길어질수록 메모리를 먹었다. 넘치면 가장 먼저 들어온 키부터 버린다(FIFO).
+  var CACHE_LIMIT = 300;
+
+  function cacheStore(cache, key, value) {
+    cache[key] = value;
+    var keys = Object.keys(cache);
+    var overflow = keys.length - CACHE_LIMIT;
+    for (var i = 0; i < overflow; i += 1) {
+      delete cache[keys[i]];
+    }
+  }
+
   function thumbCacheKey(id, item) {
     return id + ":" + (item ? (item.recent_file_mtime || item.recent_run_at || "") : "");
   }
@@ -1054,7 +1123,7 @@
     }
     window.API.getSourceImages(id, limit).then(function (result) {
       var images = (result && result.images) || [];
-      thumbData[key] = images;
+      cacheStore(thumbData, key, images);
       renderThumbNode(node, images, limit);
     }).catch(function () {});
   }
@@ -1081,7 +1150,7 @@
           sourceId: id
         };
       });
-      sourceMediaCache[key] = list;
+      cacheStore(sourceMediaCache, key, list);
       return list;
     }).catch(function () {
       return [];
@@ -1132,13 +1201,16 @@
     if (!src) {
       return null;
     }
+    // 게시물 링크도 외부 데이터다. http(s) 가 아니면 링크를 비운다(테스트가 이 함수만
+    // 떼어내 실행하므로 safeUrl 을 부르지 않고 같은 규칙을 여기 적는다).
+    var postUrl = String(item.postUrl || "").trim();
     return {
       src: src,
       full: item.full || src + (src.indexOf("?") >= 0 ? "&" : "?") + "full=1",
       site: item.site || "",
       uploader: item.uploader || "",
       when: item.when || "",
-      postUrl: item.postUrl || "",
+      postUrl: /^https?:\/\//i.test(postUrl) ? postUrl : "",
       sourceId: item.sourceId || null,
       group: item.group == null ? "" : String(item.group),
       more: !!item.more,
@@ -1941,7 +2013,10 @@
   function itemByKey(key) {
     var parts = key.split(":");
     var id = parseInt(parts[1], 10);
-    return (parts[0] === "folder" ? state.folders : state.sources).filter(function (item) {
+    var pool = parts[0] === "folder"
+      ? state.folders
+      : (state.stoppedOnly ? state.allStoppedSources.concat(state.sources) : state.sources);
+    return pool.filter(function (item) {
       return item.id === id;
     })[0] || null;
   }
@@ -1959,11 +2034,17 @@
   }
 
   function updateStatusBar() {
+    if (state.stoppedOnly) {
+      byId("dbStatusCounts").textContent = "미확인 종료·소실 " + visibleItems().length + "건";
+      updateStoppedFilterChip();
+      return;
+    }
     var text = "폴더 " + state.folders.length + " · 소스 " + state.sources.length;
     if (state.tagFilter.include.length || state.tagFilter.exclude.length) {
       text += " · 표시 " + visibleItems().length;
     }
     byId("dbStatusCounts").textContent = text;
+    updateStoppedFilterChip();
   }
 
   function setLoading() {
@@ -2026,7 +2107,10 @@
   // 저장 위치를 탐색기로 연다(로컬 접속 전용 엔드포인트). 응답 전 재클릭을 막고,
   // 실패는 토스트로 알린 뒤 버튼을 되돌린다(행은 다시 그리지 않는다).
   function revealItemLocation(item, button) {
-    if (window.RemoteMode && window.RemoteMode.blockLocalOnly()) {
+    var kind = item.type === "folder" ? "folder" : "source";
+    if (window.RemoteMode && (window.RemoteMode.handleReveal
+      ? window.RemoteMode.handleReveal(kind, item.id)
+      : window.RemoteMode.blockLocalOnly())) {
       return;
     }
     var call = item.type === "folder" ? window.API.revealFolder : window.API.revealSource;
@@ -2043,74 +2127,162 @@
     });
   }
 
+  // 행·버튼·태그칩마다 리스너를 붙이면 render() 한 번에 (행 수 × 버튼/태그 수) 만큼
+  // 새로 만들어졌다가 innerHTML 교체와 함께 버려진다. 목록 컨테이너(#itemTable tbody /
+  // #dbAltView)에 한 번만 붙이고, 이벤트 대상에서 행을 찾아 처리한다(이벤트 위임).
+  var itemDelegationBound = false;
+
+  function itemRowAt(event) {
+    var target = event.target;
+    if (!target || !target.closest) {
+      return null;
+    }
+    return target.closest(".db-item");
+  }
+
+  function onItemDblClick(event) {
+    var row = itemRowAt(event);
+    if (!row) {
+      return;
+    }
+    // 터치에서는 더블탭이 dblclick 을 합성하므로 무시 (탭 진입·행 메뉴로 처리)
+    // 판정은 능력(touchMode)이 아니라 "마지막으로 쓴 입력기" 기준이다
+    if (lastPointerType !== "mouse") {
+      return;
+    }
+    if (event.target.closest("a, button")) {
+      return;
+    }
+    if (state.selectionMode) {
+      return;
+    }
+    // 이름 한 번 누르기로 이미 진입했다면(같은 더블클릭의 두 번째 클릭) 다시 열지 않는다
+    if (Date.now() < folderTapGuardUntil) {
+      return;
+    }
+    openRow(row);
+  }
+
+  function onItemClick(event) {
+    var row = itemRowAt(event);
+    if (!row) {
+      return;
+    }
+    var target = event.target;
+    var quickConfirm = target.closest("button[data-quick-confirm]");
+    if (quickConfirm) {
+      event.stopPropagation();
+      var confirmId = quickConfirm.getAttribute("data-quick-confirm");
+      quickConfirm.disabled = true;
+      window.API.updateSource(confirmId, { confirmed: true }).then(function () {
+        showToast("확인완료로 옮겼습니다.", "success");
+        loadStoppedCount(true);
+        if (window.SettingsTools && window.SettingsTools.refreshSourceStatuses) {
+          window.SettingsTools.refreshSourceStatuses();
+        }
+        if (window.Home && window.Home.refreshLive) {
+          window.Home.refreshLive();
+        } else if (window.Home && window.Home.refresh) {
+          window.Home.refresh();
+        }
+      }).catch(function (error) {
+        quickConfirm.disabled = false;
+        showToast((error && error.message) || "확인완료로 옮기지 못했습니다.", "error");
+      });
+      return;
+    }
+    var quickRestore = target.closest("button[data-quick-restore]");
+    if (quickRestore) {
+      event.stopPropagation();
+      var restoreId = quickRestore.getAttribute("data-quick-restore");
+      quickRestore.disabled = true;
+      window.API.updateSource(restoreId, { status: "ACTIVE" }).then(function () {
+        showToast("정상(ACTIVE)으로 복구했습니다.", "success");
+        loadStoppedCount(true);
+        if (window.SettingsTools && window.SettingsTools.refreshSourceStatuses) {
+          window.SettingsTools.refreshSourceStatuses();
+        }
+        if (window.Home && window.Home.refreshLive) {
+          window.Home.refreshLive();
+        } else if (window.Home && window.Home.refresh) {
+          window.Home.refresh();
+        }
+      }).catch(function (error) {
+        quickRestore.disabled = false;
+        showToast((error && error.message) || "복구하지 못했습니다.", "error");
+      });
+      return;
+    }
+    // 행 안의 버튼·태그칩은 행 클릭으로 번지지 않는다(예전에는 각 요소의 stopPropagation 이 막았다).
+    var button = target.closest("button[data-action]");
+    if (button) {
+      event.stopPropagation();
+      // 버튼을 띄운 탭의 호환 click 이면 실행하지 않는다(새 제스처가 시작되면 pointerdown 이 지운다).
+      if (row._revealAt && Date.now() - row._revealAt < REVEAL_GHOST_GUARD_MS) {
+        row._revealAt = 0;
+        return;
+      }
+      activateRowAction(row, button);
+      return;
+    }
+    var chip = target.closest(".tag-chip");
+    if (chip) {
+      event.stopPropagation();
+      // 예전에는 검색창에 태그 이름을 넣었다. 그 방식은 부분 일치라 "kr" 이 이름·메모
+      // 까지 걸리고 두 태그를 함께 좁힐 수 없다 — 태그 facet 으로 바꾼다.
+      toggleTagFilter(chip.dataset.tag, event.altKey || event.shiftKey);
+      return;
+    }
+    if (target.closest("a, button, input, select, textarea, .tag-chip")) {
+      return;
+    }
+    if (row.dataset.longPressed === "1") {
+      row.dataset.longPressed = "";
+      return;
+    }
+    if (!state.selectionMode) {
+      // 폴더 이름은 터치에서 한 번 탭하면 바로 진입한다(더블탭 → 컨텍스트 메뉴 → '폴더 열기' 2단계 제거).
+      // 마우스는 기존 그대로: 한 번 클릭은 무시하고 더블클릭으로 진입한다.
+      // 터치는 pointerup 에서 먼저 처리하므로 여기서는 중복 진입만 막는다.
+      if (row.dataset.type === "folder" && lastPointerType !== "mouse" && !dragActive &&
+          Date.now() >= folderTapGuardUntil && target.closest(ROW_TAP_OPEN_TARGETS)) {
+        event.preventDefault();
+        folderTapGuardUntil = Date.now() + 350;
+        openRow(row);
+      }
+      return;
+    }
+    var item = itemByKey(row.dataset.key);
+    if (item) {
+      selectItem(item, !state.selection[itemKey(item)]);
+    }
+  }
+
+  // init() 에서 1회만 붙인다. 컨테이너는 render() 가 innerHTML 만 갈아 끼우므로 살아남는다.
+  function bindItemDelegation() {
+    if (itemDelegationBound) {
+      return;
+    }
+    var boxes = [document.querySelector("#itemTable tbody"), byId("dbAltView")];
+    var bound = 0;
+    boxes.forEach(function (box) {
+      if (!box) {
+        return;
+      }
+      box.addEventListener("click", onItemClick);
+      box.addEventListener("dblclick", onItemDblClick);
+      bound += 1;
+    });
+    itemDelegationBound = bound > 0;
+  }
+
+  // click/dblclick/contextmenu 는 bindItemDelegation() 이 컨테이너에서 받는다. 여기서는
+  // 행마다 상태(눌린 좌표·탭 시각)를 들고 있는 포인터만 행 단위로 붙인다.
   function bindRowEvents() {
     Array.prototype.forEach.call(document.querySelectorAll(".db-item"), function (row) {
-      row.addEventListener("dblclick", function (event) {
-        // 터치에서는 더블탭이 dblclick 을 합성하므로 무시 (탭 진입·행 메뉴로 처리)
-        // 판정은 능력(touchMode)이 아니라 "마지막으로 쓴 입력기" 기준이다
-        if (lastPointerType !== "mouse") {
-          return;
-        }
-        if (event.target.closest("a, button")) {
-          return;
-        }
-        if (state.selectionMode) {
-          return;
-        }
-        // 이름 한 번 누르기로 이미 진입했다면(같은 더블클릭의 두 번째 클릭) 다시 열지 않는다
-        if (Date.now() < folderTapGuardUntil) {
-          return;
-        }
-        openRow(row);
-      });
-      row.addEventListener("click", function (event) {
-        if (event.target.closest("a, button, input, select, textarea, .tag-chip")) {
-          return;
-        }
-        if (row.dataset.longPressed === "1") {
-          row.dataset.longPressed = "";
-          return;
-        }
-        if (!state.selectionMode) {
-          // 폴더 이름은 터치에서 한 번 탭하면 바로 진입한다(더블탭 → 컨텍스트 메뉴 → '폴더 열기' 2단계 제거).
-          // 마우스는 기존 그대로: 한 번 클릭은 무시하고 더블클릭으로 진입한다.
-          // 터치는 pointerup 에서 먼저 처리되므로 여기서는 중복 진입만 막는다.
-          if (row.dataset.type === "folder" && lastPointerType !== "mouse" && !dragActive &&
-              Date.now() >= folderTapGuardUntil && event.target.closest(ROW_TAP_OPEN_TARGETS)) {
-            event.preventDefault();
-            folderTapGuardUntil = Date.now() + 350;
-            openRow(row);
-          }
-          return;
-        }
-        var item = itemByKey(row.dataset.key);
-        if (item) {
-          selectItem(item, !state.selection[itemKey(item)]);
-        }
-      });
-      Array.prototype.forEach.call(row.querySelectorAll("button[data-action]"), function (button) {
-        button.addEventListener("click", function (event) {
-          event.stopPropagation();
-          // 버튼을 띄운 탭의 호환 click 이면 실행하지 않는다(새 제스처가 시작되면 pointerdown 이 지운다).
-          if (row._revealAt && Date.now() - row._revealAt < REVEAL_GHOST_GUARD_MS) {
-            row._revealAt = 0;
-            return;
-          }
-          activateRowAction(row, button);
-        });
-      });
-      Array.prototype.forEach.call(row.querySelectorAll(".tag-chip"), function (chip) {
-        chip.addEventListener("click", function (event) {
-          event.stopPropagation();
-          // 예전에는 검색창에 태그 이름을 넣었다. 그 방식은 부분 일치라 "kr" 이 이름·메모
-          // 까지 걸리고 두 태그를 함께 좁힐 수 없다 — 태그 facet 으로 바꾼다.
-          toggleTagFilter(chip.dataset.tag, event.altKey || event.shiftKey);
-        });
-      });
       bindRowPointer(row);
     });
   }
-
   var rowPress = null;
   var rowPressGuardsBound = false;
   var ROW_LONG_PRESS_MS = 450;
@@ -2127,6 +2299,10 @@
   var ROW_TAP_OPEN_TARGETS = ".folder-name, .db-card-title, .compact-title";
   var sortableMain = null;
   var dragActive = false;
+  var crumbHover = null;
+  // onUnchoose 가 onEnd 보다 먼저 와서 state.dragGroup 을 비운다. 드롭 시점에 함께 끌린
+  // 항목 목록이 필요하므로, onStart 에서 잡아 둔 그룹을 onEnd 에서만 소비한다.
+  var pendingGroup = null;
   var pendingRender = false;
   var pendingRefresh = false;
 
@@ -2372,10 +2548,15 @@
     });
   }
 
-  function clearHighlight() {
+  function clearRowHighlight() {
     Array.prototype.forEach.call(document.querySelectorAll(".drag-hover-row"), function (row) {
       row.classList.remove("drag-hover-row");
     });
+  }
+
+  function clearHighlight() {
+    clearRowHighlight();
+    crumbHover = null;
     Array.prototype.forEach.call(
       document.querySelectorAll(".breadcrumb-item.drag-hover-crumb"),
       function (crumb) {
@@ -2386,22 +2567,95 @@
 
   function folderRowAt(x, y) {
     var element = document.elementFromPoint(x, y);
-    if (!element) {
+    if (!element || !element.closest) {
       return null;
     }
-    return element.closest("[data-key][data-type='folder']") || null;
+    return element.closest(".db-item[data-key][data-type='folder']") || null;
   }
 
   function crumbAt(x, y) {
     var element = document.elementFromPoint(x, y);
-    if (!element) {
+    if (!element || !element.closest) {
       return null;
     }
     var crumb = element.closest(".breadcrumb-item");
-    if (!crumb || crumb.classList.contains("current")) {
+    if (crumb) {
+      // 지금 보고 있는 폴더 자신에게는 놓을 수 없다(옮길 곳이 없다).
+      return crumb.classList.contains("current") ? null : crumb;
+    }
+    var bar = element.closest(".breadcrumb-bar");
+    if (!bar) {
       return null;
     }
-    return crumb;
+    // 조각 사이 여백·구분선 위에 놓아도 가장 가까운 상위 폴더로 보낸다.
+    // 조각 글자 폭이 24~80px 뿐이라 글자를 정확히 맞혀야만 이동하던 문제를 없앤다.
+    var candidates = Array.prototype.filter.call(
+      bar.querySelectorAll(".breadcrumb-item"),
+      function (item) {
+        return !item.classList.contains("current");
+      }
+    );
+    if (!candidates.length) {
+      return null;
+    }
+    var nearest = candidates[0];
+    candidates.forEach(function (item) {
+      if (x >= item.getBoundingClientRect().left) {
+        nearest = item;
+      }
+    });
+    return nearest;
+  }
+
+  // Sortable 은 삽입 위치가 바뀔 때만 onMove 를 부르고, 컨테이너 밖(브레드크럼·빈 영역)에서는
+  // 아예 부르지 않는다. 그래서 브레드크럼 피드백과 '목록 밖으로 나감'은 여기서 판단한다.
+  // 강조된 행이 곧 드롭 대상이므로(아래 resolveDropTarget), 목록을 벗어나면 강조를 끈다.
+  function trackDropPointer(coords) {
+    if (!coords) {
+      return;
+    }
+    var crumb = crumbAt(coords.x, coords.y);
+    if (crumb) {
+      // 브레드크럼 위에서는 행 강조를 끈다 — 대상이 둘로 보이지 않게.
+      clearRowHighlight();
+      setCrumbHover(crumb);
+      return;
+    }
+    setCrumbHover(null);
+    var element = document.elementFromPoint(coords.x, coords.y);
+    if (!element) {
+      return;
+    }
+    // 목록 영역을 벗어났을 때만 강조를 끈다. 행 사이 여백까지 지우면, 고스트가 자리를
+    // 옮기는 동안 포인터가 잠깐 빈 틈에 걸릴 때마다 대상이 사라져 드롭이 무동작이 된다.
+    var list = state.view === "table" ? byId("itemTable") : byId("dbAltView");
+    if (list && !list.contains(element)) {
+      clearRowHighlight();
+    }
+  }
+
+  function setCrumbHover(crumb) {
+    if (crumb === crumbHover) {
+      return;
+    }
+    if (crumbHover) {
+      crumbHover.classList.remove("drag-hover-crumb");
+    }
+    crumbHover = crumb;
+    if (crumbHover) {
+      crumbHover.classList.add("drag-hover-crumb");
+    }
+  }
+
+  function bindDropTracking() {
+    function track(event) {
+      if (!dragActive) {
+        return;
+      }
+      trackDropPointer(pointerCoords(event));
+    }
+    document.addEventListener("mousemove", track, { passive: true, capture: true });
+    document.addEventListener("touchmove", track, { passive: true, capture: true });
   }
 
   function applyDragSources(group) {
@@ -2490,6 +2744,7 @@
       scrollSpeed: 14,
       onStart: function (evt) {
         dragActive = true;
+        crumbHover = null;
         cancelRowPress();
         var item = evt && evt.item ? itemByKey(evt.item.dataset.key) : null;
         if (touchMode && item && !state.selection[itemKey(item)]) {
@@ -2497,6 +2752,7 @@
         }
         state.dragItem = item;
         state.dragGroup = buildDragGroup(item);
+        pendingGroup = state.dragGroup;
         applyDragSources(state.dragGroup);
         if (state.dragGroup && state.dragGroup.length > 1) {
           document.body.classList.add("drag-multiple");
@@ -2504,42 +2760,43 @@
         document.body.classList.add("drag-active");
       },
       onMove: function (evt) {
-        clearHighlight();
-        var coords = pointerCoords(evt.originalEvent);
-        var crumb = coords ? crumbAt(coords.x, coords.y) : null;
-        if (crumb) {
-          crumb.classList.add("drag-hover-crumb");
-          return true;
-        }
-        if (state.manualOrder) {
-          if (evt.dragged && evt.related &&
-              evt.dragged.dataset.type !== evt.related.dataset.type) {
-            return false;
-          }
-          return true;
-        }
+        clearRowHighlight();
+        trackDropPointer(pointerCoords(evt.originalEvent));
         var related = evt.related;
-        if (related && related.dataset && related.dataset.type === "folder" && related !== evt.dragged) {
+        // related 는 리플로우 전에 계산된 '포인터 아래 행'이다. 폴더 행일 때만 강조하고,
+        // 그 강조가 곧 드롭 대상이 된다(소스 위·빈 영역에서는 강조가 없다).
+        if (!crumbHover && related && related.dataset && related !== evt.dragged &&
+            related.dataset.type === "folder") {
           related.classList.add("drag-hover-row");
+        }
+        if (state.manualOrder && evt.dragged && evt.related &&
+            evt.dragged.dataset.type !== evt.related.dataset.type) {
+          // 수동 순서 모드에서도 폴더 위 드롭은 이동이다. 다만 종류가 다른 항목끼리는
+          // 순서를 맞출 기준이 없으므로 고스트를 밀지 않는다.
+          return false;
         }
         return true;
       },
       onEnd: function (evt) {
-        clearHighlight();
         dragActive = false;
         // 드롭 직후 따라오는 click 이 폴더 진입으로 이어지지 않게 잠깐 잠근다
         folderTapGuardUntil = Date.now() + 350;
         document.body.classList.remove("drag-active", "drag-multiple");
         applyDragSources(null);
-        var group = state.dragGroup;
+        var group = pendingGroup || state.dragGroup;
+        pendingGroup = null;
         state.dragGroup = null;
         state.dragItem = null;
         flushPending();
         handleSortEnd(evt, group);
+        // 판정은 handleSortEnd 안에서 동기로 끝난다. 그 뒤에 강조를 지운다.
+        clearHighlight();
       },
       onUnchoose: function () {
         dragActive = false;
-        clearHighlight();
+        // onUnchoose 는 onEnd 보다 먼저 온다. 여기서 강조를 바로 지우면 onEnd 의 판정이
+        // 대상을 잃으므로, 판정이 끝난 다음 틱에 지운다(취소 드래그도 함께 정리된다).
+        window.setTimeout(clearHighlight, 0);
         document.body.classList.remove("drag-active", "drag-multiple");
         applyDragSources(null);
         state.dragGroup = null;
@@ -2624,13 +2881,12 @@
         return target;
       }
     }
-    var container = activeContainer();
-    var candidate = container ? container.children[evt.newIndex] : null;
-    if (candidate && candidate.dataset && candidate.dataset.type === "folder" && candidate !== evt.item) {
-      var fallback = folderTargetFromElement(candidate);
-      if (fallback && !blocked[fallback.id]) {
-        return fallback;
-      }
+    // 리플로우 뒤에는 포인터 아래에 끌고 있던 행이 오므로, 드래그 중 강조된 행
+    // (= 리플로우 전에 포인터가 가리키던 폴더)으로 판정한다. 강조가 없으면 이동 없음.
+    var highlighted = document.querySelector(".drag-hover-row");
+    var fromHighlight = folderTargetFromElement(highlighted);
+    if (fromHighlight && !blocked[fromHighlight.id]) {
+      return fromHighlight;
     }
     return null;
   }
@@ -2761,31 +3017,11 @@
     });
   }
 
-  function handleReorderEnd(evt, item, group) {
-    if (!item) {
-      render();
-      return;
-    }
-    var groupItems = group && group.length ? group : [{ type: item.type, id: item.id }];
-    window.setTimeout(function () {
-      var crumbTarget = resolveCrumbTarget(evt);
-      if (crumbTarget) {
-        performMove(crumbTarget, groupItems);
-        return;
-      }
-      performReorder(evt, item, groupItems);
-    }, 0);
-  }
-
   function handleSortEnd(evt, group) {
     var item = itemByKey(evt.item.dataset.key);
     var groupItems = group && group.length
       ? group
       : (item ? [{ type: item.type, id: item.id }] : []);
-    if (state.manualOrder) {
-      handleReorderEnd(evt, item, groupItems);
-      return;
-    }
     var target = resolveDropTarget(evt, groupItems);
     var moved = evt.oldIndex !== evt.newIndex;
     window.setTimeout(function () {
@@ -2793,15 +3029,21 @@
         render();
         return;
       }
-      if (!target) {
-        if (moved) {
-          refresh();
-        } else {
-          render();
-        }
+      if (target) {
+        performMove(target, groupItems);
         return;
       }
-      performMove(target, groupItems);
+      if (state.manualOrder) {
+        // 폴더·브레드크럼이 아닌 곳에 놓았을 때만 같은 종류끼리 순서를 바꾼다.
+        performReorder(evt, item, groupItems);
+        return;
+      }
+      // 폴더가 아닌 항목(소스) 위에 놓았거나 빈 영역이면 아무 것도 하지 않는다.
+      if (moved) {
+        refresh();
+      } else {
+        render();
+      }
     }, 0);
   }
 
@@ -2897,6 +3139,7 @@
       saveLastFolder();
       render();
       loadAuditCounts();
+      loadStoppedCount(state.stoppedOnly);
     }).catch(function (error) {
       if (opts.silent) {
         throw error;
@@ -3164,19 +3407,21 @@
     }
   }
 
-  // `[DELETED]` 는 저장소 루트의 형제라 DB 폴더 행이 없다. 루트 기준 경로는 서버가 계산한다.
-  function revealDeletedStore() {
-    if (window.RemoteMode && window.RemoteMode.blockLocalOnly()) {
+  // `[RESCUED]` 는 저장소 루트의 형제라 DB 폴더 행이 없다. 루트 기준 경로는 서버가 계산한다.
+  function revealRescuedStore() {
+    if (window.RemoteMode && (window.RemoteMode.handleReveal
+      ? window.RemoteMode.handleReveal("rescued", null)
+      : window.RemoteMode.blockLocalOnly())) {
       return;
     }
-    window.API.revealDeletedStore().then(function (result) {
+    window.API.revealRescuedStore().then(function (result) {
       if (result && result.exists === false) {
-        showToast("아직 삭제됨 저장소가 없습니다. 상위 폴더를 열었습니다.", "info");
+        showToast("아직 구조된 저장소가 없습니다. 상위 폴더를 열었습니다.", "info");
         return;
       }
-      showToast("삭제됨 저장소를 열었습니다.", "success");
+      showToast("구조된 저장소를 열었습니다.", "success");
     }).catch(function (error) {
-      showToast(error.message || "삭제됨 저장소를 열지 못했습니다.", "error");
+      showToast(error.message || "구조된 저장소를 열지 못했습니다.", "error");
     });
   }
 
@@ -3234,9 +3479,9 @@
         }
       });
     }
-    var deletedBtn = byId("dbDeletedOpenBtn");
-    if (deletedBtn) {
-      deletedBtn.addEventListener("click", revealDeletedStore);
+    var rescuedBtn = byId("dbRescuedOpenBtn");
+    if (rescuedBtn) {
+      rescuedBtn.addEventListener("click", revealRescuedStore);
     }
     document.addEventListener("click", function (event) {
       if (!event.target.closest("#dbMoreMenu") && !event.target.closest("#dbMoreBtn")) {
@@ -3313,12 +3558,19 @@
         return;
       }
       event.preventDefault();
-      var win = window.open("about:blank", "_blank");
+      // 응답의 url 도 외부 데이터다 — http(s) 가 아니면 기존 링크로만 연다.
+      var current = safeUrl(link.getAttribute("href"));
+      var win = current ? window.open("about:blank", "_blank") : null;
       window.API.refreshTwitterSource(id).then(function (result) {
-        var url = (result && result.url) || link.href;
+        var url = safeUrl((result && result.url) || current);
         link.href = url;
-        if (win) win.location.href = url;
-        else window.open(url, "_blank", "noopener");
+        if (!url) {
+          if (win) win.close();
+        } else if (win) {
+          win.location.href = url;
+        } else {
+          window.open(url, "_blank", "noopener");
+        }
         if (result && result.key && result.key !== link.dataset.currentKey) {
           link.dataset.currentKey = result.key;
           var row = link.closest("tr");
@@ -3327,8 +3579,8 @@
           showToast("Twitter 핸들을 갱신했습니다.", "success");
         }
       }).catch(function () {
-        if (win) win.location.href = link.href;
-        else window.open(link.href, "_blank", "noopener");
+        if (win) win.location.href = current || "about:blank";
+        else if (current) window.open(current, "_blank", "noopener");
       });
     });
   }
@@ -3402,10 +3654,24 @@
     wireToolbar();
     wireViewControls();
     bindWheelHorizontalScroll();
+    bindDropTracking();
     bindThumbInteractions();
     ensureSortable();
     bindContextMenu();
+    bindItemDelegation();
     bindMouseNavigation();
+    var stoppedFilterBtn = byId("dbStoppedFilterBtn");
+    if (stoppedFilterBtn) {
+      stoppedFilterBtn.addEventListener("click", function () {
+        state.stoppedOnly = !state.stoppedOnly;
+        updateStoppedFilterChip();
+        if (state.stoppedOnly) {
+          loadStoppedCount(true);
+        } else {
+          render();
+        }
+      });
+    }
     bindAuditUi();
     restoreSession();
   }
@@ -3585,7 +3851,9 @@
     } else if (action === "edit") {
       window.Modals.openSource(item);
     } else if (action === "reveal") {
-      if (window.RemoteMode && window.RemoteMode.blockLocalOnly()) {
+      if (window.RemoteMode && (window.RemoteMode.handleReveal
+        ? window.RemoteMode.handleReveal("source", item.id)
+        : window.RemoteMode.blockLocalOnly())) {
         return;
       }
       window.API.revealSource(item.id).then(function () {
@@ -3596,8 +3864,9 @@
     } else if (action === "locate") {
       highlightItem(itemKey(item));
     } else if (action === "open-url") {
-      if (sourceUrl(item)) {
-        window.open(sourceUrl(item), "_blank");
+      var openTarget = safeUrl(sourceUrl(item));
+      if (openTarget) {
+        window.open(openTarget, "_blank");
       }
     } else if (action === "copy-url") {
       copyText(sourceUrl(item));
@@ -3618,7 +3887,9 @@
     if (action === "edit") {
       window.Modals.openFolder(item);
     } else if (action === "reveal") {
-      if (window.RemoteMode && window.RemoteMode.blockLocalOnly()) {
+      if (window.RemoteMode && (window.RemoteMode.handleReveal
+        ? window.RemoteMode.handleReveal("folder", item.id)
+        : window.RemoteMode.blockLocalOnly())) {
         return;
       }
       window.API.revealFolder(item.id).then(function () {

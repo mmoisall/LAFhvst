@@ -39,6 +39,10 @@
     return Boolean(state.status && state.status.device);
   }
 
+  function isAndroidBrowser() {
+    return /Android/i.test(navigator.userAgent || "");
+  }
+
   // 데스크톱 전용 기능(탐색기 열기)은 원격 기기에서 서버가 403 으로 막는다. 그대로 호출하면
   // 실패 토스트가 뜨고 서버 로그에 미해결 에러가 쌓이므로, 부르기 전에 막고 이유를 알린다.
   var LOCAL_ONLY_MESSAGE = "원격 접속에서는 저장 폴더를 열 수 없습니다.";
@@ -51,10 +55,34 @@
     return true;
   }
 
+  // 원격 Android 폰 브라우저에서는 PC 탐색기 대신 LAF 갤러리 네트워크 저장소 딥링크로 연다.
+  function handleReveal(kind, id) {
+    if (!isRemoteDevice()) {
+      return false;
+    }
+    if (!isAndroidBrowser() || !window.API || !window.API.getRemoteNetworkLink) {
+      toast(LOCAL_ONLY_MESSAGE, "info");
+      return true;
+    }
+    window.API.getRemoteNetworkLink(kind, id).then(function (result) {
+      if (result && result.deep_link) {
+        toast("LAF 갤러리에서 폴더를 엽니다…", "info");
+        window.location.href = result.deep_link;
+        return;
+      }
+      toast("네트워크 저장소 링크를 만들 수 없습니다. 테일스케일 연결을 확인하세요.", "info");
+    }).catch(function (error) {
+      toast((error && error.message) || "폴더 링크를 가져오지 못했습니다.", "error");
+    });
+    return true;
+  }
+
   // 다른 모듈(DB·설정)이 같은 판정을 쓰도록 노출한다.
   window.RemoteMode = {
     isActive: isRemoteDevice,
-    blockLocalOnly: blockIfRemote
+    isAndroid: isAndroidBrowser,
+    blockLocalOnly: blockIfRemote,
+    handleReveal: handleReveal
   };
 
   function renderDevices(devices) {
@@ -83,12 +111,12 @@
     }).join("");
     Array.prototype.forEach.call(host.querySelectorAll("[data-rename]"), function (button) {
       button.addEventListener("click", function () {
-        renameDevice(button.getAttribute("data-rename"));
+        renameDevice(button.getAttribute("data-rename"), button);
       });
     });
     Array.prototype.forEach.call(host.querySelectorAll("[data-revoke]"), function (button) {
       button.addEventListener("click", function () {
-        revokeDevice(button.getAttribute("data-revoke"));
+        revokeDevice(button.getAttribute("data-revoke"), button);
       });
     });
   }
@@ -193,6 +221,33 @@
 
   var REQUEST_TIMEOUT_MS = 8000;
 
+  // 8초 타임아웃짜리 요청은 그동안 버튼이 살아 있다. 회수·재발급은 되돌릴 수 없으므로
+  // 같은 동작이 두 번 나가지 않게 잠그고, 버튼도 누를 수 없게 그린다.
+  var busyActions = Object.create(null);
+
+  function runBusy(key, button, action) {
+    if (busyActions[key]) {
+      return Promise.resolve(null);
+    }
+    busyActions[key] = true;
+    if (button) {
+      button.disabled = true;
+    }
+    return action().then(function (value) {
+      busyActions[key] = false;
+      if (button) {
+        button.disabled = false;
+      }
+      return value;
+    }, function (error) {
+      busyActions[key] = false;
+      if (button) {
+        button.disabled = false;
+      }
+      throw error;
+    });
+  }
+
   function withTimeout(promise, label) {
     // 요청이 영구 대기(차단/프록시/서버 무응답)하면 사용자에게 이유를 보여준다.
     return new Promise(function (resolve, reject) {
@@ -256,14 +311,16 @@
 
   function toggleRemote() {
     var enabled = Boolean(state.status && state.status.enabled);
-    setStateText(enabled ? "원격 접속을 끄는 중…" : "원격 접속을 켜는 중…");
-    var action = enabled
-      ? withTimeout(window.API.remoteDisable(), "원격 접속 끄기")
-      : withTimeout(saveRelayUrl(), "설정 저장").then(function () {
-          return withTimeout(window.API.remoteEnable(), "원격 접속 켜기");
-        });
-    action.then(function (payload) {
-      return applyResult(payload);
+    runBusy("toggle", byId("remoteToggleBtn"), function () {
+      setStateText(enabled ? "원격 접속을 끄는 중…" : "원격 접속을 켜는 중…");
+      var action = enabled
+        ? withTimeout(window.API.remoteDisable(), "원격 접속 끄기")
+        : withTimeout(saveRelayUrl(), "설정 저장").then(function () {
+            return withTimeout(window.API.remoteEnable(), "원격 접속 켜기");
+          });
+      return action.then(function (payload) {
+        return applyResult(payload);
+      });
     }).catch(function (error) {
       setStateText(error.message || "원격 접속 설정 실패");
       toast(error.message || "원격 접속 설정 실패", "error");
@@ -271,8 +328,10 @@
   }
 
   function rotate() {
-    withTimeout(window.API.remoteRotate(), "QR 재발급").then(function (payload) {
-      return applyResult(payload);
+    runBusy("rotate", byId("remoteRotateBtn"), function () {
+      return withTimeout(window.API.remoteRotate(), "QR 재발급").then(function (payload) {
+        return applyResult(payload);
+      });
     }).catch(function (error) {
       setStateText(error.message || "QR 재발급 실패");
       toast(error.message || "QR 재발급 실패", "error");
@@ -326,7 +385,7 @@
     });
   }
 
-  function renameDevice(id) {
+  function renameDevice(id, button) {
     var devices = (state.status && state.status.devices) || [];
     var current = "";
     devices.forEach(function (device) {
@@ -342,21 +401,25 @@
     if (!next || next === current) {
       return;
     }
-    withTimeout(window.API.remoteRenameDevice(id, next), "기기 이름 변경").then(function () {
-      toast("기기 이름을 바꿨습니다.", "success");
-      refresh();
+    runBusy("rename:" + id, button, function () {
+      return withTimeout(window.API.remoteRenameDevice(id, next), "기기 이름 변경").then(function () {
+        toast("기기 이름을 바꿨습니다.", "success");
+        refresh();
+      });
     }).catch(function (error) {
       toast(error.message || "기기 이름 변경 실패", "error");
     });
   }
 
-  function revokeDevice(id) {
+  function revokeDevice(id, button) {
     if (!window.confirm("이 기기의 원격 접속을 회수할까요?")) {
       return;
     }
-    withTimeout(window.API.remoteRevokeDevice(id), "기기 회수").then(function () {
-      toast("기기를 회수했습니다.", "success");
-      refresh();
+    runBusy("revoke:" + id, button, function () {
+      return withTimeout(window.API.remoteRevokeDevice(id), "기기 회수").then(function () {
+        toast("기기를 회수했습니다.", "success");
+        refresh();
+      });
     }).catch(function (error) {
       toast(error.message || "기기 회수 실패", "error");
     });
@@ -371,9 +434,11 @@
     if (!window.confirm("등록된 기기 " + count + "대의 원격 접속을 모두 회수할까요?\n회수된 기기는 다시 페어링해야 합니다.")) {
       return;
     }
-    withTimeout(window.API.remoteRevokeAllDevices(), "전체 회수").then(function (payload) {
-      toast((payload && payload.revoked ? payload.revoked : count) + "대를 회수했습니다.", "success");
-      refresh();
+    runBusy("revokeAll", byId("remoteRevokeAllBtn"), function () {
+      return withTimeout(window.API.remoteRevokeAllDevices(), "전체 회수").then(function (payload) {
+        toast((payload && payload.revoked ? payload.revoked : count) + "대를 회수했습니다.", "success");
+        refresh();
+      });
     }).catch(function (error) {
       toast(error.message || "전체 회수 실패", "error");
     });
@@ -402,11 +467,18 @@
       revokeAllBtn.addEventListener("click", revokeAllDevices);
     }
     refresh();
-    state.countdownTimer = window.setInterval(renderCountdown, 1000);
-    state.refreshTimer = window.setInterval(function () {
-      if (settingsVisible()) {
-        refresh();
+    state.countdownTimer = window.setInterval(function () {
+      // 남은 시간은 설정 화면에서만 보인다. 백그라운드·다른 탭에서 1초마다 DOM 을 만지지 않는다.
+      if (document.hidden || !settingsVisible()) {
+        return;
       }
+      renderCountdown();
+    }, 1000);
+    state.refreshTimer = window.setInterval(function () {
+      if (document.hidden || !settingsVisible()) {
+        return;
+      }
+      refresh();
     }, 20000);
   }
 

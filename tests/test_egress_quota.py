@@ -559,7 +559,7 @@ def test_probe_truncated_run_counts_as_shared_limit_evidence(monkeypatch, tmp_pa
         assert payload is not None
         calls = {"n": 0}
 
-        async def fake_acquire(profile_id, wait_cap):
+        async def fake_acquire(profile_id, wait_cap, cancel_token=None):
             calls["n"] += 1
             # 첫 실행만 프로파일을 준다: 두 번째 루프는 프로파일 없이 끝난다.
             return payload if calls["n"] == 1 else None

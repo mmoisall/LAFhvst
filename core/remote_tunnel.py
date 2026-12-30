@@ -23,6 +23,7 @@ import asyncio
 import json
 import os
 import random
+import re
 import struct
 import time
 from urllib.parse import quote, urlsplit
@@ -124,6 +125,31 @@ def _filtered_headers(headers: dict) -> dict:
     }
 
 
+# HTTP/1.1 요청 라인을 직접 조립할 때 CRLF/NUL 이 섞이면 요청 스멧글링이 된다.
+# 릴레이가 건네준 method/path/query/header 를 원문 그대로 소켓에 쓰기 전에 걸러낸다.
+_CRLF_CHARS = ("\r", "\n", "\x00")
+_METHOD_RE = re.compile(r"^[A-Z]+$")
+
+
+def _validate_http_request_parts(method: str, path: str, query: str, headers: dict) -> None:
+    """Reject CR/LF/NUL in HTTP/1.1 request line and headers to prevent smuggling."""
+    method_text = str(method or "")
+    if not method_text or not _METHOD_RE.match(method_text):
+        raise ValueError("invalid HTTP method: %r" % method_text[:40])
+    for label, text in (("path", path), ("query", query)):
+        text = str(text or "")
+        if any(ch in text for ch in _CRLF_CHARS) or " " in text:
+            raise ValueError("invalid HTTP %s: %r" % (label, text[:60]))
+    if str(path or "") and not str(path).startswith("/"):
+        raise ValueError("HTTP path must start with '/': %r" % str(path)[:60])
+    for key, value in (headers or {}).items():
+        key_text = str(key)
+        if any(ch in key_text for ch in _CRLF_CHARS) or ":" in key_text or " " in key_text:
+            raise ValueError("invalid HTTP header name: %r" % key_text[:40])
+        if any(ch in str(value) for ch in _CRLF_CHARS):
+            raise ValueError("invalid HTTP header value: %r" % str(value)[:40])
+
+
 async def _open_local_connection(host: str, port: int, timeout: float):
     """로컬 앱 연결. 순간적인 accept 실패(Windows loopback RST)에 한해 1회 재시도한다.
 
@@ -211,6 +237,8 @@ class LocalPool:
     async def request(self, method: str, path: str, query: str, headers: dict, body: bytes):
         """요청을 보내고 `(reader, writer, status, headers, pooled)` 를 돌려준다."""
         method = (method or "GET").upper()
+        # 연결을 열기 전에 요청 형식부터 검증한다(CRLF 인젝션 차단).
+        _validate_http_request_parts(method, path, query, _filtered_headers(headers))
         for attempt in (0, 1):
             reader, writer, pooled = await self._take()
             try:
@@ -271,6 +299,7 @@ async def _send_request(
     body: bytes,
 ) -> tuple[int, dict]:
     """연결에 요청을 쓰고 응답 헤더를 읽는다."""
+    _validate_http_request_parts(method, path, query, _filtered_headers(headers))
     target = path or "/"
     if query:
         target += ("&" if "?" in target else "?") + query

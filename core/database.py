@@ -242,6 +242,7 @@ _MIGRATIONS = {
         "site": "VARCHAR(200)",
         "keyword_pattern": "TEXT DEFAULT '[]'",
         "target_folder_id": "INTEGER",
+        "source_id": "INTEGER",
         "is_active": "BOOLEAN DEFAULT 1",
     },
     "remote_devices": {
@@ -280,12 +281,15 @@ _INDEXES = (
     ("ix_post_index_collected_at", "post_index", "collected_at"),
     ("ix_post_index_source", "post_index", "source_id"),
     ("ix_post_index_site_uploader", "post_index", "site, uploader_key"),
+    ("ix_post_index_site_posted", "post_index", "site, posted_at"),
     ("ix_post_index_sensitive_posted", "post_index", "sensitive, posted_at"),
     ("ix_run_history_source", "run_history", "source_id, id"),
     ("ix_run_history_finished", "run_history", "finished_at"),
     ("ix_profile_learning_profile", "profile_learning_events", "profile_id, id"),
+    ("ix_agent_journal_profile_id", "agent_journal", "profile_id, id"),
     ("ix_sources_cyc_attempt", "sources", "cyc_option, last_attempt_at"),
     ("ix_sources_status", "sources", "status, run_status"),
+    ("ix_reactive_rules_source_id", "reactive_rules", "source_id"),
 )
 
 
@@ -420,6 +424,13 @@ def _migrate() -> None:
             )
         _shift_utc_timestamps(connection, tables)
         _rewrite_kemono_domain(connection, tables)
+        # post_index.site 는 소문자 저장을 전제로 인덱스를 탄다.
+        # 기존 대문자 행이 있으면 소문자로 보정한다(안전·멱등).
+        if "post_index" in tables:
+            connection.exec_driver_sql(
+                "UPDATE post_index SET site = lower(site) "
+                "WHERE site IS NOT NULL AND site != lower(site)"
+            )
         # 노출 등급은 artist_tags(namespace='rating') 하나로 통일했다. 예전 계정 단위
         # 등급 컬럼이 남아 있으면 지운다(멱등).
         account_columns = {
@@ -482,15 +493,21 @@ def init_db() -> None:
 VACUUM_MIN_FREE_PAGES = int(os.environ.get("LAF_VACUUM_MIN_FREE_PAGES") or 2000)
 
 
-def maintain(min_free_pages: int | None = None) -> dict:
-    """기동 시 DB 유지보수: 통계 갱신 + 필요할 때만 VACUUM.
+def maintain(min_free_pages: int | None = None, prune: bool = True) -> dict:
+    """기동 시 DB 유지보수: 오래된 이력 정리 + 통계 갱신 + 필요할 때만 VACUUM.
 
     SQLite 는 행을 지워도 파일을 줄이지 않는다(페이지를 freelist 에 넣어 재사용한다).
     VACUUM 은 DB 전체를 다시 쓰므로 매번 하면 기동이 느려진다 → freelist 가 임계 이상일
     때만 한다. 실패해도 기동을 막지 않는다.
     """
     threshold = VACUUM_MIN_FREE_PAGES if min_free_pages is None else int(min_free_pages)
-    result = {"free_pages": 0, "reclaimable_bytes": 0, "vacuumed": False}
+    result = {"free_pages": 0, "reclaimable_bytes": 0, "vacuumed": False, "pruned": {}}
+    if prune:
+        try:
+            result["pruned"] = prune_history()
+        except Exception as exc:  # pragma: no cover - 환경 의존
+            _log.warning("DB 이력 정리 실패: %s", exc)
+            result["pruned"] = {}
     try:
         with engine.connect() as connection:
             free = int(connection.exec_driver_sql("PRAGMA freelist_count").scalar() or 0)
@@ -521,6 +538,92 @@ def maintain(min_free_pages: int | None = None) -> dict:
     except Exception as exc:  # pragma: no cover - 환경 의존
         _log.warning("DB VACUUM 실패: %s", exc)
     return result
+
+
+def prune_history(
+    *,
+    run_days: int = 90,
+    min_runs_keep: int = 500,
+    error_days: int = 30,
+    missing_days: int = 90,
+) -> dict:
+    """오래된 이력 데이터 삭제.
+
+    - `run_history`: `started_at` 이 `run_days` 이전이면서 최신 `min_runs_keep` 건에
+      속하지 않는 행 삭제.
+    - `gdl_error_logs`: `status IN ('resolved', 'ignored')` 이고
+      `COALESCE(resolved_at, last_at, created_at)` 이 `error_days` 이전인 행 삭제.
+      `open` 상태는 절대 삭제하지 않는다.
+    - `post_missing`: `state IN ('restored', 'ignored')` 이고
+      `last_checked_at` 이 `missing_days` 이전인 행 삭제.
+      `gone`/`suspect`/`unverifiable` 는 절대 삭제하지 않는다.
+
+    반환: {"run_history": int, "gdl_error_logs": int, "post_missing": int}
+    """
+    result = {"run_history": 0, "gdl_error_logs": 0, "post_missing": 0}
+
+    # --- run_history ---
+    try:
+        with engine.begin() as connection:
+            # 최신 min_runs_keep 건의 started_at 임계값
+            keep_rows = connection.exec_driver_sql(
+                "SELECT started_at FROM run_history "
+                "WHERE started_at IS NOT NULL "
+                "ORDER BY started_at DESC LIMIT ?",
+                (max(1, min_runs_keep),),
+            ).fetchall()
+            if keep_rows:
+                keep_cutoff = keep_rows[-1][0]
+                # 양변을 datetime()으로 정규화해 비교 (SQLAlchemy는 마이크로초 포함 저장)
+                result["run_history"] = int(connection.exec_driver_sql(
+                    "DELETE FROM run_history "
+                    "WHERE datetime(started_at) < datetime(?) "
+                    "AND datetime(started_at) < datetime('now', ?)",
+                    (str(keep_cutoff), "-%d days" % run_days),
+                ).rowcount or 0)
+            else:
+                result["run_history"] = int(connection.exec_driver_sql(
+                    "DELETE FROM run_history WHERE datetime(started_at) < datetime('now', ?)",
+                    ("-%d days" % run_days,),
+                ).rowcount or 0)
+    except Exception as exc:
+        _log.warning("run_history 정리 실패: %s", exc)
+
+    # --- gdl_error_logs ---
+    try:
+        with engine.begin() as connection:
+            result["gdl_error_logs"] = int(connection.exec_driver_sql(
+                "DELETE FROM gdl_error_logs "
+                "WHERE status IN ('resolved', 'ignored') "
+                "AND datetime(COALESCE(resolved_at, last_at, created_at)) < datetime('now', ?)",
+                ("-%d days" % error_days,),
+            ).rowcount or 0)
+    except Exception as exc:
+        _log.warning("gdl_error_logs 정리 실패: %s", exc)
+
+    # --- post_missing ---
+    try:
+        with engine.begin() as connection:
+            result["post_missing"] = int(connection.exec_driver_sql(
+                "DELETE FROM post_missing "
+                "WHERE state IN ('restored', 'ignored') "
+                "AND datetime(last_checked_at) < datetime('now', ?)",
+                ("-%d days" % missing_days,),
+            ).rowcount or 0)
+    except Exception as exc:
+        _log.warning("post_missing 정리 실패: %s", exc)
+
+    return result
+
+
+def checkpoint_wal() -> bool:
+    """WAL 체크포인트(TRUNCATE) 실행. 실패해도 예외를 삼키고 False 반환."""
+    try:
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+        return True
+    except Exception:
+        return False
 
 
 def get_session():

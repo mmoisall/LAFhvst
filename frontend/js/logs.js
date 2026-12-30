@@ -8,7 +8,10 @@
     loaded: false,
     timer: null,
     selectedId: null,
-    bulkBusy: false
+    bulkBusy: false,
+    offset: 0,
+    pageSize: 200,
+    hasMore: false
   };
 
   function byId(id) {
@@ -228,6 +231,20 @@
     });
   }
 
+  function detailOpen() {
+    var box = byId("logDetail");
+    return Boolean(box && !box.classList.contains("hidden"));
+  }
+
+  // 미해결 칩은 상태 필터를 따로 들고 있지 않다. 화면의 select 값과 어긋나면
+  // 사용자가 필터를 "전체"로 바꿔도 계속 미해결만 보인다.
+  function syncStatusFilter() {
+    var status = byId("logStatusFilter");
+    if (status) {
+      status.value = state.unresolvedOnly ? "open" : "";
+    }
+  }
+
   function renderDetail(log) {
     var box = byId("logDetail");
     if (!box) {
@@ -362,7 +379,11 @@
   function render() {
     var list = byId("logList");
     if (list) {
-      list.innerHTML = state.logs.map(logRow).join("");
+      var html = state.logs.map(logRow).join("");
+      if (state.hasMore) {
+        html += '<div class="log-more"><button class="btn" type="button" data-log-more>더 보기</button></div>';
+      }
+      list.innerHTML = html;
     }
     var empty = byId("logEmpty");
     if (empty) {
@@ -383,8 +404,8 @@
     }
   }
 
-  function filters() {
-    var params = { limit: 200 };
+  function filters(append) {
+    var params = { limit: state.pageSize, offset: append ? state.offset : 0 };
     var status = byId("logStatusFilter");
     var level = byId("logLevelFilter");
     var scope = byId("logScopeFilter");
@@ -406,15 +427,30 @@
     return params;
   }
 
-  function load() {
-    return window.API.getLogs(filters()).then(function (result) {
-      state.logs = (result && result.items) || [];
+  function load(append) {
+    if (append) {
+      state.offset = state.logs.length;
+    } else {
+      state.offset = 0;
+    }
+    return window.API.getLogs(filters(append)).then(function (result) {
+      var items = (result && result.items) || [];
+      if (append) {
+        state.logs = state.logs.concat(items);
+      } else {
+        state.logs = items;
+      }
       state.stats = (result && result.stats) || null;
+      state.hasMore = Boolean(result && result.has_more);
       state.loaded = true;
       render();
     }).catch(function (error) {
       showToast(error.message || "로그 로드 실패", "error");
     });
+  }
+
+  function loadMore() {
+    return load(true);
   }
 
   function logById(id) {
@@ -560,6 +596,7 @@
       if (level) { level.value = ""; }
       if (scope) { scope.value = ""; }
     }
+    syncStatusFilter();
     load();
   }
 
@@ -585,6 +622,7 @@
     if (unresolved) {
       unresolved.addEventListener("click", function () {
         state.unresolvedOnly = !state.unresolvedOnly;
+        syncStatusFilter();
         load();
       });
     }
@@ -609,6 +647,10 @@
     if (list) {
       list.addEventListener("click", handleAction);
       list.addEventListener("click", function (event) {
+        if (event.target.closest("[data-log-more]")) {
+          loadMore();
+          return;
+        }
         if (event.target.closest("button[data-action]")) {
           return;
         }
@@ -628,12 +670,21 @@
         handleAction(event);
       });
     }
+    // 상세는 모달이 아니라 인라인 패널이라 Escape 를 아무도 닫아주지 않는다.
+    if (document.addEventListener) {
+      document.addEventListener("keydown", function (event) {
+        if (event.key === "Escape" && detailOpen()) {
+          closeDetail();
+        }
+      });
+    }
     load();
   }
 
   window.Logs = {
     init: init,
     refresh: load,
+    loadMore: loadMore,
     render: render,
     bulkResolve: bulkResolve
   };

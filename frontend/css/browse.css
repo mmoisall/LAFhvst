@@ -1,0 +1,1727 @@
+/* ==========================================================================
+   LAFhvst 독립 열람 페이지(/browse) — Phase 1 board + Phase 2 timeline/gallery
+   Only style.css / themes.css tokens are used. Extra tokens that exist only in
+   themes.css are written as var(--token, <dark fallback>) so a theme without
+   them still renders.
+   ========================================================================== */
+
+/* ---------------------------------------------------------------- shell */
+
+.br-shell {
+  --br-topbar-offset: 0px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-12);
+  box-sizing: border-box;
+  min-height: 100vh;
+  max-width: 1680px;
+  margin: 0 auto;
+  padding: var(--sp-20) var(--sp-20) calc(var(--sp-40) + var(--safe-bottom));
+}
+
+.br-topbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-20);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-12);
+  margin: calc(var(--sp-20) * -1) calc(var(--sp-20) * -1) 0;
+  padding: var(--sp-20) var(--sp-20) var(--sp-8);
+  border-bottom: var(--bw-thin) solid transparent;
+  background: var(--bg);
+  transition: transform 200ms ease, background-color 180ms ease, box-shadow 180ms ease,
+    border-color 180ms ease;
+}
+
+.br-topbar.is-hidden {
+  transform: translateY(calc(-100% - 4px));
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .br-topbar,
+  .br-workspace.has-detail .br-detail,
+  .br-workspace.has-tags .br-tag-panel {
+    transition: none;
+  }
+}
+
+.br-board-row,
+.br-card,
+.br-episode-row {
+  scroll-margin-top: calc(var(--br-topbar-offset, 0px) + var(--sp-12));
+}
+
+.br-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8) var(--sp-16);
+}
+
+.br-header-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-10);
+  min-width: 0;
+}
+
+.br-header h1 {
+  margin: 0;
+  font-size: var(--h1-size, 28px);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-tight);
+}
+
+.br-preset-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--sp-2) var(--sp-8);
+  border: var(--bw-thin) solid var(--accent-soft, rgba(249, 115, 22, 0.32));
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft, rgba(249, 115, 22, 0.14));
+  color: var(--accent);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-sm);
+  white-space: nowrap;
+}
+
+.br-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-6);
+}
+
+.br-header-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+/* ------------------------------------------------------------ site bar */
+
+.br-site-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  box-sizing: border-box;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: var(--sp-8) var(--sp-6);
+  border: var(--bw-thin) solid var(--border);
+  border-radius: var(--radius-2xl);
+  background: var(--surface-nav, #0f1623);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.br-site-bar::-webkit-scrollbar {
+  height: var(--sz-6);
+}
+
+.br-site-bar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.br-site-bar::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: var(--radius-pill);
+}
+
+.br-site-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-6);
+  padding: var(--sp-6) var(--sp-12);
+  border: var(--bw-thin) solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--panel);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-md);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.br-site-chip:hover:not(.is-disabled) {
+  border-color: var(--accent);
+}
+
+.br-site-chip.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(249, 115, 22, 0.14));
+  color: var(--accent);
+  font-weight: var(--fw-semibold);
+}
+
+.br-site-chip.is-disabled {
+  opacity: var(--op-55, 0.55);
+  cursor: not-allowed;
+}
+
+.br-site-name {
+  font-size: var(--fs-md);
+}
+
+.br-site-count {
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.br-site-chip.is-active .br-site-count {
+  color: var(--accent-soft-text, var(--accent));
+}
+
+.br-site-badge {
+  padding: 0 var(--sp-6);
+  border-radius: var(--radius-pill);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: var(--fs-3xs);
+}
+
+.br-site-empty {
+  padding: var(--sp-4) var(--sp-8);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+
+/* ------------------------------------------------------------- toolbar */
+
+.br-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+}
+
+.br-toolbar .search-input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+/* Long source names must not give a select an intrinsic min-content width. */
+.br-toolbar select {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.br-toolbar #brSourceSelect {
+  flex: 0 1 320px;
+  width: 320px;
+}
+
+.br-toolbar-extra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+}
+
+.br-toolbar-extra:empty {
+  display: none;
+}
+
+.br-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ----------------------------------------------------------- workspace */
+
+.br-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--sp-14);
+}
+
+.br-stage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-10);
+  min-width: 0;
+}
+
+/* ------------------------------------------------- list loading indicator */
+
+.br-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-8);
+  box-sizing: border-box;
+  min-width: 0;
+  padding: var(--sp-10) var(--sp-12);
+  border: var(--bw-thin) solid var(--border);
+  border-radius: var(--radius-2xl);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+
+.br-loading.hidden {
+  display: none;
+}
+
+.br-spinner {
+  flex: none;
+  width: var(--sz-16, 16px);
+  height: var(--sz-16, 16px);
+  border: var(--bw-thick, 2px) solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: var(--radius-full);
+  animation: br-spin 0.8s linear infinite;
+}
+
+.br-loading-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@keyframes br-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Reduced motion: 정적 점(점선 테두리)만 보여준다. */
+@media (prefers-reduced-motion: reduce) {
+  .br-spinner {
+    animation: none;
+    border-top-color: var(--border);
+    border-right-color: var(--accent);
+  }
+}
+
+/* --------------------------------------------------------- board table */
+
+.br-board-wrap {
+  min-width: 0;
+  overflow: hidden;
+  border: var(--bw-thin) solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.br-board-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: var(--fs-md);
+}
+
+.br-board-table thead th {
+  padding: var(--sp-8) var(--sp-10);
+  border-bottom: var(--bw-thin) solid var(--table-line, rgba(148, 163, 184, 0.12));
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-semibold);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.br-board-table .br-col-num {
+  width: var(--sz-76, 76px);
+}
+
+.br-board-table .br-col-author {
+  width: var(--sz-132, 132px);
+}
+
+.br-board-table .br-col-date {
+  width: var(--sz-96, 96px);
+}
+
+.br-board-table .br-col-views {
+  width: var(--sz-64, 64px);
+}
+
+.br-board-table .br-col-recommend {
+  width: var(--sz-56, 56px);
+}
+
+.br-board-row td {
+  padding: var(--sp-8) var(--sp-10);
+  border-bottom: var(--bw-thin) solid var(--table-line, rgba(148, 163, 184, 0.08));
+  vertical-align: middle;
+}
+
+.br-board-row:last-child td {
+  border-bottom: 0;
+}
+
+.br-board-row {
+  cursor: pointer;
+}
+
+.br-board-row:hover td,
+.br-board-row:focus-visible td {
+  background: var(--row-hover, rgba(148, 163, 184, 0.08));
+}
+
+.br-board-row:focus-visible {
+  outline: var(--bw-thick) solid var(--accent);
+  outline-offset: -2px;
+}
+
+.br-board-row.is-selected td {
+  background: var(--accent-soft, rgba(249, 115, 22, 0.14));
+}
+
+.br-col-num,
+.br-col-date,
+.br-col-views,
+.br-col-recommend {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.br-col-views,
+.br-col-recommend {
+  text-align: right;
+}
+
+.br-col-title {
+  min-width: 0;
+}
+
+.br-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+
+.br-title-text {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.br-badges {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-4);
+}
+
+.br-media-badge {
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+  white-space: nowrap;
+}
+
+.br-comment-badge {
+  color: var(--accent);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-semibold);
+  white-space: nowrap;
+}
+
+.br-author-cell {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
+.br-author-name {
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.br-gonik-dot {
+  flex: none;
+  width: var(--sz-6, 6px);
+  height: var(--sz-6, 6px);
+  border-radius: var(--radius-full);
+  background: var(--override, #7dd3fc);
+  box-shadow: 0 0 0 2px var(--override-soft, rgba(125, 211, 252, 0.22));
+}
+
+.br-author-ip {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+}
+
+.br-recommend.is-hot {
+  color: var(--accent-soft-text, var(--accent));
+  font-weight: var(--fw-semibold);
+}
+
+.br-more {
+  align-self: center;
+  margin: 0 auto;
+}
+
+/* 무한 스크롤 센서(#brInfiniteSentinel). IntersectionObserver 의 rootMargin(600px)
+   안에서 감지되도록 목록 아래에 충분한 높이를 둔다. .hidden 은 style.css 의 전역 규칙이
+   display:none !important 를 담당하므로 여기서는 높이·정렬만 지정한다. */
+.br-infinite-sentinel {
+  align-self: stretch;
+  width: 100%;
+  height: var(--sz-24, 24px);
+}
+
+.br-empty {
+  margin: var(--sp-20) 0;
+}
+
+/* -------------------------------------------------------- detail panel */
+
+.br-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-14);
+  min-width: 0;
+  padding: var(--sp-16);
+  border: var(--bw-thin) solid var(--border);
+  border-left: var(--bw-accent) solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow-lg, 0 18px 44px rgba(0, 0, 0, 0.45));
+}
+
+.br-detail.hidden {
+  display: none;
+}
+
+.br-detail-bar {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-2);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  margin: calc(var(--sp-16) * -1) calc(var(--sp-16) * -1) 0;
+  padding: var(--sp-8);
+  border-bottom: var(--bw-thin) solid var(--table-line, rgba(148, 163, 184, 0.12));
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: var(--panel);
+}
+
+.br-detail-nav,
+.br-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+}
+
+.br-detail-bar .btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.br-detail-bar .btn[disabled] {
+  opacity: var(--op-40, 0.4);
+  cursor: not-allowed;
+}
+
+.br-detail-close {
+  font-size: var(--fs-2xl);
+  line-height: var(--lh-none);
+}
+
+.br-detail-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+
+.br-detail-title {
+  margin: 0;
+  font-size: var(--fs-2xl);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.br-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4) var(--sp-10);
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+}
+
+.br-detail-author {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  color: var(--text);
+  font-weight: var(--fw-medium);
+}
+
+.br-gonik-badge {
+  padding: 0 var(--sp-6);
+  border-radius: var(--radius-pill);
+  background: var(--override-soft, rgba(125, 211, 252, 0.14));
+  color: var(--override, #7dd3fc);
+  font-size: var(--fs-3xs);
+  font-weight: var(--fw-semibold);
+}
+
+.br-detail-stat {
+  white-space: nowrap;
+}
+
+.br-detail-collected {
+  color: var(--muted);
+  font-size: var(--fs-3xs);
+}
+
+.br-detail-loading {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-md);
+}
+
+.br-detail-body {
+  color: var(--text);
+  font-size: var(--fs-md);
+  line-height: var(--lh-normal);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* -------------------------------------------------------------- media */
+
+.br-media {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+
+.br-media-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  margin: 0;
+}
+
+.br-media-img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: var(--bw-thin) solid var(--border);
+  border-radius: var(--radius-2xl);
+  background: var(--panel-2);
+  cursor: zoom-in;
+}
+
+.br-media-video {
+  width: 100%;
+  max-height: 70vh;
+  border-radius: var(--radius-2xl);
+  background: #000;
+}
+
+.br-media-name {
+  color: var(--muted);
+  font-size: var(--fs-3xs);
+  overflow-wrap: anywhere;
+}
+
+/* ----------------------------------------------------------- comments */
+
+.br-comments-head {
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+}
+
+.br-comments {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.br-comment {
+  margin-left: calc(var(--br-depth, 0) * 16px);
+  padding: var(--sp-8) var(--sp-10);
+  border: var(--bw-thin) solid var(--border);
+  border-radius: var(--radius-2xl);
+  background: var(--panel-2);
+}
+
+.br-comment.is-reply {
+  border-left: var(--bw-thick) solid var(--inherited-lite-soft, rgba(94, 234, 212, 0.4));
+}
+
+.br-comment.is-deleted .br-comment-text {
+  color: var(--danger-soft-text, #fecaca);
+  font-style: italic;
+}
+
+.br-comment-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+}
+
+.br-comment-author {
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+
+.br-comment-arrow {
+  color: var(--muted);
+}
+
+.br-dccon-badge {
+  padding: 0 var(--sp-6);
+  border-radius: var(--radius-pill);
+  background: var(--inherited-lite-soft, rgba(94, 234, 212, 0.14));
+  color: var(--inherited-lite, #5eead4);
+  font-size: var(--fs-3xs);
+}
+
+.br-comment-date {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.br-comment-text {
+  color: var(--text);
+  font-size: var(--fs-md);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.br-comments-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+
+/* ----------------------------------------- desktop & wide aspect: sticky split pane */
+
+@media (min-width: 1024px), (min-width: 600px) and (orientation: landscape) {
+  .br-workspace.has-detail {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  }
+
+  .br-workspace.has-detail .br-detail {
+    position: sticky;
+    top: calc(var(--br-topbar-offset, 0px) + var(--sp-12));
+    align-self: start;
+    max-height: calc(100vh - var(--br-topbar-offset, 0px) - var(--sp-24));
+    max-height: calc(100dvh - var(--br-topbar-offset, 0px) - var(--sp-24));
+    overflow: auto;
+    transition: top 200ms ease, max-height 200ms ease;
+  }
+
+  .br-workspace.has-tags.has-detail .br-tag-panel {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Compact landscape split (600~767px): tighter detail padding alongside card list. */
+@media (min-width: 600px) and (max-width: 767px) and (orientation: landscape) {
+  .br-workspace.has-detail {
+    gap: var(--sp-10);
+  }
+
+  .br-workspace.has-detail .br-detail {
+    padding: var(--sp-12);
+  }
+
+  .br-workspace.has-detail .br-detail-bar {
+    margin: calc(var(--sp-12) * -1) calc(var(--sp-12) * -1) 0;
+  }
+}
+
+/* Tablet/small-window landscape split (768~1023px): keep title readable in table mode. */
+@media (min-width: 768px) and (max-width: 1023px) and (orientation: landscape) {
+  .br-workspace.has-detail .br-col-num,
+  .br-workspace.has-detail .br-col-views,
+  .br-workspace.has-detail .br-col-recommend {
+    display: none;
+  }
+
+  .br-workspace.has-detail .br-col-author {
+    width: 92px;
+  }
+
+  .br-workspace.has-detail .br-col-date {
+    width: 72px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .br-workspace.has-detail {
+    grid-template-columns: minmax(460px, 1fr) minmax(420px, 46%);
+  }
+
+  /* 상세 패널이 닫힌 데스크톱: 타임라인/피드를 2열 그리드로 채워 우측 공백 해소 */
+  .br-workspace:not(.has-detail) .br-stage[data-preset="timeline"] .br-cards,
+  .br-workspace:not(.has-detail) .br-stage[data-preset="mixed"][data-mixed-view="feed"] .br-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(460px, 1fr));
+    align-items: start;
+  }
+}
+
+/* Split pane open at 1024~1279px: drop 번호 and 조회 to keep the title readable. */
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .br-workspace.has-detail .br-col-num,
+  .br-workspace.has-detail .br-col-views {
+    display: none;
+  }
+}
+
+/* ----------------------------------- narrow/portrait: fullscreen drawer */
+
+@media (max-width: 599px), (max-width: 1023px) and (orientation: portrait) {
+  body.br-lock-scroll {
+    overflow: hidden;
+  }
+
+  .br-detail {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-600);
+    height: 100%;
+    max-height: none;
+    overflow: auto;
+    padding: var(--sp-12) var(--sp-12) calc(var(--sp-24) + var(--safe-bottom));
+    border: 0;
+    border-radius: 0;
+    background: var(--bg);
+    box-shadow: none;
+  }
+
+  .br-detail-bar {
+    margin: calc(var(--sp-12) * -1) calc(var(--sp-12) * -1) 0;
+    border-radius: 0;
+    background: var(--bg);
+  }
+}
+
+/* --------------------------------------------- phone: 2 row board card */
+
+@media (max-width: 767px) {
+  .br-toolbar .search-input {
+    display: block !important;
+    flex: 1 1 100%;
+    order: 3;
+  }
+
+  .br-shell {
+    gap: var(--sp-10);
+    padding: var(--sp-12) var(--sp-12) calc(var(--sp-30) + var(--safe-bottom));
+  }
+
+  .br-topbar {
+    gap: var(--sp-10);
+    margin: calc(var(--sp-12) * -1) calc(var(--sp-12) * -1) 0;
+    padding: var(--sp-12) var(--sp-12) var(--sp-8);
+  }
+
+  .br-header h1 {
+    font-size: var(--fs-24);
+  }
+
+  .br-board-wrap {
+    overflow: visible;
+    border: 0;
+    border-radius: 0;
+    background: none;
+  }
+
+  .br-board-table,
+  .br-board-table tbody,
+  .br-board-table tr,
+  .br-board-table td {
+    display: block;
+  }
+
+  .br-board-table thead {
+    display: none;
+  }
+
+  .br-board-table .br-col-num,
+  .br-board-table .br-col-author,
+  .br-board-table .br-col-date,
+  .br-board-table .br-col-views,
+  .br-board-table .br-col-recommend {
+    width: auto;
+  }
+
+  .br-col-num {
+    display: none;
+  }
+
+  /* Two row card: title + badges, then writer/date/views/recommend in a wrapping line. */
+  .br-board-table tbody tr.br-board-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2) var(--sp-10);
+    margin: 0 0 var(--sp-8);
+    padding: var(--sp-10) var(--sp-12);
+    border: var(--bw-thin) solid var(--border);
+    border-radius: var(--radius-2xl);
+    background: var(--panel);
+  }
+
+  .br-board-row td {
+    padding: 0;
+    border: 0;
+  }
+
+  .br-board-row:hover td,
+  .br-board-row:focus-visible td,
+  .br-board-row.is-selected td {
+    background: none;
+  }
+
+  .br-board-row:hover,
+  .br-board-row:focus-visible,
+  .br-board-row.is-selected {
+    border-color: var(--accent);
+  }
+
+  .br-board-row.is-selected {
+    background: var(--accent-soft, rgba(249, 115, 22, 0.14));
+  }
+
+  .br-col-title {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .br-title-wrap {
+    align-items: flex-start;
+  }
+
+  .br-title-text {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .br-badges {
+    flex-wrap: wrap;
+  }
+
+  .br-col-author,
+  .br-col-date,
+  .br-col-views,
+  .br-col-recommend {
+    flex: 0 0 auto;
+    text-align: left;
+    font-size: var(--fs-2xs);
+  }
+
+  .br-col-views::before {
+    content: "조회 ";
+  }
+
+  .br-col-recommend::before {
+    content: "추천 ";
+  }
+
+  .br-col-author {
+    max-width: 40%;
+  }
+
+  .br-comment {
+    margin-left: calc(var(--br-depth, 0) * 10px);
+  }
+}
+
+/* ==========================================================================
+   Phase 2 — timeline/gallery cards (twitter·bluesky·pixiv)
+   data-preset(board|timeline|gallery) on #brShell/#brStage switches between the
+   board table and #brCards. Only style.css / themes.css tokens are used; tokens
+   that exist only in themes.css carry a dark fallback.
+   ========================================================================== */
+
+.br-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-10);
+  min-width: 0;
+}
+
+/* gallery preset: responsive tile grid. minmax(min(…, 100%), 1fr) keeps 390px
+   viewports from overflowing horizontally. */
+.br-stage[data-preset="gallery"] .br-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr));
+  gap: var(--sp-10);
+}
+
+.br-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+  box-sizing: border-box;
+  min-width: 0;
+  padding: var(--sp-10) var(--sp-12);
+  border: var(--bw-thin) solid var(--border);
+  border-radius: var(--radius-2xl);
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.br-card:hover,
+.br-card:focus-visible {
+  border-color: var(--accent);
+}
+
+.br-card:focus-visible {
+  outline: var(--bw-thick) solid var(--accent);
+  outline-offset: -2px;
+}
+
+.br-card.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(249, 115, 22, 0.14));
+}
+
+.br-card-media {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.br-card-thumb {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  border: var(--bw-thin) solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+
+.br-card-thumb.is-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 4 / 3;
+  color: var(--muted);
+  font-size: var(--fs-xl, 20px);
+}
+
+/* gallery tiles keep a fixed ratio so the grid stays even */
+.br-stage[data-preset="gallery"] .br-card-thumb {
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+
+/* timeline keeps the whole image (contain) instead of cropping the art */
+.br-card-timeline .br-card-thumb {
+  width: auto;
+  max-height: 320px;
+  object-fit: contain;
+}
+
+.br-card-media .br-media-badge {
+  position: absolute;
+  right: var(--sp-6);
+  bottom: var(--sp-6);
+  padding: 0 var(--sp-6);
+  border-radius: var(--radius-pill);
+  background: var(--surface-nav, #0f1623);
+}
+
+.br-card-media .br-rating {
+  position: absolute;
+  top: var(--sp-6);
+  left: var(--sp-6);
+}
+
+.br-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+
+.br-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2) var(--sp-8);
+  min-width: 0;
+}
+
+.br-card-author {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.br-card-handle {
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+  overflow-wrap: anywhere;
+}
+
+.br-card-date {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.br-card-body {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  overflow: hidden;
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-md);
+  line-height: var(--lh-normal);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.br-card-body.is-empty {
+  color: var(--muted);
+}
+
+.br-card-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------- chips */
+
+.br-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
+.br-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-6);
+  border-radius: var(--radius-pill);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: var(--fs-3xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.br-tag {
+  color: var(--accent-soft-text, var(--accent));
+}
+
+.br-rating.is-safe {
+  background: var(--inherited-lite-soft, rgba(94, 234, 212, 0.14));
+  color: var(--inherited-lite, #5eead4);
+}
+
+.br-rating.is-questionable {
+  background: var(--accent-soft, rgba(249, 115, 22, 0.14));
+  color: var(--accent);
+}
+
+.br-rating.is-explicit,
+.br-chip.is-sensitive {
+  background: var(--danger-soft, rgba(248, 113, 113, 0.14));
+  color: var(--danger-soft-text, #fecaca);
+}
+
+/* ------------------------------------------------------- feed detail */
+
+.br-detail-handle {
+  color: var(--muted);
+  font-weight: var(--fw-normal);
+}
+
+.br-detail-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+}
+
+.br-detail-body.is-empty {
+  color: var(--muted);
+}
+
+/* ------------------------------------- phone: no horizontal overflow */
+
+@media (max-width: 767px) {
+  .br-stage[data-preset="gallery"] .br-cards {
+    grid-template-columns: repeat(auto-fill, minmax(min(140px, 100%), 1fr));
+  }
+
+  .br-card {
+    padding: var(--sp-8) var(--sp-10);
+  }
+
+  .br-card-timeline .br-card-thumb {
+    max-height: 240px;
+  }
+}
+
+/* ==========================================================================
+   Phase 3 — booru tag panel + episode layout
+   booru(e621·danbooru·gelbooru·sankaku·rule34.paheal): #brTagPanel is a
+   workspace column on desktop (>=1024px) and a stacked panel above the list
+   on smaller screens. episode(naverwebtoon): list cards + vertical media
+   reader in the detail pane. Only style.css / themes.css tokens are used;
+   tokens that exist only in themes.css carry a dark fallback.
+   ========================================================================== */
+
+/* ---------------------------------------------------------- tag panel */
+
+.br-tag-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-10);
+  box-sizing: border-box;
+  min-width: 0;
+  padding: var(--sp-10) var(--sp-12);
+  border: var(--bw-thin) solid var(--border);
+  border-radius: var(--radius-2xl);
+  background: var(--panel);
+}
+
+.br-tag-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-6);
+}
+
+.br-tag-panel-title {
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+}
+
+.br-tag-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
+.br-tag-cat {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-semibold);
+}
+
+.br-tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
+/* Tag chips are buttons; max-width + overflow-wrap keep 390px viewports
+   from overflowing horizontally. */
+.br-tag-btn {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0 var(--sp-6);
+  border: var(--bw-thin) solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--panel-2);
+  color: var(--accent-soft-text, var(--accent));
+  font-family: inherit;
+  font-size: var(--fs-3xs);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.br-tag-btn:hover {
+  border-color: var(--accent);
+}
+
+.br-tag-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(249, 115, 22, 0.14));
+  color: var(--accent);
+  font-weight: var(--fw-semibold);
+}
+
+.br-tag-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+
+.br-tag-active {
+  color: var(--accent);
+}
+
+/* booru detail: categorized tag groups inside the detail pane */
+.br-tag-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+
+/* ----------------------------------------- booru: tag column on desktop */
+
+@media (min-width: 1024px) {
+  .br-workspace.has-tags {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+
+  /* has-tags + has-detail: tags | list | detail (beats .has-detail alone). */
+  .br-workspace.has-tags.has-detail {
+    grid-template-columns: 220px minmax(0, 1fr) minmax(380px, 42%);
+  }
+
+  .br-workspace.has-tags.has-detail .br-tag-panel {
+    grid-column: auto;
+  }
+
+  .br-workspace.has-tags .br-tag-panel {
+    position: sticky;
+    top: calc(var(--br-topbar-offset, 0px) + var(--sp-12));
+    max-height: calc(100vh - var(--br-topbar-offset, 0px) - var(--sp-24));
+    max-height: calc(100dvh - var(--br-topbar-offset, 0px) - var(--sp-24));
+    overflow: auto;
+    transition: top 200ms ease, max-height 200ms ease;
+  }
+}
+
+/* ------------------------------------- booru: thumbnail grid of cards */
+
+.br-stage[data-preset="booru"] .br-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr));
+  gap: var(--sp-10);
+}
+
+/* booru tiles keep a fixed ratio so the grid stays even */
+.br-stage[data-preset="booru"] .br-card-thumb {
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+
+/* ------------------------------------------------- episode layout */
+
+/* episode cards stay a single-column list; thumbs keep the whole page */
+.br-card-episode .br-card-thumb {
+  width: auto;
+  max-height: 240px;
+  object-fit: contain;
+}
+
+/* vertical episode reader: full-width media stacked in the detail pane */
+.br-episode-viewer .br-media {
+  gap: var(--sp-12);
+}
+
+.br-episode-viewer .br-media-img {
+  width: 100%;
+}
+
+.br-episode-viewer .br-media-video {
+  width: 100%;
+}
+
+/* ------------------------------------- phone: no horizontal overflow */
+
+@media (max-width: 767px) {
+  .br-stage[data-preset="booru"] .br-cards {
+    grid-template-columns: repeat(auto-fill, minmax(min(140px, 100%), 1fr));
+  }
+
+  .br-tag-panel {
+    padding: var(--sp-8) var(--sp-10);
+  }
+}
+
+/* ==========================================================================
+   Multiple sites — toggle chips, site badge, mixed feed/grid
+   #brSiteBar chips are toggle buttons (aria-pressed). When the selected
+   sites span more than one layout the server reports data-preset="mixed"
+   and #brViewToggle switches the already-loaded items between a unified
+   feed (default) and a gallery-style grid. Only style.css / themes.css
+   tokens are used; tokens that exist only in themes.css carry a fallback.
+   ========================================================================== */
+
+/* «전체» 칩은 개별 사이트 칩과 구분되게 살짝 다른 배경을 쓴다. */
+.br-site-chip-all {
+  background: var(--panel-2);
+  font-weight: var(--fw-semibold);
+}
+
+.br-site-chip-all.is-active {
+  background: var(--accent-soft, rgba(249, 115, 22, 0.14));
+}
+
+/* ------------------------------------------------------- view toggle */
+
+.br-view-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-4);
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: var(--sp-2);
+  border: var(--bw-thin) solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--panel);
+}
+
+.br-view-toggle.hidden {
+  display: none;
+}
+
+.br-view-toggle .btn {
+  min-width: 0;
+  border-radius: var(--radius-pill);
+  padding: var(--sp-4) var(--sp-10);
+  white-space: nowrap;
+}
+
+.br-view-toggle .btn.is-active {
+  background: var(--accent-soft, rgba(249, 115, 22, 0.14));
+  color: var(--accent);
+  font-weight: var(--fw-semibold);
+}
+
+/* -------------------------------------------------------- site badge */
+
+.br-site-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  max-width: 100%;
+  padding: 0 var(--sp-6);
+  border: var(--bw-thin) solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--panel-2);
+  color: var(--accent-soft-text, var(--accent));
+  font-size: var(--fs-3xs);
+  font-weight: var(--fw-semibold);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------ mixed feed / grid */
+
+.br-card-mixed-feed .br-card-head,
+.br-card-mixed-grid .br-card-head {
+  align-items: center;
+}
+
+/* 피드 카드는 제목·본문이 길어도 폭을 늘리지 않는다. */
+.br-card-mixed-feed .br-card-body,
+.br-card-mixed-feed .br-card-title {
+  max-width: 100%;
+}
+
+/* 통합 그리드: 갤러리와 같은 반응형 타일. minmax(min(…, 100%), 1fr) 이라
+   390px 뷰포트에서도 가로로 넘치지 않는다. */
+.br-stage[data-preset="mixed"][data-mixed-view="grid"] .br-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr));
+  gap: var(--sp-10);
+}
+
+.br-stage[data-preset="mixed"][data-mixed-view="grid"] .br-card-thumb {
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+
+/* 썸네일이 없는 텍스트 글은 빈 타일 대신 제목·본문 미리보기 박스로 그린다. */
+.br-card-text-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  overflow: hidden;
+  margin: 0;
+  padding: var(--sp-6) var(--sp-8);
+  border: var(--bw-thin) dashed var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-normal);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.br-card-text-preview.is-empty {
+  color: var(--muted);
+}
+
+@media (max-width: 767px) {
+  .br-stage[data-preset="mixed"][data-mixed-view="grid"] .br-cards {
+    grid-template-columns: repeat(auto-fill, minmax(min(140px, 100%), 1fr));
+  }
+
+  /* 390px: 전환 버튼이 줄바꿈 없이 들어가도록 여백을 줄인다. */
+  .br-view-toggle .btn {
+    padding: var(--sp-4) var(--sp-8);
+  }
+}
+
+/* ==========================================================================
+   Phase 4 — 추천(For You)·랜덤 정렬과 «안 본 글» 필터
+   두 버튼 모두 툴바에 있고, 표시·눌린 상태는 js/browse.js syncFeedControls 가 맞춘다.
+   ========================================================================== */
+
+/* «새로 섞기»: 시드 기반 정렬(foryou·random)에서만 보인다. */
+.br-shuffle-btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* «안 본 글» 토글: 눌린 상태를 액센트로 표시한다(aria-pressed 와 짝). */
+.br-unseen-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(249, 115, 22, 0.14));
+  color: var(--accent);
+}
+
+/* 추천 이유 칩(인기·최신·발굴·추천): 다른 지표 칩보다 한 단계 약하게. */
+.br-reason-chip {
+  background: var(--accent-soft, rgba(249, 115, 22, 0.14));
+  color: var(--accent);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-sm);
+}
+
+/* 취향 학습이 반영된 이유(«취향»): 톤 칩 위에 액센트 테두리를 더해 한 단계 강조한다. */
+.br-reason-chip.is-taste {
+  border: var(--bw-thin) solid var(--accent);
+  background: var(--accent-soft, rgba(249, 115, 22, 0.14));
+  color: var(--accent);
+  font-weight: var(--fw-semibold);
+}
+
+/* 이미 열어 본 글: 필터가 꺼져 있어도 지우지 않고 톤만 낮춘다. */
+.br-board-row.is-seen .br-title-text {
+  color: var(--muted);
+}
+
+.br-card.is-seen {
+  border-style: dashed;
+}
+
+.br-card.is-seen .br-card-title,
+.br-card.is-seen .br-card-body {
+  color: var(--muted);
+}
+
+@media (max-width: 767px) {
+  /* 390px: 툴바 버튼 두 개가 한 줄에 들어가도록 여백을 줄인다. */
+  .br-shuffle-btn,
+  .br-unseen-btn {
+    padding: var(--sp-4) var(--sp-8);
+  }
+}
+
+/* ==========================================================================
+   Phase 3 — 로컬 좋아요(♥)·북마크(★)·숨김
+   버튼은 카드·보드 행·상세 바가 같은 마크업(feedbackActionsHtml)을 쓴다.
+   클릭은 js/browse.js toggleFeedback 이 낙관적으로 반영하고 실패 시 되돌린다.
+   ========================================================================== */
+
+.br-fb-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-4);
+  margin-left: auto;
+}
+
+.br-fb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 var(--sp-6);
+  border: var(--bw-thin) solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: var(--fs-3xs);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--lh-none);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.br-fb-btn:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.br-fb-btn:focus-visible {
+  outline: var(--bw-thin) solid var(--accent);
+  outline-offset: var(--sp-2);
+}
+
+/* 눌린 반응: 좋아요·북마크는 액센트, 숨김은 경고 톤으로 구분한다. */
+.br-fb-btn.is-liked,
+.br-fb-btn.is-bookmarked {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(249, 115, 22, 0.14));
+  color: var(--accent);
+}
+
+.br-fb-btn.is-hidden {
+  border-color: var(--danger);
+  background: var(--danger-soft, rgba(239, 68, 68, 0.14));
+  color: var(--danger);
+}
+
+/* 카드용 축약 버튼은 한 단계 작게(상세 바는 «숨김/숨김 해제» 텍스트를 쓴다). */
+.br-fb-actions.is-compact .br-fb-btn {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 var(--sp-4);
+}
+
+/* 상세 바에서는 액션 묶음 안에 들어가므로 오른쪽 자동 여백을 끈다. */
+.br-detail-actions .br-fb-actions {
+  margin-left: 0;
+}
+
+/* 보드 표의 제목 칸은 좁다 — 버튼 줄이 제목 아래에서 따로 흐르게 한다. */
+.br-col-title .br-fb-actions {
+  margin-top: var(--sp-4);
+}
+
+@media (max-width: 767px) {
+  /* 390px: 카드 헤드가 넘치지 않도록 축약 버튼을 더 줄인다. */
+  .br-fb-actions.is-compact .br-fb-btn {
+    padding: 0 var(--sp-2);
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Floating topbar (matches /recommend compact floating pills):
+   strip the solid bar backdrop so posts remain visible between floating controls.
+   --------------------------------------------------------------------------- */
+.br-topbar.is-floating {
+  background: transparent;
+  border-bottom-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  pointer-events: none;
+}
+
+.br-topbar.is-floating:not(.is-hidden) .br-header-title,
+.br-topbar.is-floating:not(.is-hidden) .br-header-actions,
+.br-topbar.is-floating:not(.is-hidden) .br-site-bar,
+.br-topbar.is-floating:not(.is-hidden) .br-toolbar select,
+.br-topbar.is-floating:not(.is-hidden) .br-toolbar .search-input,
+.br-topbar.is-floating:not(.is-hidden) .br-toolbar .btn,
+.br-topbar.is-floating:not(.is-hidden) .br-view-toggle,
+.br-topbar.is-floating:not(.is-hidden) .br-toolbar-extra,
+.br-topbar.is-floating:not(.is-hidden) .br-count {
+  pointer-events: auto;
+}
+
+.br-topbar.is-floating .br-header-title {
+  align-items: center;
+  padding: var(--sp-4) var(--sp-12);
+  border: var(--bw-thin) solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-nav, var(--panel));
+  box-shadow: var(--shadow-sm, 0 2px 10px rgba(0, 0, 0, 0.4));
+}
+
+.br-topbar.is-floating .br-header h1 {
+  font-size: var(--fs-lg);
+  line-height: 1.25;
+}
+
+.br-topbar.is-floating .br-header-actions .btn,
+.br-topbar.is-floating .br-site-chip,
+.br-topbar.is-floating .br-toolbar select,
+.br-topbar.is-floating .br-toolbar .search-input,
+.br-topbar.is-floating .br-toolbar .btn,
+.br-topbar.is-floating .br-view-toggle {
+  box-shadow: var(--shadow-sm, 0 2px 10px rgba(0, 0, 0, 0.4));
+}
+
+.br-topbar.is-floating .br-site-bar {
+  padding: 5px 2px 6px;
+  margin-top: -5px;
+  margin-bottom: -5px;
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
+}
+
+.br-topbar.is-floating .br-site-chip {
+  background: var(--surface-nav, var(--panel));
+}
+
+.br-topbar.is-floating .br-site-chip.is-active,
+.br-topbar.is-floating .br-unseen-btn.is-active {
+  background: var(--surface-nav, var(--panel));
+  box-shadow: var(--shadow-sm, 0 2px 10px rgba(0, 0, 0, 0.4)),
+    inset 0 0 0 999px var(--accent-soft, rgba(249, 115, 22, 0.14));
+}
+
+.br-topbar.is-floating .br-count {
+  padding: var(--sp-4) var(--sp-10);
+  border: var(--bw-thin) solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-nav, var(--panel));
+  box-shadow: var(--shadow-sm, 0 2px 10px rgba(0, 0, 0, 0.4));
+}

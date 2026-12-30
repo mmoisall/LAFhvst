@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 from datetime import datetime
 
 from . import browser_manager, dcinside, dpi_relay, error_logger, metadata, models, site_url, utils
@@ -499,6 +500,21 @@ def repair_placeholder_credentials(path: str | None = None) -> list[dict]:
     return changed
 
 
+def _validate_gdl_url(url: str) -> str:
+    """gallery-dl 인자로 넘길 URL 검증(옵션 주입 차단).
+
+    `-` 로 시작하는 문자열은 gallery-dl 이 옵션으로 parsed 하므로 거부하고,
+    http(s) 이외의 스킴이 명시된 URL(`file://`, `javascript:` 등)도 거부한다.
+    """
+    text = str(url or "").strip()
+    if not text or text.startswith("-"):
+        raise ValueError("Invalid URL for gallery-dl")
+    scheme = urllib.parse.urlsplit(text).scheme.lower()
+    if scheme and scheme not in ("http", "https"):
+        raise ValueError("Invalid URL for gallery-dl")
+    return text
+
+
 def build_command(
     url: str,
     directory: str | None = None,
@@ -551,7 +567,9 @@ def build_command(
     if limit_rate:
         command.extend(["--limit-rate", str(limit_rate)])
     command.extend(list(options or []))
-    command.append(url)
+    # `--` 옵션 종료자 뒤에 URL 을 놓아, URL 이 `-` 로 시작해도 옵션으로 parsed 되지 않게 한다.
+    safe_url = _validate_gdl_url(url)
+    command.extend(["--", safe_url])
     return command
 
 
@@ -584,12 +602,15 @@ async def run_gdl(
         return {"ok": False, "errors": [{"code": None, "message": "empty url"}], "directory": directory}
     if directory:
         await asyncio.to_thread(utils.ensure_dir, directory)
-    command = build_command(
-        target,
-        directory=directory or None,
-        options=list(options or []),
-        date_after=date_after,
-    )
+    try:
+        command = build_command(
+            target,
+            directory=directory or None,
+            options=list(options or []),
+            date_after=date_after,
+        )
+    except ValueError as exc:
+        return {"ok": False, "errors": [{"code": None, "message": str(exc)}], "directory": directory}
     try:
         process = await start_process(command)
         result = await wait_process_streaming(process, timeout=timeout)
@@ -679,15 +700,19 @@ async def list_source_posts(
     if post_range:
         command_options.extend(["--post-range", str(post_range)])
     command_options.extend(list(options or []))
-    command = build_command(
-        target,
-        write_info_json=False,
-        options=command_options,
-        sleep_request=sleep_request,
-        retries=retries,
-        timeout=http_timeout,
-        use_app_config=use_app_config,
-    )
+    try:
+        command = build_command(
+            target,
+            write_info_json=False,
+            options=command_options,
+            sleep_request=sleep_request,
+            retries=retries,
+            timeout=http_timeout,
+            use_app_config=use_app_config,
+        )
+    except ValueError as exc:
+        empty["errors"] = [{"code": None, "message": str(exc)}]
+        return empty
     try:
         process = await start_process(command)
         result = await wait_process_streaming(
@@ -883,7 +908,8 @@ async def execute(command: list[str], cwd: str | None = None, timeout: int | Non
 RATE_LIMIT_CODES = {"88", "420", "429"}
 
 _RATE_LIMIT_RE = re.compile(
-    r"code[\s:=#-]*8{2,}\b|rate[\s_-]?limit|too many requests|\b429\b",
+    r"code[\s:=#-]*8{2,}\b|rate[\s_-]?limit|too many requests|"
+    r"http\s*(?:error\s*)?429|status\s*(?:code\s*)?[:=]?\s*429|429\s+too\s+many",
     re.IGNORECASE,
 )
 
@@ -925,7 +951,10 @@ _AUTH_RE = re.compile(
     r"\blogin\b|\bsign[\s-]?in\b|\bauthenticat",
     re.IGNORECASE,
 )
-_SHORT_RATE_RE = re.compile(r"\b429\b")
+_SHORT_RATE_RE = re.compile(
+    r"http\s*(?:error\s*)?429|status\s*(?:code\s*)?[:=]?\s*429|429\s+too\s+many",
+    re.IGNORECASE,
+)
 
 
 def classify_error(errors) -> str:
@@ -1529,11 +1558,16 @@ def profile_proxy_option(profile) -> list[str]:
     return options
 
 
-async def _wait_for_profile(group_id, wait_cap_seconds: int) -> dict | None:
-    """그룹 내 가용 계정이 나올 때까지 (쿨다운/그룹 쿨다운 해제 시각까지) 대기 후 반환."""
+async def _wait_for_profile(group_id, wait_cap_seconds: int, cancel_token=None) -> dict | None:
+    """그룹 내 가용 계정이 나올 때까지 (쿨다운/그룹 쿨다운 해제 시각까지) 대기 후 반환.
+
+    `cancel_token`이 있으면 1초 단위로 분할 대기하며 취소 시 즉시 None을 반환한다.
+    """
     if not group_id:
         return None
     while True:
+        if cancel_token is not None and cancel_token.cancelled:
+            return None
         profile = await asyncio.to_thread(_db_acquire_profile, group_id)
         if profile:
             return profile
@@ -1541,14 +1575,26 @@ async def _wait_for_profile(group_id, wait_cap_seconds: int) -> dict | None:
         if wait_seconds is None:
             return None
         sleep_for = min(max(wait_seconds, 1.0), max(1, wait_cap_seconds)) + 0.5
-        await asyncio.sleep(sleep_for)
+        # 1초 단위로 나눠 취소token을 확인한다(긴 sleep 중 취소가 지연되지 않게).
+        remaining = sleep_for
+        while remaining > 0:
+            if cancel_token is not None and cancel_token.cancelled:
+                return None
+            step = min(1.0, remaining)
+            await asyncio.sleep(step)
+            remaining -= step
 
 
-async def _wait_for_single_profile(profile_id, wait_cap_seconds: int) -> dict | None:
-    """단일 프로파일이 가용해질 때까지 (쿨다운 해제 시각까지) 대기 후 반환."""
+async def _wait_for_single_profile(profile_id, wait_cap_seconds: int, cancel_token=None) -> dict | None:
+    """단일 프로파일이 가용해질 때까지 (쿨다운 해제 시각까지) 대기 후 반환.
+
+    `cancel_token`이 있으면 1초 단위로 분할 대기하며 취소 시 즉시 None을 반환한다.
+    """
     if not profile_id:
         return None
     while True:
+        if cancel_token is not None and cancel_token.cancelled:
+            return None
         profile = await asyncio.to_thread(_db_acquire_single_profile, profile_id)
         if profile:
             return profile
@@ -1556,7 +1602,13 @@ async def _wait_for_single_profile(profile_id, wait_cap_seconds: int) -> dict | 
         if wait_seconds is None:
             return None
         sleep_for = min(max(wait_seconds, 1.0), max(1, wait_cap_seconds)) + 0.5
-        await asyncio.sleep(sleep_for)
+        remaining = sleep_for
+        while remaining > 0:
+            if cancel_token is not None and cancel_token.cancelled:
+                return None
+            step = min(1.0, remaining)
+            await asyncio.sleep(step)
+            remaining -= step
 
 
 def profile_cooldown_wait(profile_id) -> float | None:
@@ -1897,6 +1949,22 @@ async def collect_with_failover(
     - 성공: 처리량/회복 시간/한도를 유기적으로 갱신.
     - `run_timeout`/`stall_timeout` 으로 끊긴 실행은 실패가 아니라 미완료로 알린다.
     """
+    try:
+        _validate_gdl_url(source.get("url"))
+    except ValueError as exc:
+        # 소스 URL 이 gallery-dl 옵션으로 오인될 수 있는 형태면 프로세스 를 띄우지 않는다.
+        return {
+            "ok": False,
+            "cancelled": False,
+            "returncode": None,
+            "errors": [{"code": None, "message": str(exc)}],
+            "rate_limited": False,
+            "profile": None,
+            "attempts": 0,
+            "failovers": [],
+            "usage_delta": 0,
+            "files_written": 0,
+        }
     await asyncio.to_thread(utils.ensure_dir, directory)
     before_count = await asyncio.to_thread(utils.count_directory_files, directory, False)
     failovers: list[dict] = []
@@ -1904,10 +1972,11 @@ async def collect_with_failover(
     last_errors: list[dict] = []
     last_result: dict = {}
     # 시도가 스트리밍 단계까지 못 가고 끝날 수 있다(프로필 잠금 등). 그때도
-    # 반환 dict 의 usage_delta 를 읽을 수 있도록 여기서 초기화한다.
+    # 반환 dict 의 usage_delta/files_written 을 읽을 수 있도록 여기서 초기화한다.
     usage_delta = 0
+    files_written = 0
     group = await asyncio.to_thread(_db_group, group_id) if group_id else None
-    clearance_checked = False
+    clearance_checked_ids: set[int] = set()
     challenge_refreshed = False
     clearance_renewed = False
 
@@ -1916,14 +1985,36 @@ async def collect_with_failover(
             break
         attempts += 1
         held = None
-        if group and group.get("shared_limit"):
-            held = _group_semaphore(group_id, group.get("concurrent_limit") or 1)
-            await held.acquire()
         try:
             if profile_id:
-                profile = await _wait_for_single_profile(profile_id, wait_cap_seconds)
+                profile = await _wait_for_single_profile(
+                    profile_id, wait_cap_seconds, cancel_token=cancel_token
+                )
             else:
-                profile = await _wait_for_profile(group_id, wait_cap_seconds)
+                profile = await _wait_for_profile(
+                    group_id, wait_cap_seconds, cancel_token=cancel_token
+                )
+
+            # 그룹 공유 한도 세마포어는 프로파일 획득 *이후*에 획득한다.
+            # 쿨다운 대기를 세마포어 점유 상태에서 보내면 같은 그룹의 다른 수집이
+            # 줄 서는 동안_slot을 점유해 처리량이 떨어진다.
+            if group and group.get("shared_limit") and profile is not None:
+                held = _group_semaphore(group_id, group.get("concurrent_limit") or 1)
+                await held.acquire()
+                if cancel_token is not None and cancel_token.cancelled:
+                    held.release()
+                    held = None
+                    return {
+                        "ok": False,
+                        "cancelled": True,
+                        "returncode": None,
+                        "errors": [],
+                        "rate_limited": False,
+                        "profile": None,
+                        "attempts": attempts,
+                        "failovers": failovers,
+                        "usage_delta": usage_delta,
+                    }
 
             if profile is None:
                 # 잠금(auth 실패) 상태면 쿠키 없이 실행하지 않는다. 그대로 돌리면
@@ -1957,8 +2048,20 @@ async def collect_with_failover(
                 if os.path.isfile(cookie_path):
                     command_options.extend(["--cookies", cookie_path])
                 command_options.extend(profile_proxy_option(profile))
-                if not clearance_checked:
-                    clearance_checked = True
+                # pixiv는 프로파일별 refresh token을 context_dir에 저장해 두면
+                # 해당 프로파일 수집에만 주입한다(전역 config 공유 방지).
+                if str(source.get("site") or "").strip().lower() == "pixiv" and profile.get("context_dir"):
+                    from . import pixiv_auth
+                    profile_token = pixiv_auth.load_profile_refresh_token(
+                        utils.resolve_context_dir(profile.get("context_dir"))
+                    )
+                    if profile_token:
+                        command_options.extend(
+                            ["-o", "extractor.pixiv.refresh-token=%s" % profile_token]
+                        )
+                profile_id_key = profile.get("id")
+                if profile_id_key not in clearance_checked_ids:
+                    clearance_checked_ids.add(profile_id_key)
                     refreshed = await _ensure_clearance(
                         source.get("site"), profile, source.get("url")
                     )
@@ -1979,7 +2082,9 @@ async def collect_with_failover(
                 # gallery-dl 의 dcinside 추출기는 게시물 목록·갤로그·검색을 못 훑고
                 # 원본 첨부도 놓친다. 수집은 앱이 직접 하지만 프로파일 쿠키·페이싱·결과
                 # 계약은 gallery-dl 경로와 같게 맞춘다(아래 _collect_dcinside).
-                return await _collect_dcinside(
+                # run_timeout이 있으면 asyncio.wait_for로 감싸고,
+                # rate_limited/auth 실패 시 즉시 return하지 않고 failover 루프를 계속한다.
+                dc_task = _collect_dcinside(
                     source,
                     directory,
                     date_after=date_after,
@@ -1996,6 +2101,50 @@ async def collect_with_failover(
                     group=group,
                     group_id=group_id,
                 )
+                if run_timeout:
+                    try:
+                        dc_result = await asyncio.wait_for(dc_task, timeout=run_timeout)
+                    except asyncio.TimeoutError:
+                        dc_result = {
+                            "ok": False,
+                            "timeout": True,
+                            "errors": [{"code": None, "message": "wall-clock timeout"}],
+                            "rate_limited": False,
+                            "usage_delta": 0,
+                        }
+                else:
+                    dc_result = await dc_task
+                dc_kind = classify_error(dc_result.get("errors") or [])
+                dc_rate_limited = bool(dc_result.get("rate_limited")) or dc_kind in (
+                    "rate_limit",
+                    "short_rate",
+                )
+                if (
+                    (dc_rate_limited or dc_kind == "auth")
+                    and profile
+                    and attempts <= max_failovers
+                ):
+                    # 디시도 gallery-dl 경로와 동일하게 페일오버한다.
+                    if dc_result.get("usage_delta"):
+                        await asyncio.to_thread(
+                            _db_add_usage, profile["id"], dc_result["usage_delta"]
+                        )
+                    await asyncio.to_thread(
+                        _db_apply_rate_limit, profile["id"], dc_kind or "rate_limit", source.get("id")
+                    )
+                    await asyncio.to_thread(_db_group_rate_limit, group_id, profile["id"])
+                    await asyncio.to_thread(
+                        _db_egress_pressure, profile["id"], dc_kind or "rate_limit", dc_result.get("usage_delta", 0)
+                    )
+                    if log_errors is not None:
+                        await log_errors(
+                            source.get("id"),
+                            dc_result.get("errors")
+                            or [{"code": None, "message": "dcinside collection failed"}],
+                        )
+                    failovers.append(profile)
+                    continue
+                return dc_result
             pacing_band = _pacing_band(profile, group)
             has_sleep_request = any(
                 str(opt).startswith("--sleep-request") for opt in command_options
@@ -2050,13 +2199,17 @@ async def collect_with_failover(
             rate_limited = bool(result.get("rate_limited")) or kind in ("rate_limit", "short_rate")
 
             after_count = await asyncio.to_thread(utils.count_directory_files, directory, False)
-            usage_delta = max(0, after_count - before_count)
+            attempt_files = max(0, after_count - before_count)
+            files_written += attempt_files
+            usage_delta = attempt_files
             before_count = after_count
             last_result = result
             last_errors = errors
 
             if cancel_token is not None and cancel_token.cancelled:
                 # 사용자(원격 포함) 취소: 실패로 기록하지 않고 즉시 종료한다.
+                # 이미 내려받은 파일의 .metadata를 정리해 다음 실행에서 재수집되지 않게 한다.
+                await asyncio.to_thread(metadata.relocate_metadata, directory)
                 return {
                     "ok": False,
                     "cancelled": True,
@@ -2067,10 +2220,22 @@ async def collect_with_failover(
                     "attempts": attempts,
                     "failovers": failovers,
                     "usage_delta": usage_delta,
+                    "files_written": files_written,
                 }
 
             if result.get("returncode") == 0 and not result.get("timeout") and not rate_limited:
                 if profile:
+                    # 성공 경로에서도 요청 수 기반으로 사용량을 적립한다.
+                    # 신규 파일이 0건이어도 최소 1 요청으로 계상해
+                    # "신규 0건 순회"의 이그레스/용량 사각지대를 제거한다.
+                    req_count = count_requests(result.get("stderr", ""))
+                    if req_count > 0:
+                        usage_delta = max(1, req_count)
+                    else:
+                        usage_delta = max(1, attempt_files)
+                    await asyncio.to_thread(
+                        _db_add_usage, profile["id"], usage_delta
+                    )
                     await asyncio.to_thread(
                         _db_record_recovery,
                         profile["id"],
@@ -2097,6 +2262,7 @@ async def collect_with_failover(
                     "attempts": attempts,
                     "failovers": failovers,
                     "usage_delta": usage_delta,
+                    "files_written": files_written,
                     "yaml_count": yaml_count,
                 }
 
@@ -2185,6 +2351,10 @@ async def collect_with_failover(
                 {"code": None, "message": "gallery-dl exited with a non-zero status"}
             ]
     cancelled = bool(cancel_token is not None and cancel_token.cancelled)
+    # 타임아웃·정체·실패로 중단된 경우에도 이미 내려받은 파일의 .metadata를 정리한다.
+    # 다음 실행에서 같은 파일을 다시 수집하지 않도록 한다.
+    if timed_out or stalled or incomplete or cancelled:
+        await asyncio.to_thread(metadata.relocate_metadata, directory)
     return {
         "ok": False,
         "cancelled": cancelled,
@@ -2198,6 +2368,7 @@ async def collect_with_failover(
         "stalled": stalled,
         "incomplete": incomplete,
         "usage_delta": int(usage_delta or 0),
+        "files_written": files_written,
     }
 
 
@@ -2346,7 +2517,7 @@ async def fetch_twitter_identity(
         return result
     command = build_command(
         url,
-        options=["--dump-json", "--cookies", cookie_path],
+        options=["--dump-json", "--cookies", cookie_path] + profile_proxy_option(profile),
         write_info_json=False,
     )
 

@@ -49,7 +49,7 @@ FastAPI + pywebview 데스크톱 앱(Windows, Python 3.11+). gallery-dl을 백�
 - 스케줄러 틱이 수집 큐가 빈 뒤에만 감사 1건을 돌린다(`core/post_audit.py`). 예산·판정 규칙은 `docs/post-audit.md`.
 - 읽기: `GET /api/agent/audit`, 즉시 실행: `POST /api/sources/{id}/audit`, 무시: `POST /api/audit/missing/{id}/ignore`.
 - 감사 트래픽은 `profile_add_usage`/`egress_record_success` 에 적립되고 학습 이벤트에 `actor='audit'` 로 남는다.
-- `gone` 은 "삭제"가 아니라 "원격 목록에서 사라짐"이다. 로컬 파일은 지우지 않고 `[DELETED]` 에 하드링크로 보관한다.
+- `gone` 은 "삭제"가 아니라 "원격 목록에서 사라짐"이다. 로컬 파일은 지우지 않고 `[RESCUED]` 에 하드링크로 보관한다.
 
 ## 커밋
 

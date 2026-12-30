@@ -219,6 +219,19 @@
     buildSwatches();
   }
 
+  /* 크로스탭 동기화: 다른 탭에서 테마를 바꾸면 localStorage 가 갱신되고 storage 이벤트가 온다.
+     이 탭은 저장값을 다시 쓰지 않고(왕복 방지) 조용히 적용만 한다. node 테스트 스텁에는
+     window.addEventListener 가 없을 수 있어 typeof 가드가 필요하다. */
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("storage", function (event) {
+      if (event.key !== STORAGE_KEY) {
+        return;
+      }
+      applyTheme(event.newValue || DEFAULT_THEME, { silent: true });
+      syncSelect();
+    });
+  }
+
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", init);
   } else {

@@ -114,6 +114,7 @@ async def _loop(
     peer_trigger=None,
     friend_trigger=None,
     audit_trigger=None,
+    report_trigger=None,
 ) -> None:
     while True:
         try:
@@ -132,6 +133,10 @@ async def _loop(
                 # 슬롯 가용성/예산을 보고 판단하므로 여기서는 조건 없이 부른다.
                 if audit_trigger is not None:
                     await audit_trigger()
+            # 정기 현황 보고는 스케줄러 일시정지 상태에서도 상태를 알릴 수 있도록
+            # schedulerEnabled 밖에서 자체 활성화 플래그로 판단한다.
+            if report_trigger is not None:
+                await report_trigger()
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # 틱 실패가 자동 수집을 영구히 멈추지 않게
@@ -146,6 +151,7 @@ def start_scheduler(
     peer_trigger=None,
     friend_trigger=None,
     audit_trigger=None,
+    report_trigger=None,
 ) -> asyncio.Task:
     global _task
     if _task is not None and not _task.done():
@@ -158,6 +164,7 @@ def start_scheduler(
             peer_trigger,
             friend_trigger,
             audit_trigger,
+            report_trigger,
         ),
         name="lafhvst-scheduler",
     )

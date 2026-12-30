@@ -21,6 +21,8 @@
     popover.textContent = text;
     popover.classList.remove("hidden");
     activeIcon = icon;
+    icon.setAttribute("aria-expanded", "true");
+    icon.setAttribute("aria-describedby", "helpPopover");
     position(icon);
   }
 
@@ -47,6 +49,10 @@
   function hide() {
     if (popover) {
       popover.classList.add("hidden");
+    }
+    if (activeIcon) {
+      activeIcon.setAttribute("aria-expanded", "false");
+      activeIcon.removeAttribute("aria-describedby");
     }
     activeIcon = null;
     pinned = false;
@@ -75,16 +81,18 @@
       var icon = event.target.closest ? event.target.closest(".help-icon") : null;
       if (icon && (event.key === "Enter" || event.key === " ")) {
         event.preventDefault();
-        show(icon);
+        if (activeIcon === icon && pinned) {
+          hide();
+        } else {
+          show(icon);
+          pinned = true;
+        }
       } else if (event.key === "Escape") {
         hide();
       }
     });
 
     document.addEventListener("mouseover", function (event) {
-      if (event.pointerType === "touch") {
-        return;
-      }
       var icon = event.target.closest ? event.target.closest(".help-icon") : null;
       if (icon) {
         show(icon);

@@ -1,10 +1,11 @@
 """Playwright 기반 실시간 브라우저 알림 감시 엔진.
 
 OS 레벨 Push Notification은 헤드리스에서 가로채기 어려우므로,
-Persistent Context에 **DOM MutationObserver** 를 주입(expose_binding)하여
+인메모리 컨텍스트(browser.new_context)에 **DOM MutationObserver** 를 주입(expose_binding)하여
 새 알림 노드/토스트가 생성될 때마다 텍스트와 링크를 실시간으로 파싱한다.
 
-- 사이트별 전용 세션 디렉토리(data/watcher/<site>)에 쿠키/로그인을 영구 저장.
+- 기존 프로파일(data/profiles/<id>/의 cookies.txt + session_cookies.json + proxy_url + UA)을
+  인메모리 컨텍스트에 주입한다. data/watcher/<site>에 별도 Chromium 프로필을 쌓지 않는다.
 - 감지된 알림을 ``ReactiveRule.keyword_pattern`` 과 대조.
 - 조건 일치 시 ``gdl_executor.run_gdl()`` 로 단발 다운로드를 트리거.
 - 감지/완료/실패 이벤트는 메모리 링버퍼에 적재되어 프론트 폴링으로 소비된다.
@@ -18,7 +19,7 @@ import time
 from collections import deque
 from datetime import datetime
 
-from . import browser_manager, error_logger, gdl_executor, models, site_url, utils
+from . import browser_manager, error_logger, gdl_executor, models, pixiv_auth, post_index, site_url, utils
 from .database import get_session
 
 try:  # pragma: no cover - optional dependency (미설치여도 앱은 동작)
@@ -31,6 +32,11 @@ DEDUPE_TTL_SECONDS = 600
 EVENT_BUFFER_SIZE = 300
 COOKIE_SNAPSHOT_INTERVAL = 30.0
 DEFAULT_SITES = ["twitter", "pixiv"]
+
+# SPEC §3.2 상수
+MAX_CONCURRENT_DOWNLOADS = 2
+HEALTH_CHECK_INTERVAL = 30.0  # 쿠키 mtime 변경 확인 및 페이지 생존/로그인 만료 체크
+RELOAD_INTERVAL = 1800.0  # 30분마다 알림 페이지 리로드로 끊긴 웹소켓 복구
 
 SITE_LABELS = {
     "twitter": "트위터",
@@ -62,6 +68,42 @@ SITE_WATCH_CONFIG = {
         ],
     },
 }
+
+# 사이트별 게시물 URL 우선 매칭 패턴 (SPEC §3.2)
+_POST_URL_PATTERNS: dict[str, list[re.Pattern]] = {
+    "twitter": [
+        re.compile(r"^https?://(?:www\.|mobile\.)?(?:x\.com|twitter\.com)/[^/]+/status(?:es)?/\d+"),
+    ],
+    "pixiv": [
+        re.compile(r"^https?://(?:www\.)?pixiv\.net/(?:[a-z]{2}/)?artworks/\d+"),
+        re.compile(r"illust_id=\d+"),
+    ],
+    "bluesky": [
+        re.compile(r"^https?://bsky\.app/profile/[^/]+/post/[^/?#]+"),
+    ],
+    "instagram": [
+        re.compile(r"^https?://(?:www\.)?instagram\.com/(?:p|reel|tv)/[^/?#]+"),
+    ],
+    "tumblr": [
+        re.compile(r"^https?://[^/]+/(?:post|[^/]+)/\d+"),
+    ],
+    "deviantart": [
+        re.compile(r"^https?://(?:www\.)?deviantart\.com/[^/]+/art/[^/?#]+"),
+    ],
+    "fanbox": [
+        re.compile(r"^https?://[^/]*fanbox\.cc/(?:@[^/]+/)?posts/\d+"),
+    ],
+}
+
+# 게시물 URL이 아닌 패턴 (공통 거부)
+_REJECT_PATH_SEGMENTS = ("/login", "/signin", "/notifications", "/settings", "/logout")
+_LOGIN_REDIRECT_PATTERNS = (
+    "/i/flow/login",
+    "/login",
+    "accounts.pixiv.net/login",
+    "accounts.google.com",
+    "apple.com/account",
+)
 
 
 def is_available() -> bool:
@@ -104,50 +146,8 @@ def cookie_path(site) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# 키워드 패턴 매칭
+# 게시물 URL 선택 (SPEC §3.2 pick_post_url)
 # ---------------------------------------------------------------------------
-
-_REGEX_PATTERN = re.compile(r"^/(.*)/([a-zA-Z]*)$", re.DOTALL)
-
-
-def _compile_patterns(patterns) -> list[tuple]:
-    compiled: list[tuple] = []
-    for raw in patterns or []:
-        token = str(raw or "").strip()
-        if not token:
-            continue
-        match = _REGEX_PATTERN.match(token)
-        if match:
-            body, flag_text = match.group(1), match.group(2)
-            flags = 0
-            for char in flag_text:
-                if char == "i":
-                    flags |= re.IGNORECASE
-                elif char == "m":
-                    flags |= re.MULTILINE
-                elif char == "s":
-                    flags |= re.DOTALL
-            try:
-                compiled.append(("regex", re.compile(body, flags), token))
-                continue
-            except re.error:
-                pass
-        compiled.append(("plain", token.lower(), token))
-    return compiled
-
-
-def match_patterns(compiled, text) -> str | None:
-    if not text:
-        return None
-    lowered = str(text).lower()
-    for kind, matcher, raw in compiled:
-        if kind == "regex":
-            if matcher.search(str(text)):
-                return raw
-        elif matcher in lowered:
-            return raw
-    return None
-
 
 _URL_RE = re.compile(r"https?://[^\s\"'<>)]+", re.IGNORECASE)
 
@@ -157,6 +157,74 @@ def extract_url(text: str) -> str:
         return ""
     match = _URL_RE.search(str(text))
     return match.group(0) if match else ""
+
+
+def _is_rejected_url(url: str, site: str | None = None) -> bool:
+    """프로필 전용/알림/로그인/설정 페이지 등은 게시물 URL로 쓰지 않는다."""
+    lowered = url.lower()
+    for segment in _REJECT_PATH_SEGMENTS:
+        if segment in lowered:
+            return True
+    # 루트 단독 경로 (https://x.com/, https://www.pixiv.net/)
+    path = lowered.split("://", 1)[-1]
+    if "/" in path:
+        rest = path.split("/", 1)[1]
+        if not rest or rest == "/":
+            return True
+    # 사이트별 프로필 전용 URL 거부
+    norm = site_url.normalize_site(site) if site else None
+    if norm == "twitter":
+        # https://x.com/<handle> 또는 https://twitter.com/<handle> (status 없음)
+        # /status/, /statuses/ 가 없는 단일 경로는 프로필이다
+        host_path = lowered.split("://", 1)[-1]
+        parts = host_path.split("/")
+        # parts[0] = host, parts[1] = handle (또는 없음)
+        if len(parts) >= 2 and parts[1] and "status" not in parts[1]:
+            # 단일 세그먼트(핸들)만 있고 deeper path가 없으면 프로필
+            remaining = [p for p in parts[2:] if p]
+            if not remaining:
+                return True
+    if norm == "pixiv":
+        # https://www.pixiv.net/users/<id> 또는 /member.php 등은 프로필
+        if "/users/" in lowered or "/member.php" in lowered or "/member_illust.php" in lowered:
+            # illust_id가 있는 member_illust.php는 게시물일 수 있음
+            if "illust_id=" not in lowered:
+                return True
+    return False
+
+
+def pick_post_url(site: str | None, urls: list[str] | None, text: str = "") -> str:
+    """Select the best post-level URL from candidate links and fallback text.
+    Rejects profile-only, notification, login, settings, and non-http(s) URLs.
+    Returns "" when no safe post-level URL is found.
+    """
+    norm = site_url.normalize_site(site) if site else None
+    patterns = _POST_URL_PATTERNS.get(norm or "", [])
+
+    candidates: list[str] = []
+    for u in urls or []:
+        u = str(u or "").strip()
+        if u:
+            candidates.append(u)
+    # 텍스트에서 URL 추출도 후보에 추가
+    for match in _URL_RE.finditer(text or ""):
+        candidates.append(match.group(0))
+
+    # 1) 사이트별 게시물 패턴 우선 매칭
+    for pattern in patterns:
+        for url in candidates:
+            if pattern.search(url):
+                return url
+
+    # 2) 일반 사이트: http(s)이면서 거부 패턴이 아닌 첫 후보
+    for url in candidates:
+        if not url.lower().startswith(("http://", "https://")):
+            continue
+        if _is_rejected_url(url, norm):
+            continue
+        return url
+
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -188,7 +256,8 @@ _OBSERVER_TEMPLATE = r"""
         if (a.href) urls.push(a.href);
       });
     }
-    return urls;
+    // 최대 20개만 전달
+    return urls.slice(0, 20);
   }
   function matches(node) {
     if (!node.matches) return false;
@@ -215,7 +284,8 @@ _OBSERVER_TEMPLATE = r"""
     const urls = linksOf(node);
     const key = text + "||" + (urls[0] || "");
     if (pending.has(key)) return;
-    pending.set(key, { text: text, url: urls[0] || "", ts: Date.now() });
+    // urls 배열(최대 20개)을 전달
+    pending.set(key, { text: text, urls: urls, ts: Date.now() });
   }
   function flush() {
     timer = null;
@@ -300,14 +370,133 @@ def _db_folder_save_path(folder_id) -> str | None:
         session.close()
 
 
+def _db_source_download_info(source_id) -> dict | None:
+    if source_id is None:
+        return None
+    session = get_session()
+    try:
+        source = models.get_source(session, int(source_id))
+        if not source:
+            return None
+        return {
+            "id": source.get("id"),
+            "site": source.get("site"),
+            "download_directory": source.get("download_directory"),
+            "effective_profile_id": source.get("effective_profile_id"),
+            "effective_profile_group_id": source.get("effective_profile_group_id"),
+            "folder_id": source.get("folder_id"),
+        }
+    finally:
+        session.close()
+
+
+def _db_profile_by_id(profile_id) -> dict | None:
+    if profile_id is None:
+        return None
+    session = get_session()
+    try:
+        profile = session.get(models.Profile, int(profile_id))
+        if profile is None:
+            return None
+        status = profile.status or models.DEFAULT_PROFILE_STATUS
+        if status == models.PROFILE_STATUS_LOCKED:
+            return None
+        context_dir = utils.resolve_context_dir(profile.context_dir) or utils.default_profile_dir(profile.id)
+        cookie_path = browser_manager.cookie_file_path(context_dir, profile.id)
+        return {
+            "id": profile.id,
+            "name": profile.name,
+            "site": profile.site,
+            "context_dir": context_dir,
+            "proxy_url": profile.proxy_url,
+            "cookie_path": cookie_path,
+        }
+    finally:
+        session.close()
+
+
+def has_active_rules() -> bool:
+    """활성 반응형 규칙이 1건 이상인지 확인 (SPEC §3.2)."""
+    try:
+        return len(_db_active_rules()) > 0
+    except Exception:
+        return False
+
+
+def _db_profile_for_site(site: str) -> dict | None:
+    """Pick an active (non-locked) profile for `site`:
+    1) models.site_default_profiles(session, site) (preferring one with existing cookies.txt)
+    2) any Profile matching site (preferring non-locked with cookies.txt)
+    Returns dict with id, name, site, context_dir, proxy_url, cookie_path, or None.
+    """
+    norm = site_url.normalize_site(site)
+    if not norm:
+        return None
+    session = get_session()
+    try:
+        # 1) 사이트 기본 프로파일
+        candidates = models.site_default_profiles(session, norm)
+        for profile in candidates:
+            if profile is None:
+                continue
+            status = profile.status or models.DEFAULT_PROFILE_STATUS
+            if status == models.PROFILE_STATUS_LOCKED:
+                continue
+            context_dir = utils.resolve_context_dir(profile.context_dir) or utils.default_profile_dir(profile.id)
+            cookie_path = browser_manager.cookie_file_path(context_dir, profile.id)
+            return {
+                "id": profile.id,
+                "name": profile.name,
+                "site": profile.site,
+                "context_dir": context_dir,
+                "proxy_url": profile.proxy_url,
+                "cookie_path": cookie_path,
+            }
+        # 2) 아무 프로파일이나 (잠금 아니고 쿠키 있는 것 우선)
+        from sqlalchemy import select
+
+        rows = session.execute(
+            select(models.Profile).where(models.Profile.site == norm)
+        ).scalars().all()
+        # 쿠키 파일이 있는 것 우선, 잠금 프로파일은 제외
+        rows_sorted = sorted(
+            rows,
+            key=lambda p: (
+                (p.status or models.DEFAULT_PROFILE_STATUS) == models.PROFILE_STATUS_LOCKED,
+                not os.path.isfile(browser_manager.cookie_file_path(
+                    utils.resolve_context_dir(p.context_dir) or utils.default_profile_dir(p.id), p.id
+                )),
+                p.id,
+            ),
+        )
+        for profile in rows_sorted:
+            status = profile.status or models.DEFAULT_PROFILE_STATUS
+            if status == models.PROFILE_STATUS_LOCKED:
+                continue
+            context_dir = utils.resolve_context_dir(profile.context_dir) or utils.default_profile_dir(profile.id)
+            cookie_path = browser_manager.cookie_file_path(context_dir, profile.id)
+            return {
+                "id": profile.id,
+                "name": profile.name,
+                "site": profile.site,
+                "context_dir": context_dir,
+                "proxy_url": profile.proxy_url,
+                "cookie_path": cookie_path,
+            }
+        return None
+    finally:
+        session.close()
+
+
 class BrowserWatcher:
     """Playwright 감시 브라우저의 수명주기와 이벤트 버퍼를 관리한다."""
 
     def __init__(self) -> None:
         self._task: asyncio.Task | None = None
         self._stop_event: asyncio.Event | None = None
+        self._browser: object = None
         self._contexts: dict[str, object] = {}
-        self._snapshot_tasks: dict[str, asyncio.Task] = {}
+        self._health_tasks: dict[str, asyncio.Task] = {}
         self._headless = True
         self._sites: list[str] = []
         self._running = False
@@ -315,12 +504,22 @@ class BrowserWatcher:
         self._seq = 0
         self._dedupe: dict[tuple, float] = {}
         self._downloads: set[asyncio.Task] = set()
+        self._download_sem = asyncio.Semaphore(MAX_CONCURRENT_DOWNLOADS)
+        self._profiles: dict[str, dict | None] = {}
+        self._auth_expired_sites: set[str] = set()
 
     # -- 상태 --------------------------------------------------------------
     def is_running(self) -> bool:
         return self._running and self._task is not None and not self._task.done()
 
     def status(self) -> dict:
+        profiles = {}
+        for site in self._sites:
+            profile = self._profiles.get(site)
+            if profile:
+                profiles[site] = {"id": profile.get("id"), "name": profile.get("name")}
+            else:
+                profiles[site] = None
         return {
             "available": is_available(),
             "running": self.is_running(),
@@ -329,6 +528,7 @@ class BrowserWatcher:
             "events": self._seq,
             "downloads": len(self._downloads),
             "buffer": len(self._events),
+            "profiles": profiles,
         }
 
     def events_since(self, since=0) -> list[dict]:
@@ -345,7 +545,7 @@ class BrowserWatcher:
                 "playwright가 설치되어 있지 않습니다. "
                 "`pip install playwright` 후 `playwright install chromium`을 실행하세요."
             )
-        target_sites = await self._resolve_sites(sites)
+        target_sites = await self._resolve_sites(sites, allow_default=False)
         if not target_sites:
             raise ValueError("감시할 사이트가 없습니다. 반응형 규칙을 먼저 등록하세요.")
         requested_headless = bool(headless)
@@ -356,6 +556,7 @@ class BrowserWatcher:
         self._headless = requested_headless
         self._sites = target_sites
         self._dedupe.clear()
+        self._auth_expired_sites.clear()
         self._stop_event = asyncio.Event()
         started = asyncio.Event()
         self._task = asyncio.create_task(
@@ -386,13 +587,13 @@ class BrowserWatcher:
         await self._close_all()
         return self.status()
 
-    async def _resolve_sites(self, sites) -> list[str]:
+    async def _resolve_sites(self, sites, *, allow_default: bool = False) -> list[str]:
         raw = [item for item in (sites or []) if str(item or "").strip()]
         if not raw:
             raw = list(self._sites)
         if not raw:
             raw = await asyncio.to_thread(_db_rule_sites)
-        if not raw:
+        if not raw and allow_default:
             raw = list(DEFAULT_SITES)
         result: list[str] = []
         for item in raw:
@@ -407,6 +608,9 @@ class BrowserWatcher:
         started_set = False
         try:
             async with async_playwright() as playwright:
+                self._browser = await browser_manager.launch_ephemeral_browser(
+                    playwright, headless=self._headless
+                )
                 for site in self._sites:
                     try:
                         await self._launch_site(playwright, site)
@@ -440,36 +644,63 @@ class BrowserWatcher:
             await self._close_all()
 
     async def _launch_site(self, playwright, site) -> None:
-        _, cfg = site_config(site)
-        context_dir = watcher_dir(site)
-        await asyncio.to_thread(utils.ensure_dir, context_dir)
-        context = await browser_manager.launch_context(
-            playwright, context_dir, headless=self._headless
-        )
-        self._contexts[site] = context
-        context.on("close", self._make_close_handler(site))
+        norm, cfg = site_config(site)
+        # 프로파일 선택
+        profile = await asyncio.to_thread(_db_profile_for_site, norm)
+        self._profiles[norm] = profile
+
+        # 인메모리 컨텍스트 생성 (프로파일 프록시/UA 주입)
+        context_options: dict = {}
+        if profile and profile.get("proxy_url"):
+            context_options["proxy"] = {"server": profile["proxy_url"]}
+        # clearance UA 주입
+        ua = None
+        if profile:
+            ua = gdl_executor.clearance_user_agent(norm, profile)
+        if not ua:
+            ua = browser_manager.stored_user_agent(
+                profile.get("context_dir") if profile else None,
+                profile.get("id") if profile else None,
+            )
+        if ua:
+            context_options["user_agent"] = ua
+
+        context = await self._browser.new_context(**context_options)
+        self._contexts[norm] = context
+        context.on("close", self._make_close_handler(norm))
+
+        # 프로파일 쿠키 주입
+        if profile:
+            await browser_manager.inject_profile_cookies(
+                context, profile.get("context_dir"), profile.get("id")
+            )
+
         try:
-            await context.expose_binding("__lafWatcher", self._make_binding(site))
+            await context.expose_binding("__lafWatcher", self._make_binding(norm))
         except Exception:
             pass
         try:
-            await context.add_init_script(_observer_script(site))
+            await context.add_init_script(_observer_script(norm))
         except Exception:
             pass
-        snapshot = asyncio.create_task(
-            self._snapshot_loop(context, cookie_path(site) or os.path.join(context_dir, "cookies.txt")),
-            name="lafhvst-watcher-cookies-%s" % site,
-        )
-        self._snapshot_tasks[site] = snapshot
+
         page = context.pages[0] if context.pages else await context.new_page()
         target = cfg.get("url") or "about:blank"
         try:
             await page.goto(target, wait_until="domcontentloaded", timeout=60000)
         except Exception:
             pass
+
+        # 헬스체크 루프 시작
+        health = asyncio.create_task(
+            self._health_loop(norm, page, context, profile),
+            name="lafhvst-watcher-health-%s" % norm,
+        )
+        self._health_tasks[norm] = health
+
         self._add_event(
-            site=site,
-            site_label=site_label(site),
+            site=norm,
+            site_label=site_label(norm),
             status="monitoring",
             message="감시 시작 (%s)" % ("헤드리스" if self._headless else "UI 표시 모드"),
             url=target,
@@ -497,40 +728,113 @@ class BrowserWatcher:
             await self._handle_notification(site, data)
         return _binding
 
-    async def _snapshot_loop(self, context, path: str) -> None:
-        while True:
+    async def _health_loop(self, site: str, page, context, profile) -> None:
+        """30초마다 쿠키 mtime 변경 감지·재주입, 로그인 만료 감지, 주기 리로드 (SPEC §3.2)."""
+        last_cookie_mtime = 0.0
+        last_reload = time.monotonic()
+        cookie_path = None
+        if profile:
+            cookie_path = browser_manager.cookie_file_path(
+                profile.get("context_dir"), profile.get("id")
+            )
             try:
-                await browser_manager.export_context_cookies(context, path)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
+                if os.path.isfile(cookie_path):
+                    last_cookie_mtime = os.path.getmtime(cookie_path)
+            except OSError:
                 pass
-            await asyncio.sleep(COOKIE_SNAPSHOT_INTERVAL)
+        try:
+            while self._running:
+                await asyncio.sleep(HEALTH_CHECK_INTERVAL)
+                if not self._running:
+                    break
+                # 1) 쿠키 mtime 변경 감지 → 재주입 + 리로드
+                if cookie_path and os.path.isfile(cookie_path):
+                    try:
+                        current_mtime = os.path.getmtime(cookie_path)
+                    except OSError:
+                        current_mtime = 0.0
+                    if current_mtime > last_cookie_mtime:
+                        last_cookie_mtime = current_mtime
+                        if profile:
+                            await browser_manager.inject_profile_cookies(
+                                context, profile.get("context_dir"), profile.get("id")
+                            )
+                        try:
+                            await page.reload(wait_until="domcontentloaded")
+                        except Exception:
+                            pass
+                        self._add_event(
+                            site=site,
+                            site_label=site_label(site),
+                            status="info",
+                            message="쿠키 변경 감지 → 재주입 및 페이지 리로드",
+                        )
+                # 2) 로그인 페이지 리다이렉트 감지
+                try:
+                    current_url = page.url or ""
+                except Exception:
+                    current_url = ""
+                lowered = current_url.lower()
+                is_login = any(p in lowered for p in _LOGIN_REDIRECT_PATTERNS)
+                if is_login and site not in self._auth_expired_sites:
+                    self._auth_expired_sites.add(site)
+                    self._add_event(
+                        site=site,
+                        site_label=site_label(site),
+                        status="warning",
+                        message="로그인 만료 Detected: 로그인 페이지로 리다이렉트됨",
+                        event_type="auth_expired",
+                    )
+                elif not is_login and site in self._auth_expired_sites:
+                    self._auth_expired_sites.discard(site)
+                # 3) 주기 리로드 (웹소켓 복구)
+                if time.monotonic() - last_reload >= RELOAD_INTERVAL:
+                    last_reload = time.monotonic()
+                    try:
+                        await page.reload(wait_until="domcontentloaded")
+                    except Exception:
+                        pass
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
 
     async def _close_all(self) -> None:
-        for site, snapshot in list(self._snapshot_tasks.items()):
-            snapshot.cancel()
-        for site, snapshot in list(self._snapshot_tasks.items()):
+        for site, health in list(self._health_tasks.items()):
+            health.cancel()
+        for site, health in list(self._health_tasks.items()):
             try:
-                await snapshot
+                await health
             except (asyncio.CancelledError, Exception):
                 pass
-        self._snapshot_tasks.clear()
+        self._health_tasks.clear()
         for site, context in list(self._contexts.items()):
             try:
                 await context.close()
             except Exception:
                 pass
         self._contexts.clear()
+        if self._browser is not None:
+            try:
+                await self._browser.close()
+            except Exception:
+                pass
+            self._browser = None
 
     # -- 알림 처리 ----------------------------------------------------------
     async def _handle_notification(self, site, data: dict) -> None:
         text = str(data.get("text") or "").strip()
         if not text:
             return
-        url = str(data.get("url") or "").strip()
+        urls = data.get("urls") or []
+        if isinstance(urls, str):
+            urls = [urls]
+        url = pick_post_url(site, urls, text)
         if not url:
-            url = extract_url(text)
+            # urls 배열이 없으면 기존 url 필드 fallback
+            legacy_url = str(data.get("url") or "").strip()
+            if legacy_url:
+                url = pick_post_url(site, [legacy_url], text)
         norm = site_url.normalize_site(site)
         rules = await asyncio.to_thread(_db_active_rules)
         for rule in rules:
@@ -573,7 +877,7 @@ class BrowserWatcher:
                     rule_name=rule.get("name"),
                     keyword=matched,
                     status="error",
-                    message="알림에서 URL을 찾지 못해 수집을 건너뜁니다.",
+                    message="알림에서 게시물 URL을 찾지 못해 수집을 건너뜁니다.",
                 )
                 continue
             task = asyncio.create_task(
@@ -584,30 +888,44 @@ class BrowserWatcher:
             task.add_done_callback(self._downloads.discard)
 
     async def _trigger_download(self, rule, url, site, keyword, text) -> None:
-        directory = await asyncio.to_thread(_db_folder_save_path, rule.get("target_folder_id"))
-        if not directory:
-            directory = utils.compute_base_path("")
-        options: list[str] = []
-        cookies = cookie_path(rule.get("site") or site)
-        if cookies and os.path.isfile(cookies):
-            options.extend(["--cookies", cookies])
-        self._add_event(
-            site=site,
-            site_label=site_label(site),
-            rule_id=rule.get("id"),
-            rule_name=rule.get("name"),
-            keyword=keyword,
-            url=url,
-            folder_id=rule.get("target_folder_id"),
-            status="started",
-            message="즉시 수집 시작",
-            directory=directory,
-        )
-        try:
-            result = await gdl_executor.run_gdl(url, directory, options=options)
-        except Exception as exc:  # pragma: no cover - 환경 의존
-            result = {"ok": False, "errors": [{"code": None, "message": str(exc)}]}
-        if result.get("ok"):
+        async with self._download_sem:
+            source_id = rule.get("source_id")
+            source_info = None
+            directory = None
+            if source_id is not None:
+                source_info = await asyncio.to_thread(_db_source_download_info, source_id)
+                if source_info and source_info.get("download_directory"):
+                    directory = source_info["download_directory"]
+            if not directory:
+                directory = await asyncio.to_thread(_db_folder_save_path, rule.get("target_folder_id"))
+            if not directory:
+                directory = utils.compute_base_path("")
+            options: list[str] = []
+            profile = None
+            if source_info and source_info.get("effective_profile_id") is not None:
+                profile = await asyncio.to_thread(
+                    _db_profile_by_id, source_info["effective_profile_id"]
+                )
+            if not profile:
+                profile = await asyncio.to_thread(_db_profile_for_site, site)
+            if profile:
+                # 프로파일 쿠키 주입
+                cookie_path = browser_manager.cookie_file_path(
+                    profile.get("context_dir"), profile.get("id")
+                )
+                if cookie_path and os.path.isfile(cookie_path):
+                    options.extend(["--cookies", cookie_path])
+                # 프록시 옵션
+                options.extend(gdl_executor.profile_proxy_option(profile))
+                # clearance UA
+                ua = gdl_executor.clearance_user_agent(site, profile)
+                if ua:
+                    options.extend(["--user-agent", ua])
+                # Pixiv refresh token
+                if site == "pixiv":
+                    token = pixiv_auth.load_profile_refresh_token(profile.get("context_dir"))
+                    if token:
+                        options.extend(["--cookies-from-file", profile.get("context_dir")])
             self._add_event(
                 site=site,
                 site_label=site_label(site),
@@ -616,31 +934,92 @@ class BrowserWatcher:
                 keyword=keyword,
                 url=url,
                 folder_id=rule.get("target_folder_id"),
-                status="done",
-                message="수집 완료",
+                status="started",
+                message="즉시 수집 시작",
                 directory=directory,
             )
-            return
-        errors = result.get("errors") or []
-        message = "; ".join(
-            str(entry.get("message") if isinstance(entry, dict) else entry)
-            for entry in errors
-        ) or "수집 실패"
-        self._add_event(
-            site=site,
-            site_label=site_label(site),
-            rule_id=rule.get("id"),
-            rule_name=rule.get("name"),
-            keyword=keyword,
-            url=url,
-            folder_id=rule.get("target_folder_id"),
-            status="error",
-            message=message[:300],
-            directory=directory,
-        )
-        await asyncio.to_thread(
-            error_logger.log_error, None, "watcher download failed: " + message, "WATCHER"
-        )
+            try:
+                result = await gdl_executor.run_gdl(url, directory, options=options)
+            except Exception as exc:  # pragma: no cover - 환경 의존
+                result = {"ok": False, "errors": [{"code": None, "message": str(exc)}]}
+            if result.get("ok"):
+                self._add_event(
+                    site=site,
+                    site_label=site_label(site),
+                    rule_id=rule.get("id"),
+                    rule_name=rule.get("name"),
+                    keyword=keyword,
+                    url=url,
+                    folder_id=rule.get("target_folder_id"),
+                    status="done",
+                    message="수집 완료",
+                    directory=directory,
+                )
+                # post_index 후처리 (실패해도 다운로드 성공을 깨지 않음)
+                if source_id is not None:
+                    asyncio.create_task(self._refresh_post_index_source(source_id))
+                else:
+                    folder_id = rule.get("target_folder_id")
+                    if folder_id is not None:
+                        asyncio.create_task(self._refresh_post_index(folder_id, directory))
+                return
+            errors = result.get("errors") or []
+            message = "; ".join(
+                str(entry.get("message") if isinstance(entry, dict) else entry)
+                for entry in errors
+            ) or "수집 실패"
+            self._add_event(
+                site=site,
+                site_label=site_label(site),
+                rule_id=rule.get("id"),
+                rule_name=rule.get("name"),
+                keyword=keyword,
+                url=url,
+                folder_id=rule.get("target_folder_id"),
+                status="error",
+                message=message[:300],
+                directory=directory,
+            )
+            await asyncio.to_thread(
+                error_logger.log_error, None, "watcher download failed: " + message, "WATCHER"
+            )
+
+    async def _refresh_post_index_source(self, source_id) -> None:
+        """다운로드 성공 후 연결된 단일 소스를 post_index로 재색인 (안전 실행)."""
+        try:
+            def _do_refresh():
+                session = get_session()
+                try:
+                    source = models.get_source(session, int(source_id))
+                finally:
+                    session.close()
+                if source:
+                    post_index.refresh_sources([source])
+
+            await asyncio.to_thread(_do_refresh)
+        except Exception:
+            pass  # 후처리는 다운로드 성공을 깨지 않는다
+
+    async def _refresh_post_index(self, folder_id, directory) -> None:
+        """다운로드 성공 후 해당 폴더의 소스를 post_index로 재색인 (안전 실행)."""
+        try:
+            def _do_refresh():
+                from sqlalchemy import select
+
+                session = get_session()
+                try:
+                    rows = session.execute(
+                        select(models.Source).where(models.Source.folder_id == int(folder_id))
+                    ).scalars().all()
+                    sources = [models.source_to_dict(session, row) for row in rows]
+                finally:
+                    session.close()
+                if sources:
+                    post_index.refresh_sources(sources)
+
+            await asyncio.to_thread(_do_refresh)
+        except Exception:
+            pass  # 후처리는 다운로드 성공을 깨지 않는다
 
     # -- 이벤트 버퍼 --------------------------------------------------------
     def _add_event(self, **fields) -> dict:
@@ -649,6 +1028,52 @@ class BrowserWatcher:
         event.update(fields)
         self._events.append(event)
         return event
+
+
+# ---------------------------------------------------------------------------
+# 키워드 패턴 매칭
+# ---------------------------------------------------------------------------
+
+_REGEX_PATTERN = re.compile(r"^/(.*)/([a-zA-Z]*)$", re.DOTALL)
+
+
+def _compile_patterns(patterns) -> list[tuple]:
+    compiled: list[tuple] = []
+    for raw in patterns or []:
+        token = str(raw or "").strip()
+        if not token:
+            continue
+        match = _REGEX_PATTERN.match(token)
+        if match:
+            body, flag_text = match.group(1), match.group(2)
+            flags = 0
+            for char in flag_text:
+                if char == "i":
+                    flags |= re.IGNORECASE
+                elif char == "m":
+                    flags |= re.MULTILINE
+                elif char == "s":
+                    flags |= re.DOTALL
+            try:
+                compiled.append(("regex", re.compile(body, flags), token))
+                continue
+            except re.error:
+                pass
+        compiled.append(("plain", token.lower(), token))
+    return compiled
+
+
+def match_patterns(compiled, text) -> str | None:
+    if not text:
+        return None
+    lowered = str(text).lower()
+    for kind, matcher, raw in compiled:
+        if kind == "regex":
+            if matcher.search(str(text)):
+                return raw
+        elif matcher in lowered:
+            return raw
+    return None
 
 
 watcher = BrowserWatcher()

@@ -38,9 +38,82 @@
     }
   }
 
-  function redirectToPairing(reason) {
+  // 페어링 토큰 형태(pairing.js 와 같은 패턴). 일반 해시 라우트(#/db/...) 는 일치하지 않는다.
+  var PAIR_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
+  // pair.html 흐름에 필요한 필드. n·v 는 pair.html 이 직접 쓰지 않아도 링크를 잃지 않게 전달한다.
+  var PAIR_LINK_FIELDS = ["t", "pk", "n", "e", "v"];
+
+  function onPairPage() {
     // 이미 페어링 화면이면 다시 보내지 않는다(무한 리다이렉트 방지). 서브패스 배포도 고려한다.
-    if (window.location.pathname.slice(-PAIR_PAGE.length) === PAIR_PAGE) {
+    return window.location.pathname.slice(-PAIR_PAGE.length) === PAIR_PAGE;
+  }
+
+  function safeDecodePart(value) {
+    try {
+      return decodeURIComponent(String(value || "").replace(/\+/g, "%20"));
+    } catch (error) {
+      // 잘못된 `%` 이스케이프가 섞인 링크로 페이지 전체가 죽는 일을 막는다.
+      return String(value || "");
+    }
+  }
+
+  function parsePairParams(text) {
+    var out = {};
+    String(text || "").split("&").forEach(function (part) {
+      if (!part) {
+        return;
+      }
+      var index = part.indexOf("=");
+      var key = index >= 0 ? part.slice(0, index) : part;
+      var value = index >= 0 ? part.slice(index + 1) : "";
+      out[safeDecodePart(key)] = safeDecodePart(value);
+    });
+    return out;
+  }
+
+  // 주소의 해시(`#t=...`)나 쿼리(`?t=...`)에서 직접 페어링 링크를 찾는다.
+  // pair.html 은 해시의 t 만 읽으므로, 쿼리 형태도 해시 형태로 옮겨 넘긴다.
+  function pairingLinkFields() {
+    var sources = [
+      parsePairParams(String(window.location.hash || "").replace(/^#/, "")),
+      parsePairParams(String(window.location.search || "").replace(/^\?/, ""))
+    ];
+    for (var i = 0; i < sources.length; i += 1) {
+      var parts = sources[i];
+      if (!PAIR_TOKEN_PATTERN.test(String(parts.t || ""))) {
+        continue;
+      }
+      var fields = {};
+      PAIR_LINK_FIELDS.forEach(function (key) {
+        if (parts[key]) {
+          fields[key] = parts[key];
+        }
+      });
+      return fields;
+    }
+    return null;
+  }
+
+  function pairPageUrl(fields) {
+    var parts = [];
+    PAIR_LINK_FIELDS.forEach(function (key) {
+      if (fields[key]) {
+        parts.push(key + "=" + encodeURIComponent(fields[key]));
+      }
+    });
+    return BASE_URL + PAIR_PAGE + (parts.length ? "#" + parts.join("&") : "");
+  }
+
+  function redirectToPairing(reason) {
+    if (onPairPage()) {
+      return;
+    }
+    // 주소에 직접 페어링 링크(#t=... 또는 ?t=...) 가 있으면 이유를 잃지 않고
+    // 그 파라미터를 그대로 pair.html 로 넘긴다. 페이지 재로드 없이 해시만 바뀐 경우
+    // (주소창에서 #t=... 를 붙여 Enter)도 401 시점에 여기서 잡힌다.
+    var fields = pairingLinkFields();
+    if (fields) {
+      window.location.replace(pairPageUrl(fields));
       return;
     }
     // 왜 돌아왔는지 넘긴다. 이유가 없으면 페어링 화면이 "아직 등록되지 않은 기기" 로
@@ -48,6 +121,19 @@
     var query = reason ? "?reason=" + encodeURIComponent(reason) : "";
     window.location.replace(BASE_URL + PAIR_PAGE + query);
   }
+
+  // api.js 를 로드한 페이지(/browse 등)에 직접 페어링 링크로 들어온 경우,
+  // API 호출이 401 을 때리기도 전에 표준 pair.html 흐름으로 보낸다.
+  // replace 를 써서 일회용 토큰이 히스토리에 남지 않게 한다.
+  (function redirectPairingLink() {
+    if (onPairPage()) {
+      return;
+    }
+    var fields = pairingLinkFields();
+    if (fields) {
+      window.location.replace(pairPageUrl(fields));
+    }
+  })();
 
   var E2E_DEVICE_KEY = "lafE2EDeviceId";
   var E2E_APP_PUBLIC_KEY = "lafE2EAppPublic";
@@ -541,6 +627,17 @@
     notifyRecentClear: function () {
       return request("/api/notify/recent", { method: "DELETE" });
     },
+    notifyReportStatus: function () {
+      return request("/api/notify/report/status");
+    },
+    notifyReportPreview: function (sinceMinutes) {
+      var qs = sinceMinutes ? ("?since_minutes=" + encodeId(sinceMinutes)) : "";
+      return request("/api/notify/report/preview" + qs);
+    },
+    notifyReportSend: function (sinceMinutes) {
+      var body = sinceMinutes ? { since_minutes: sinceMinutes } : {};
+      return request("/api/notify/report/send", { method: "POST", body: body });
+    },
 
     getSettings: function () {
       return request("/api/settings");
@@ -587,6 +684,44 @@
     },
     getPostRecord: function (sourceId, postId) {
       return request("/api/post-records/" + encodeId(sourceId) + "/" + encodeURIComponent(postId));
+    },
+    getBrowseSites: function () { return request("/api/browse/sites"); },
+    getBrowsePosts: function (options) {
+      var opts = options || {};
+      var params = [];
+      if (opts.site) {
+        params.push("site=" + encodeId(opts.site));
+      }
+      if (opts.sourceId) {
+        params.push("source_id=" + encodeId(opts.sourceId));
+      }
+      if (opts.q) {
+        params.push("q=" + encodeURIComponent(opts.q));
+      }
+      if (opts.tag) {
+        params.push("tag=" + encodeURIComponent(opts.tag));
+      }
+      if (opts.sort) {
+        params.push("sort=" + encodeId(opts.sort));
+      }
+      // 세션 시드: 시드 기반 정렬(foryou·random)에서 다음 페이지를 같은 순서로 이어 받는다.
+      if (opts.seed) {
+        params.push("seed=" + encodeURIComponent(opts.seed));
+      }
+      // 피드백 필터(좋아요·북마크·숨김 관리). 빈 값은 «전체 보기» 라 보내지 않는다.
+      if (opts.only) {
+        params.push("only=" + encodeId(opts.only));
+      }
+      params.push("limit=" + encodeId(opts.limit || 50));
+      params.push("offset=" + encodeId(opts.offset || 0));
+      return request("/api/browse/posts?" + params.join("&"));
+    },
+    getBrowsePost: function (sourceId, postId) {
+      return request("/api/browse/post/" + encodeId(sourceId) + "/" + encodeURIComponent(postId));
+    },
+    // 로컬 피드백 저장(좋아요·북마크·숨김). 세 플래그가 모두 false 면 서버가 행을 지운다.
+    setBrowseFeedback: function (payload) {
+      return request("/api/browse/feedback", { method: "POST", body: payload || {} });
     },
     getSourcePostTags: function (id, limit) {
       return request("/api/sources/" + encodeId(id) + "/post-tags?limit=" +
@@ -725,6 +860,18 @@
     },
     deleteSource: function (id) {
       return request("/api/sources/" + encodeId(id), { method: "DELETE" });
+    },
+    getSourceReactiveRule: function (id) {
+      return request("/api/sources/" + encodeId(id) + "/reactive-rule");
+    },
+    saveSourceReactiveRule: function (id, payload) {
+      return request("/api/sources/" + encodeId(id) + "/reactive-rule", {
+        method: "POST",
+        body: payload || {},
+      });
+    },
+    deleteSourceReactiveRule: function (id) {
+      return request("/api/sources/" + encodeId(id) + "/reactive-rule", { method: "DELETE" });
     },
     downloadSource: function (payload) {
       return request("/api/sources/download", { method: "POST", body: payload || {} });
@@ -889,8 +1036,15 @@
     revealFolder: function (id) {
       return request("/api/folders/" + encodeId(id) + "/reveal", { method: "POST", body: {} });
     },
-    revealDeletedStore: function () {
-      return request("/api/library/reveal-deleted", { method: "POST", body: {} });
+    revealRescuedStore: function () {
+      return request("/api/library/reveal-rescued", { method: "POST", body: {} });
+    },
+    getRemoteNetworkLink: function (kind, id) {
+      var q = "?kind=" + encodeURIComponent(kind);
+      if (id !== null && id !== undefined && id !== "") {
+        q += "&id=" + encodeURIComponent(id);
+      }
+      return request("/api/remote/network-link" + q);
     },
     launchProfile: function (id, url) {
       return request("/api/profiles/" + encodeId(id) + "/launch", {

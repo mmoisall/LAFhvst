@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Browse · LAFhvst</title>
+  <link rel="icon" href="data:,">
+  <meta name="theme-color" content="#000000">
+  <script>/* FOUC guard: apply data-theme before the first paint (see js/theme.js) */try{var __lafTheme=localStorage.getItem("lafhvst-theme");if(__lafTheme){document.documentElement.setAttribute("data-theme",__lafTheme);}}catch(e){}</script>
+  <link rel="stylesheet" href="css/style.css?v=131">
+  <link rel="stylesheet" href="css/browse.css?v=13">
+  <link rel="stylesheet" href="css/themes.css?v=87">
+</head>
+<body>
+  <!-- Independent browsing document (new tab), same reason as posts.html: the list stays
+       visible while a post body is open. It inherits nothing from index.html's shell, so it
+       carries its own wiring (device token client, toast, media lightbox). -->
+  <div class="br-shell" id="brShell" data-preset="board" data-site="dcinside">
+    <div class="br-topbar" id="brTopbar">
+      <header class="br-header">
+        <div class="br-header-title">
+          <h1>Browse</h1>
+          <span class="br-preset-tag" id="brPresetTag">게시판</span>
+        </div>
+        <nav class="br-header-actions" aria-label="이동">
+          <a class="btn btn-sm" href="./posts" title="글 본문·댓글 뷰어">글 기록</a>
+          <a class="btn btn-sm" href="./" title="LAFhvst 메인 화면">홈</a>
+        </nav>
+      </header>
+
+      <!-- Filled from /api/browse/sites. Sites outside Phase 2 render as disabled chips.
+           Chips are toggle buttons (aria-pressed), so the bar is a group, not a tablist. -->
+      <div class="br-site-bar" id="brSiteBar" role="group" aria-label="사이트"></div>
+
+      <div class="br-toolbar">
+        <select id="brSourceSelect" class="folder-move-select" aria-label="아이템"></select>
+        <select id="brSortSelect" class="folder-move-select" aria-label="정렬">
+          <option value="latest">최신순</option>
+          <option value="foryou">추천 (For You)</option>
+          <option value="random">랜덤</option>
+          <option value="views">조회순</option>
+          <option value="recommend">추천순</option>
+          <option value="comments">댓글순</option>
+        </select>
+        <!-- 로컬 피드백 필터: 좋아요·북마크·숨김 관리. 값은 그대로 GET /api/browse/posts 의
+             only 파라미터가 되고, 바뀌면 상세를 닫고 목록을 다시 받는다(js/browse.js bindToolbar). -->
+        <select id="brOnlySelect" class="folder-move-select" aria-label="피드백 필터">
+          <option value="">전체 보기</option>
+          <option value="liked">좋아요</option>
+          <option value="bookmarked">북마크</option>
+          <option value="hidden">숨김 관리</option>
+        </select>
+        <input id="brSearchInput" class="search-input" type="search" autocomplete="off"
+               aria-label="글 검색" placeholder="제목·본문·작성자·댓글 검색">
+        <div class="br-toolbar-extra" id="brToolbarExtra"></div>
+        <!-- 시드 기반 정렬(추천 For You·랜덤)에서만 나타난다(js/browse.js syncFeedControls).
+             누르면 새 시드를 발급해 같은 목록을 다른 순서로 다시 받는다. -->
+        <button id="brShuffleBtn" class="btn btn-sm br-shuffle-btn hidden" type="button"
+                title="새 순서로 섞기" aria-label="새로 섞기">새로 섞기</button>
+        <!-- 이미 열어 본 글(localStorage 기록)을 숨기는 토글. aria-pressed 로 눌린 상태를 알린다. -->
+        <button id="brUnseenBtn" class="btn btn-sm br-unseen-btn" type="button"
+                aria-pressed="false" title="아직 열지 않은 글만 보기">안 본 글</button>
+        <!-- 이종 레이아웃 혼합(mixed) 전용 통합 뷰 전환. js/browse.js syncShell() 이
+             layout !== "mixed" 일 때 hidden 을 유지한다. 전환은 이미 받은 목록으로만
+             다시 그리므로 추가 요청이 발생하지 않는다. -->
+        <div id="brViewToggle" class="br-view-toggle hidden" role="group" aria-label="보기 방식">
+          <button class="btn btn-sm is-active" type="button" data-br-view="feed" aria-pressed="true">피드</button>
+          <button class="btn btn-sm" type="button" data-br-view="grid" aria-pressed="false">그리드</button>
+        </div>
+        <button id="brRefreshBtn" class="btn icon-btn" type="button" title="새로고침" aria-label="새로고침">↻</button>
+        <span id="brCount" class="br-count" role="status" aria-live="polite"></span>
+      </div>
+    </div>
+
+    <div class="br-workspace" id="brWorkspace">
+      <!-- booru preset tag panel. js/browse.js fills it from the loaded items'
+           tag_groups (grouped by category) and toggles #brWorkspace.has-tags.
+           Flat-only records (empty tag_groups) get one unlabeled chip group —
+           no categories are invented. -->
+      <aside id="brTagPanel" class="br-tag-panel hidden" aria-label="태그 필터"></aside>
+      <div class="br-stage" id="brStage" data-preset="board">
+        <!-- 목록 로딩 인디케이터. js/browse.js load() 가 실제 요청 시작 시 표시하고,
+             대기 리로드(pending)가 있으면 켠 채 유지한 뒤 완료 시 숨긴다. -->
+        <div id="brLoading" class="br-loading hidden" role="status" aria-live="polite">
+          <span class="br-spinner" aria-hidden="true"></span>
+          <span class="br-loading-text">목록을 불러오는 중…</span>
+        </div>
+        <div class="br-board-wrap" id="brList">
+          <table class="br-board-table">
+            <thead>
+              <tr>
+                <th class="br-col-num" scope="col">번호</th>
+                <th class="br-col-title" scope="col">제목</th>
+                <th class="br-col-author" scope="col">글쓴이</th>
+                <th class="br-col-date" scope="col">날짜</th>
+                <th class="br-col-views" scope="col">조회</th>
+                <th class="br-col-recommend" scope="col">추천</th>
+              </tr>
+            </thead>
+            <tbody id="brListBody"></tbody>
+          </table>
+        </div>
+        <!-- timeline/gallery preset cards. data-preset(board|timeline|gallery) on #brShell/#brStage
+             switches between the board table and this container (js/browse.js). -->
+        <div id="brCards" class="br-cards hidden"></div>
+        <p id="brEmpty" class="br-empty empty-tip hidden">글 기록이 없습니다. 수집이 한 번 돌면 채워집니다.</p>
+        <!-- 무한 스크롤 센서: #brCards/#brEmpty 뒤, «더 보기» 버튼 앞에 위치.
+             js/browse.js IntersectionObserver(rootMargin 600px) 가 이 요소를 지켜보고,
+             IntersectionObserver 가 없는 브라우저는 #brMoreBtn 수동 버튼만 남는다. -->
+        <div id="brInfiniteSentinel" class="br-infinite-sentinel hidden" aria-hidden="true"></div>
+        <button id="brMoreBtn" class="btn br-more hidden" type="button">더 보기</button>
+      </div>
+
+      <aside id="brDetail" class="br-detail hidden" aria-live="polite" aria-label="글 본문과 댓글"></aside>
+    </div>
+  </div>
+
+  <!-- Lightbox markup must stay identical to index.html (tests/test_posts_page.py compares it).
+       js/db.js MediaLightbox looks up this `imageLightbox` id. -->
+  <div id="imageLightbox" class="image-lightbox hidden" role="dialog" aria-modal="true" aria-label="이미지 크게 보기">
+    <button class="lb-btn lb-close" type="button" data-lb="close" aria-label="닫기">닫기</button>
+    <button class="lb-nav lb-prev" type="button" data-lb="prev" aria-label="이전 이미지" title="이전 이미지 (←)"></button>
+    <img alt="" draggable="false">
+    <button class="lb-nav lb-next" type="button" data-lb="next" aria-label="다음 이미지" title="다음 이미지 (→)"></button>
+    <div class="lb-bar">
+      <div class="lb-info">
+        <span class="lb-site"></span>
+        <span class="lb-uploader"></span>
+        <span class="lb-when"></span>
+      </div>
+      <div class="lb-tools">
+        <button class="lb-btn lb-group lb-group-prev" type="button" data-lb="prev-group" title="이전 게시물 (Shift + ←)">‹ 이전 게시물</button>
+        <span class="lb-pos"></span>
+        <button class="lb-btn lb-group lb-group-next" type="button" data-lb="next-group" title="다음 게시물 (Shift + →)">다음 게시물 ›</button>
+        <a class="lb-btn lb-post" href="#" target="_blank" rel="noopener noreferrer" hidden>게시물 열기</a>
+        <button class="lb-btn lb-source" type="button" data-lb="source" hidden>소스 편집</button>
+        <a class="lb-btn lb-save" href="#" download>원본 저장</a>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/e2e.js?v=84"></script>
+  <script src="js/theme.js?v=86"></script>
+  <!-- Shared client: device token (Bearer), E2E envelope, authenticated media blobs. -->
+  <script src="js/api.js?v=107"></script>
+  <script src="js/toast.js?v=2"></script>
+  <!-- db.js supplies the shared MediaLightbox used by the post viewer. This document never
+       calls DBExplorer.init, so no explorer state is created. -->
+  <script src="js/db.js?v=128"></script>
+  <script src="js/browse.js?v=16"></script>
+  <script>
+    // Independent document: there is no app.js ModuleBoot, so wake the module here.
+    document.addEventListener("DOMContentLoaded", function () {
+      if (window.Browse && window.Browse.init) {
+        window.Browse.init();
+      }
+    });
+  </script>
+</body>
+</html>

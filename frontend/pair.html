@@ -11,8 +11,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <script>/* 테마 FOUC 방지: 첫 페인트 전에 data-theme 적용 (js/theme.js 참조) */try{var __lafTheme=localStorage.getItem("lafhvst-theme");if(__lafTheme){document.documentElement.setAttribute("data-theme",__lafTheme);}}catch(e){}</script>
-  <link rel="stylesheet" href="css/style.css?v=95">
-  <link rel="stylesheet" href="css/themes.css?v=74">
+  <link rel="stylesheet" href="css/style.css?v=131">
+  <link rel="stylesheet" href="css/themes.css?v=87">
   <style>
     .pair-wrap {
       max-width: var(--sz-420);
@@ -83,8 +83,8 @@
   </main>
 
   <script src="js/pairing.js?v=73"></script>
-  <script src="js/e2e.js?v=73"></script>
-  <script src="js/theme.js?v=74"></script>
+  <script src="js/e2e.js?v=84"></script>
+  <script src="js/theme.js?v=86"></script>
   <script>
     (function () {
       "use strict";
@@ -442,6 +442,9 @@
           }, 0);
         });
       }
+      // '제어 화면 열기' 는 어느 경로(기존 세션·신규 등록)로 들어와도 쓰이므로
+      // 분기 이전에 한 번만 바인딩한다.
+      goBtn.addEventListener("click", goToApp);
       if (!token) {
         var reason = queryReason();
         if (existing && reason) {
@@ -455,7 +458,6 @@
           // 새로 생긴 '이 기기 연결 해제' 를 누를 틈이 없다.
           setStatus("이미 페어링된 기기입니다.\n제어 화면을 열거나 이 기기의 연결을 해제할 수 있습니다.", "ok");
           goBtn.classList.remove("hidden");
-          goBtn.addEventListener("click", goToApp);
           if (unpairBtn) {
             // 이 기기를 다른 사람에게 넘기거나 다시 등록할 때 스스로 끊을 수 있어야 한다.
             unpairBtn.classList.remove("hidden");
@@ -481,7 +483,6 @@
         hintEl.textContent =
           "링크 유효 시간 약 " + leftMinutes + "분 남음 · 지나면 데스크톱에서 다시 발급해야 합니다.";
       }
-      goBtn.addEventListener("click", goToApp);
       setStatus("기기를 등록하는 중…");
       claim(token, deviceLabel(), parts.pk || "");
     })();

@@ -552,7 +552,9 @@
         if (!fetchFn) {
           throw new Error("fetch 를 사용할 수 없습니다");
         }
-        return fetchFn(E2E_PATH, {
+        // Keep the envelope endpoint on the same mount as the shared API client.
+        var baseUrl = root.API && root.API.baseUrl ? root.API.baseUrl : "";
+        return fetchFn(baseUrl + E2E_PATH, {
           method: "POST",
           headers: { "Content-Type": "application/octet-stream" },
           body: envelope

@@ -646,6 +646,7 @@
     var permHtml = permissionMeta().map(function (meta) {
       return '<label class="friend-perm"><span>' + escapeHtml(meta.label) + "</span>" +
         '<input type="checkbox" data-action="perm" data-key="' + escapeHtml(meta.key) + '"' +
+        ' aria-label="' + escapeHtml(meta.label) + '"' +
         (permissions[meta.key] ? " checked" : "") + "></label>";
     }).join("");
     var hours = options.auto_hours != null ? options.auto_hours : 6;
@@ -671,9 +672,11 @@
         '<div class="friend-perm-grid">' + permHtml + "</div>" +
         '<div class="friend-options-row">' +
           '<label class="friend-perm"><span>자동 동기화</span>' +
-            '<input type="checkbox" data-action="auto-sync"' + (options.auto_sync ? " checked" : "") + "></label>" +
+            '<input type="checkbox" data-action="auto-sync" aria-label="자동 동기화"' +
+            (options.auto_sync ? " checked" : "") + "></label>" +
           '<label class="friend-perm"><span>주기 (시간)</span>' +
-            '<input type="number" class="friend-hours-input" data-action="auto-hours" min="0.25" step="0.25" value="' +
+            '<input type="number" class="friend-hours-input" data-action="auto-hours"' +
+            ' aria-label="동기화 주기 (시간)" min="0.25" step="0.25" value="' +
               escapeHtml(String(hours)) + '"></label>' +
         "</div>" +
       "</details>" +
@@ -689,10 +692,10 @@
       '<div class="friend-panel hidden" data-ref="gaps"></div>' +
       '<div class="friend-collect hidden" data-ref="collect">' +
         '<div class="friend-collect-grid">' +
-          '<input type="text" data-ref="site" placeholder="site (예: arcalive)">' +
-          '<input type="text" data-ref="key" placeholder="key (예: 12345)">' +
-          '<input type="text" data-ref="url" placeholder="또는 주소 하나만 입력">' +
-          '<input type="text" data-ref="message" placeholder="메모 (선택)">' +
+          '<input type="text" data-ref="site" aria-label="요청 사이트" placeholder="site (예: arcalive)">' +
+          '<input type="text" data-ref="key" aria-label="요청 키" placeholder="key (예: 12345)">' +
+          '<input type="text" data-ref="url" aria-label="요청 주소" placeholder="또는 주소 하나만 입력">' +
+          '<input type="text" data-ref="message" aria-label="요청 메모" placeholder="메모 (선택)">' +
         "</div>" +
         '<div class="friend-collect-actions">' +
           '<button class="btn btn-sm primary" type="button" data-action="collect-send">요청 보내기</button>' +
@@ -1511,7 +1514,8 @@
     var resumeBtnHtml = "";
     var resumeMatch = /^friend:(\d+)$/.exec(String(peer.id || ""));
     if (resumeMatch && report.cancelled && (report.pending_keys || []).length) {
-      resumeBtnHtml = '<button class="btn peer-resume-btn" data-friend="' + resumeMatch[1] + '">' +
+      resumeBtnHtml = '<button class="btn peer-resume-btn" type="button" data-friend="' +
+        resumeMatch[1] + '">' +
         "이어서 동기화 (" + fmtNumber(report.pending_keys.length) + " 소스)</button>";
     }
 
@@ -1695,6 +1699,7 @@
     checkbox.type = "checkbox";
     checkbox.checked = node.enabled !== false;
     checkbox.dataset.action = "toggle";
+    checkbox.setAttribute("aria-label", "피어 사용");
     var slider = document.createElement("span");
     slider.className = "toggle-slider";
     label.appendChild(checkbox);
@@ -2195,13 +2200,24 @@
       return;
     }
     el.classList.add("copyable");
-    el.title = "클릭하여 " + label + " 복사";
-    el.addEventListener("click", function () {
+    // 클릭만으로는 키보드 사용자가 복사할 수 없다 — 포커스 대상으로 만들고 Enter/Space 를 받는다.
+    el.setAttribute("tabindex", "0");
+    el.setAttribute("role", "button");
+    el.title = "클릭하거나 Enter 로 " + label + " 복사";
+    function copy() {
       var text = (el.textContent || "").trim();
       if (!text || text === "-") {
         return;
       }
       copyText(text, label + "를 복사했습니다.");
+    }
+    el.addEventListener("click", copy);
+    el.addEventListener("keydown", function (event) {
+      if (event.key !== "Enter" && event.key !== " ") {
+        return;
+      }
+      event.preventDefault();
+      copy();
     });
   }
 

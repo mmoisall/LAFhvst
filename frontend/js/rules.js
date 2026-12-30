@@ -3,6 +3,9 @@
 
   var state = { rules: [], folders: [], loaded: false };
   var currentRule = null;
+  // 모달을 연 요소를 기억해 닫을 때 포커스를 돌려준다.
+  var returnFocus = null;
+  var saving = false;
 
   function byId(id) {
     return document.getElementById(id);
@@ -21,6 +24,26 @@
     if (window.Toast) {
       window.Toast.show(message, type);
     }
+  }
+
+  function restoreFocus(element) {
+    if (element && element.isConnected && element.focus) {
+      try {
+        element.focus();
+      } catch (error) {
+        /* 떨어져 나간 노드는 무시한다 */
+      }
+    }
+  }
+
+  function closeModal() {
+    var modal = byId("ruleModal");
+    if (modal) {
+      modal.classList.add("hidden");
+    }
+    var target = returnFocus;
+    returnFocus = null;
+    restoreFocus(target);
   }
 
   // 규칙 카드의 사이트 표기용 아이콘(렌더러는 db.js 하나).
@@ -46,6 +69,9 @@
     var target = rule.target_folder_name
       ? "📁 " + escapeHtml(rule.target_folder_name)
       : "📁 루트 경로";
+    var linked = rule.source_name
+      ? '<p class="muted profile-foot">🔗 연결 소스: ' + escapeHtml(rule.source_name) + "</p>"
+      : "";
     return '<article class="rule-card' + (rule.is_active ? "" : " rule-inactive") +
       '" data-id="' + rule.id + '">' +
       '<header class="rule-card-head">' +
@@ -55,7 +81,7 @@
       "</header>" +
       '<p class="muted profile-meta">' + siteIcon(rule.site) + escapeHtml(siteLabel(rule.site)) + "</p>" +
       '<div class="keyword-chips">' + patterns + "</div>" +
-      '<p class="muted profile-foot">' + target + "</p>" +
+      '<p class="muted profile-foot">' + target + "</p>" + linked +
       '<div class="card-actions">' +
         '<button class="btn btn-sm" type="button" data-action="edit">⚙️ 편집</button>' +
         '<button class="btn btn-sm danger" type="button" data-action="delete">🗑️ 삭제</button>' +
@@ -94,6 +120,9 @@
   }
 
   function load() {
+    if (window.Watcher && window.Watcher.refreshMonitor) {
+      window.Watcher.refreshMonitor();
+    }
     return Promise.all([
       window.API.getReactiveRules(),
       window.API.getFolders()
@@ -125,6 +154,7 @@
 
   function openModal(rule) {
     currentRule = rule || null;
+    returnFocus = document.activeElement;
     byId("ruleModalTitle").textContent = rule ? "반응형 규칙 편집" : "새 반응형 규칙";
     byId("ruleName").value = rule ? (rule.name || "") : "";
     byId("ruleSite").value = rule ? (rule.site || "") : "";
@@ -144,6 +174,9 @@
   }
 
   function save() {
+    if (saving) {
+      return;
+    }
     var keywords = splitKeywords(byId("ruleKeywords").value);
     var folderValue = byId("ruleFolder").value;
     var payload = {
@@ -159,8 +192,13 @@
     var action = currentRule
       ? window.API.updateReactiveRule(currentRule.id, payload)
       : window.API.createReactiveRule(payload);
+    var button = byId("ruleSave");
+    saving = true;
+    if (button) {
+      button.disabled = true;
+    }
     action.then(function () {
-      byId("ruleModal").classList.add("hidden");
+      closeModal();
       showToast("반응형 규칙이 저장되었습니다.", "success");
       if (window.SiteSuggestions) {
         window.SiteSuggestions.invalidate();
@@ -171,6 +209,11 @@
       }
     }).catch(function (error) {
       showToast(error.message || "규칙 저장 실패", "error");
+    }).finally(function () {
+      saving = false;
+      if (button) {
+        button.disabled = false;
+      }
     });
   }
 
@@ -211,12 +254,14 @@
     }
     modal.addEventListener("mousedown", function (event) {
       if (event.target === modal) {
-        modal.classList.add("hidden");
+        closeModal();
       }
     });
     document.addEventListener("keydown", function (event) {
       if (event.key === "Escape" && !modal.classList.contains("hidden")) {
-        modal.classList.add("hidden");
+        // 이미 처리한 Escape 를 문서의 다른 핸들러가 다시 처리하지 않게 막는다.
+        event.stopPropagation();
+        closeModal();
       }
     });
   }
@@ -242,9 +287,7 @@
     }
     var cancelBtn = byId("ruleCancel");
     if (cancelBtn) {
-      cancelBtn.addEventListener("click", function () {
-        byId("ruleModal").classList.add("hidden");
-      });
+      cancelBtn.addEventListener("click", closeModal);
     }
     bindDismiss();
     load();

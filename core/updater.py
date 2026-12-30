@@ -176,7 +176,7 @@ def _sha256_file(path) -> str:
 
 
 def verify_download(zip_path, expected_size=None, expected_sha256=None) -> None:
-    """릴리스 메타데이터에 크기/해시가 있으면 검증하고, 없으면 명확히 경고한다."""
+    """릴리스 메타데이터의 크기/해시를 검증한다. 해시가 없으면 fail-closed 로 중단한다."""
     size = _coerce_size(expected_size)
     digest = _digest_sha256(expected_sha256)
     if size is not None:
@@ -185,18 +185,13 @@ def verify_download(zip_path, expected_size=None, expected_sha256=None) -> None:
             raise ValueError(
                 "다운로드 크기가 릴리스 정보와 다릅니다(예상 %d, 실제 %d)." % (size, actual)
             )
-    if digest is not None:
-        actual = _sha256_file(zip_path).lower()
-        if actual != digest:
-            raise ValueError("다운로드 해시가 릴리스 정보와 다릅니다(손상/변조 의심).")
-        logger.info("업데이트 압축 무결성 확인 완료(sha256=%s)", digest)
-        return
-    logger.warning(
-        "릴리스 자산에 sha256 해시가 없어 압축 파일 무결성을 검증하지 못했습니다. "
-        "https 전송과 크기 확인(%s)만 신뢰합니다. 자산: %s",
-        "완료" if size is not None else "불가",
-        os.path.basename(str(zip_path)),
-    )
+    if digest is None:
+        # 해시 없이 다운로드만 trust 하면 변조된 자산이 그대로 설치된다. 업데이트를 중단한다.
+        raise ValueError("릴리스 자산에 sha256 해시가 없어 업데이트를 중단했습니다.")
+    actual = _sha256_file(zip_path).lower()
+    if actual != digest:
+        raise ValueError("다운로드 해시가 릴리스 정보와 다릅니다(손상/변조 의심).")
+    logger.info("업데이트 압축 무결성 확인 완료(sha256=%s)", digest)
 
 
 def download_release(asset_url, dest_dir, progress=None) -> str:
@@ -313,7 +308,9 @@ def launch_updater(staged_dir, target_dir, exe_name, pid=None, extra_args=None) 
     if pid is None:
         pid = os.getpid()
     script = _build_updater_script(staged_dir, target_dir, exe_name, pid, extra_args)
-    script_path = os.path.join(tempfile.gettempdir(), "lafhvst_update_%s.ps1" % pid)
+    # 예측 가능한 고정 이름 대신 랜덤 임시 디렉터리에 작성한다(로컬 공격자 예측 회피).
+    work_dir = tempfile.mkdtemp(prefix="lafhvst_update_")
+    script_path = os.path.join(work_dir, "update.ps1")
     with open(script_path, "w", encoding="utf-8-sig") as handle:
         handle.write(script)
 
@@ -350,7 +347,7 @@ def apply_update(update_info, restart_args=None, progress=None) -> dict:
     try:
         set_progress("download", 0, 0)
         zip_path = download_release(asset_url, work, progress=progress or _report)
-        # 다운로드 무결성: 메타데이터에 해시/크기가 있으면 검증, 없으면 경고.
+        # 다운로드 무결성: sha256 해시가 없으면 fail-closed 로 중단한다.
         verify_download(
             zip_path,
             expected_size=(update_info or {}).get("asset_size"),

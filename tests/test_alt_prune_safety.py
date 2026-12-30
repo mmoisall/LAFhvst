@@ -164,8 +164,8 @@ def test_prune_endpoint_passes_shared_targets(local_client, monkeypatch):
     source_id = created.json()["id"]
     calls = []
 
-    def fake_prune(base_dir, config, kind, root_dir="", skip_targets=None):
-        calls.append({"kind": kind, "skip_targets": skip_targets})
+    def fake_prune(base_dir, config, kind, root_dir="", skip_targets=None, skip_rels=None):
+        calls.append({"kind": kind, "skip_targets": skip_targets, "skip_rels": skip_rels})
         return {"kind": kind, "removed": 0, "skipped_targets": [], "errors": []}
 
     monkeypatch.setattr(server.alt_paths, "prune", fake_prune)
@@ -176,5 +176,8 @@ def test_prune_endpoint_passes_shared_targets(local_client, monkeypatch):
         assert response.status_code == 200, response.text
         assert [call["kind"] for call in calls] == ["alt", "cmb"]
         assert all(isinstance(call["skip_targets"], set) for call in calls)
+        # 감춤 목록은 평탄화 뷰(cmB)에만 넘긴다 — alt 는 원본 구조의 반영본이다.
+        assert calls[0]["skip_rels"] == set()
+        assert isinstance(calls[1]["skip_rels"], set)
     finally:
         local_client.delete(f"/api/sources/{source_id}")

@@ -47,6 +47,8 @@ RESUME_PROBE_MIN = 1024 * 1024
 BYTES_EMIT_SECONDS = 0.5
 # 전송 속도/남은 시간을 잴 때 되돌아보는 시간 창(초). 짧으면 들쭉날쭉하고, 길면 둔해진다.
 RATE_WINDOW_SECONDS = 4.0
+# 피어가 올릴 수 있는 단일 파일 크기의 상한(2 GiB). 이보다 큰 업로드는 413 으로 거부한다.
+MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
 
 
 class PeerError(RuntimeError):
@@ -202,6 +204,23 @@ def safe_join(directory: str, rel: str) -> str | None:
     return target
 
 
+def is_allowed_upload_rel(rel: str) -> bool:
+    """Allow only media extensions or .metadata/**/*.json, matching iter_entries.
+
+    피어가 직접 올릴 수 있는 경로의 화이트리스트다. 임시 파일(``.part``/``.json.tmp``)
+    과 알 수 없는 확장자(``.exe``/``.ps1`` 등)는 거부한다.
+    """
+    norm = normalize_rel(rel)
+    if norm is None:
+        return False
+    lowered = norm.lower()
+    if lowered.endswith(".part") or lowered.endswith(".json.tmp"):
+        return False
+    if norm.startswith(META_PREFIX):
+        return lowered.endswith(".json")
+    return os.path.splitext(lowered)[1] in MEDIA_EXTENSIONS
+
+
 def iter_entries(directory: str):
     """소스 디렉터리의 전송 대상 파일을 순회한다.
 
@@ -223,6 +242,9 @@ def iter_entries(directory: str):
             rel = os.path.relpath(path, directory).replace(os.sep, "/")
             lowered = rel.lower()
             if lowered.endswith(".part") or lowered.endswith(".json.tmp"):
+                continue
+            # 병합 완료된 백업 JSON(.metadata/_media_json/)은 이중 해시/전송 방지
+            if rel.startswith(META_PREFIX + "_media_json/"):
                 continue
             if rel.startswith(META_PREFIX):
                 if not lowered.endswith(".json"):

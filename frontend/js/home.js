@@ -37,6 +37,12 @@
       .replace(/'/g, "&#39;");
   }
 
+  // Only http(s) links become anchors — a source's url is external data.
+  function safeUrl(value) {
+    var url = String(value || "").trim();
+    return /^https?:\/\//i.test(url) ? url : "";
+  }
+
   function fmtRemaining(totalSeconds) {
     var seconds = Math.max(0, Math.floor(totalSeconds || 0));
     if (seconds < 60) {
@@ -185,11 +191,62 @@
       (data.cyc_option === 2 ? "" : " (지능형 모드 아님)");
   }
 
-  function heatColor(value) {
+  // 히트맵 색은 테마 토큰을 따른다: 낮은 값 = --panel-2, 높은 값 = --accent 사이 선형 보간.
+  // (구버전 하드코딩 다크 팔레트는 폴백으로만 남긴다 — 밝은 테마에서 판이 까맣게 뜨던 원인)
+  var HEAT_FALLBACK_LOW = [17, 24, 39];
+  var HEAT_FALLBACK_HIGH = [249, 115, 22];
+  // 마지막으로 그린 KDE 데이터. 테마가 바뀌면 같은 데이터로 다시 칠한다.
+  var lastKdeData = null;
+
+  function parseColorTuple(value) {
+    var text = String(value == null ? "" : value).trim();
+    if (!text) {
+      return null;
+    }
+    var hex = text.match(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/);
+    if (hex) {
+      var body = hex[1];
+      if (body.length === 3) {
+        body = body.charAt(0) + body.charAt(0) + body.charAt(1) + body.charAt(1) +
+          body.charAt(2) + body.charAt(2);
+      }
+      return [
+        parseInt(body.slice(0, 2), 16),
+        parseInt(body.slice(2, 4), 16),
+        parseInt(body.slice(4, 6), 16)
+      ];
+    }
+    var rgb = text.match(/^rgba?\(\s*([0-9.]+)[\s,]+([0-9.]+)[\s,]+([0-9.]+)/i);
+    if (rgb) {
+      var parts = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+      if (parts.every(function (part) { return isFinite(part); })) {
+        return parts.map(function (part) { return Math.round(part); });
+      }
+    }
+    return null;
+  }
+
+  function heatPalette() {
+    var fallback = { low: HEAT_FALLBACK_LOW, high: HEAT_FALLBACK_HIGH };
+    if (typeof window.getComputedStyle !== "function" || !document.documentElement) {
+      return fallback;
+    }
+    var style = window.getComputedStyle(document.documentElement);
+    if (!style || typeof style.getPropertyValue !== "function") {
+      return fallback;
+    }
+    return {
+      low: parseColorTuple(style.getPropertyValue("--panel-2")) || HEAT_FALLBACK_LOW,
+      high: parseColorTuple(style.getPropertyValue("--accent")) || HEAT_FALLBACK_HIGH
+    };
+  }
+
+  function heatColor(value, palette) {
+    var mix = palette || heatPalette();
     var a = Math.min(1, Math.max(0, value));
-    var r = Math.round(17 + (249 - 17) * a);
-    var g = Math.round(24 + (115 - 24) * a);
-    var b = Math.round(39 + (22 - 39) * a);
+    var r = Math.round(mix.low[0] + (mix.high[0] - mix.low[0]) * a);
+    var g = Math.round(mix.low[1] + (mix.high[1] - mix.low[1]) * a);
+    var b = Math.round(mix.low[2] + (mix.high[2] - mix.low[2]) * a);
     return "rgb(" + r + "," + g + "," + b + ")";
   }
 
@@ -198,6 +255,8 @@
     if (!container) {
       return;
     }
+    lastKdeData = data;
+    var palette = heatPalette();
     var grid = data.grid || [];
     var days = data.days || ["월", "화", "수", "목", "금", "토", "일"];
     var cell = 16;
@@ -219,12 +278,25 @@
         var value = (grid[day] && grid[day][h]) || 0;
         parts.push('<rect x="' + (left + h * (cell + gap)) +
           '" y="' + (top + day * (cell + gap)) +
-          '" width="' + cell + '" height="' + cell + '" rx="3" fill="' + heatColor(value) +
+          '" width="' + cell + '" height="' + cell + '" rx="3" fill="' + heatColor(value, palette) +
           '"><title>' + days[day] + " " + h + "시 · " + Math.round(value * 100) + "%</title></rect>");
       }
     }
     container.innerHTML = '<svg viewBox="0 0 ' + width + " " + height +
       '" class="kde-svg" preserveAspectRatio="xMinYMin meet">' + parts.join("") + "</svg>";
+  }
+
+  // 테마 전환 시 히트맵을 같은 데이터로 다시 칠한다. 색이 CSS 토큰에서 오므로 다시 읽어야
+  // 하고, 다른 탭에서 바꾼 경우도 theme.js 가 이 이벤트를 쏜다.
+  function bindThemeRefresh() {
+    if (!document.addEventListener) {
+      return;
+    }
+    document.addEventListener("lafhvst:themechange", function () {
+      if (lastKdeData) {
+        renderHeatmap(lastKdeData);
+      }
+    });
   }
 
   function setupServerModeButton() {
@@ -357,6 +429,7 @@
         : (row.due > 0 ? fmtRemaining(row.due) : "곧 시작"));
       return '<div class="home-slot' + (row.used ? " is-busy" : "") + '"' +
         ' data-slot-site="' + esc(row.site) + '"' +
+        ' role="button" tabindex="0"' +
         ' title="' + esc(row.site) + " · 동시 실행 " + row.used + "/" + (row.cap || "∞") +
         " · " + esc(meta.join(" · ")) + '">' +
         '<span class="home-slot-head">' + siteChip(row.site) +
@@ -389,6 +462,20 @@
   }
 
   // --------------------------------------------------------- Trend chart
+  // 축 라벨은 폭을 아끼려고 줄인다: 일간 2026-08-14 → 08-14, 월간 2026-08 → 26.08.
+  function axisLabel(label, monthly) {
+    var text = String(label || "");
+    if (!text) {
+      return "";
+    }
+    if (monthly) {
+      var month = text.match(/^(\d{4})-(\d{2})/);
+      return month ? month[1].slice(2) + "." + month[2] : text;
+    }
+    var day = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return day ? day[2] + "-" + day[3] : text;
+  }
+
   function renderTrend(live) {
     var trend = (live && live.trend) || {};
     var monthly = state.trendMode === "monthly";
@@ -432,7 +519,7 @@
       chart.innerHTML = '<p class="muted">데이터 없음</p>';
       return;
     }
-    chart.innerHTML = rows.map(function (row) {
+    var bars = rows.map(function (row) {
       var count = row.count || 0;
       var h = count > 0 ? Math.max(4, Math.round((count / max) * 100)) : 2;
       var label = row[keyField] || "";
@@ -443,6 +530,34 @@
       return '<div class="trend-bar' + (count ? "" : " zero") +
         '" style="height:' + h + '%" title="' + esc(title) + '"></div>';
     }).join("");
+    // Y축: 최대/중간/0. 가운데 눈금이 양끝과 겹치면(최대가 1인 경우 등) 빈 칸으로 둔다.
+    var midValue = Math.round(max / 2);
+    var yTicks = [
+      fmtNumber(max),
+      midValue > 0 && midValue < max ? fmtNumber(midValue) : "",
+      "0"
+    ];
+    // X축: 시작·중간·끝. 같은 지점을 두 번 쓰지 않는다(행이 1개면 시작 라벨만 남는다).
+    var lastIndex = rows.length - 1;
+    var seenIndex = {};
+    var xTicks = [0, Math.floor(lastIndex / 2), lastIndex].map(function (index) {
+      if (index < 0 || seenIndex[index]) {
+        return "";
+      }
+      seenIndex[index] = true;
+      return axisLabel((rows[index] || {})[keyField], monthly);
+    });
+    function axisSpans(ticks) {
+      return ticks.map(function (tick) {
+        return "<span>" + esc(tick) + "</span>";
+      }).join("");
+    }
+    chart.innerHTML = '<div class="trend-plot">' +
+      '<div class="trend-y-axis" aria-hidden="true">' + axisSpans(yTicks) + "</div>" +
+      '<div class="trend-main">' +
+      '<div class="trend-bars">' + bars + "</div>" +
+      '<div class="trend-x-axis" aria-hidden="true">' + axisSpans(xTicks) + "</div>" +
+      "</div></div>";
   }
 
   // ------------------------------------------------- 접힘 묶음(구성/분포)
@@ -788,14 +903,31 @@
       "</span></a>";
   }
 
-  function syncRecentMeta() {
-    var meta = byId("recentMeta");
-    if (!meta) {
+  // 정렬 기준은 토글 버튼 하나가 보여준다. 라벨은 두 글자짜리 현재 기준이고, 메타는 건수만 센다.
+  function syncRecentSortToggle() {
+    var toggle = byId("recentSortToggle");
+    if (!toggle) {
       return;
     }
-    var label = state.recentSort === "collected" ? "수집한 순" : "게시일 최신순";
-    var shown = state.recentItems.length;
-    meta.textContent = shown ? shown + "건 · " + label : label;
+    var collected = state.recentSort === "collected";
+    toggle.classList.toggle("active", collected);
+    toggle.setAttribute("aria-pressed", collected ? "true" : "false");
+    toggle.title = collected
+      ? "수집순 · 내려받은 시각 기준 (클릭하면 게시순)"
+      : "게시순 · 게시일 최신 기준 (클릭하면 수집순)";
+    var label = byId("recentSortLabel");
+    if (label) {
+      label.textContent = collected ? "수집순" : "게시순";
+    }
+  }
+
+  function syncRecentMeta() {
+    var meta = byId("recentMeta");
+    if (meta) {
+      var shown = state.recentItems.length;
+      meta.textContent = shown ? shown + "건" : "";
+    }
+    syncRecentSortToggle();
   }
 
   // 한 페이지 = 행을 꽉 채운 타일 묶음. 서버가 준 전체 건수로 페이지 수를 만든다 —
@@ -1196,7 +1328,7 @@
     }
     var links = INTERNAL_LINKS.slice();
     state.sources.slice(0, 2).forEach(function (source) {
-      var url = sourceOpenUrl(source);
+      var url = safeUrl(sourceOpenUrl(source));
       if (url) {
         links.push({ label: source.name || url, url: url, site: source.site });
       }
@@ -1206,11 +1338,13 @@
       var icon = link.icon
         ? '<span class="type-icon" aria-hidden="true">' + link.icon + "</span>"
         : siteChip(link.site);
-      var href = link.internal ? appUrl(link.url) : link.url;
-      return '<a class="quick-link" href="' + esc(href) +
-        '" target="_blank" rel="noopener">' +
-        '<span class="quick-link-label">' + icon + esc(link.label) + "</span>" +
-        "<span>↗</span></a>";
+      var label = '<span class="quick-link-label">' + icon + esc(link.label) + "</span>" +
+        "<span>↗</span>";
+      var href = link.internal ? appUrl(link.url) : safeUrl(link.url);
+      return href
+        ? '<a class="quick-link" href="' + esc(href) + '" target="_blank" rel="noopener">' +
+          label + "</a>"
+        : '<span class="quick-link">' + label + "</span>";
     }).join("");
   }
 
@@ -1219,7 +1353,7 @@
     if (!link) {
       return;
     }
-    var url = (window.AppSettings && window.AppSettings.discordUrl) || "";
+    var url = safeUrl((window.AppSettings && window.AppSettings.discordUrl) || "");
     if (url) {
       link.href = url;
       link.classList.remove("disabled");
@@ -1228,8 +1362,27 @@
     }
   }
 
+  function renderStoppedBanner(live) {
+    var banner = byId("homeStoppedBanner");
+    var text = byId("homeStoppedText");
+    if (!banner || !text) {
+      return;
+    }
+    var stopped = (live && live.stopped_sources) || {};
+    var unconfirmed = Number(stopped.unconfirmed) || 0;
+    var ended = Number(stopped.ended) || 0;
+    var deleted = Number(stopped.deleted) || 0;
+    if (unconfirmed <= 0) {
+      banner.classList.add("hidden");
+      return;
+    }
+    text.textContent = "미확인 종료·소실 소스 " + unconfirmed + "건 (소실 " + deleted + " · 종료 " + ended + ")";
+    banner.classList.remove("hidden");
+  }
+
   function renderLive(live) {
     state.live = live;
+    renderStoppedBanner(live);
     renderMaster(live);
     renderQueue(live);
     renderSiteSlots(live);
@@ -1253,16 +1406,35 @@
   var eventStream = null;
   var eventStreamLive = false;
 
+  // 다른 모듈(watcher.js)이 자기 폴링을 멈출지 판단하는 신호. body 에 실어 두면
+  // 각 모듈이 Home 내부 상태를 몰라도 된다.
+  function setEventStreamLive(live) {
+    eventStreamLive = live;
+    if (document.body && document.body.dataset) {
+      document.body.dataset.sseLive = live ? "1" : "0";
+    }
+  }
+
+  // 홈 탭이 화면에 떠 있는지. 탭을 벗어난 동안 1초 시계·30초 갱신을 돌리면
+  // 보이지 않는 DOM 만 다시 그리고 네트워크를 쓴다(Nav 가 비활성 패널에 hidden 을 준다).
+  function isHomeActive() {
+    var panel = byId("view-home");
+    if (!panel || !panel.classList) {
+      return true;
+    }
+    return !panel.classList.contains("hidden") && panel.classList.contains("active");
+  }
+
   function startEventStream() {
     if (!window.API.openEventStream) {
       return;
     }
     eventStream = window.API.openEventStream({
       onOpen: function () {
-        eventStreamLive = true;
+        setEventStreamLive(true);
       },
       onClose: function () {
-        eventStreamLive = false;
+        setEventStreamLive(false);
       },
       onEvent: function (name, payload) {
         if (name === "dashboard" && payload) {
@@ -1292,7 +1464,7 @@
   }
 
   function openRecommend() {
-    window.open("/recommend", "_blank", "noopener");
+    window.open(appUrl("recommend"), "_blank", "noopener");
   }
 
   // ------------------------------------------------------- Interactions
@@ -1359,6 +1531,14 @@
     if (recommendBtn) {
       recommendBtn.addEventListener("click", openRecommend);
     }
+    var stoppedOpenBtn = byId("homeStoppedOpenBtn");
+    if (stoppedOpenBtn) {
+      stoppedOpenBtn.addEventListener("click", function () {
+        if (window.SourceStatusModal && window.SourceStatusModal.open) {
+          window.SourceStatusModal.open("need");
+        }
+      });
+    }
     var quickBtn = byId("quickDownloadBtn");
     if (quickBtn) {
       quickBtn.addEventListener("click", quickDownload);
@@ -1398,29 +1578,23 @@
         });
       });
     }
-    // 최근 수집 정렬: 게시일 ↔ 수집한 순. 선택은 다음 방문까지 남긴다.
+    // 최근 수집 정렬: 게시순 ↔ 수집순. 버튼 하나를 눌러 뒤집고, 선택은 다음 방문까지 남긴다.
     state.recentSort = readRecentSort();
-    var sortButtons = document.querySelectorAll("[data-recent-sort]");
-    Array.prototype.forEach.call(sortButtons, function (button) {
-      button.classList.toggle("active", button.dataset.recentSort === state.recentSort);
-      button.addEventListener("click", function () {
-        var mode = button.dataset.recentSort === "collected" ? "collected" : "posted";
-        if (mode === state.recentSort) {
-          return;
-        }
-        state.recentSort = mode;
+    syncRecentSortToggle();
+    var sortToggle = byId("recentSortToggle");
+    if (sortToggle) {
+      sortToggle.addEventListener("click", function () {
+        state.recentSort = state.recentSort === "collected" ? "posted" : "collected";
         try {
-          window.localStorage.setItem(RECENT_SORT_STORAGE, mode);
+          window.localStorage.setItem(RECENT_SORT_STORAGE, state.recentSort);
         } catch (error) {
           /* 저장 실패는 무시(사생활 모드) */
         }
-        Array.prototype.forEach.call(sortButtons, function (b) {
-          b.classList.toggle("active", b === button);
-        });
+        syncRecentMeta();
         // 정렬이 바뀌면 "최근"의 기준 자체가 바뀐다 — 페이지를 처음으로 되돌린다.
         loadRecent(undefined, 0);
       });
-    });
+    }
     var recentPrev = byId("recentPrev");
     if (recentPrev) {
       recentPrev.addEventListener("click", function () {
@@ -1522,6 +1696,19 @@
         }
         openSiteSources(slot.getAttribute("data-slot-site"));
       });
+      slots.addEventListener("keydown", function (event) {
+        if (event.key !== "Enter" && event.key !== " ") {
+          return;
+        }
+        var slot = event.target.closest
+          ? event.target.closest("[data-slot-site]")
+          : null;
+        if (!slot || !window.SourceConsole) {
+          return;
+        }
+        event.preventDefault();
+        openSiteSources(slot.getAttribute("data-slot-site"));
+      });
     }
   }
 
@@ -1561,6 +1748,7 @@
     }
     setupServerModeButton();
     setupDiscord();
+    bindThemeRefresh();
     bindControls();
     bindQueueStop();
     loadSourcesWhenIdle();
@@ -1579,12 +1767,17 @@
     }
     // 시계 게이지는 1초마다 돈다. 서버 스냅숏(3초)만 기다리면 초침이 끊겨 보인다.
     if (!state.clockTimer) {
-      state.clockTimer = window.setInterval(tickQueueClocks, 1000);
+      state.clockTimer = window.setInterval(function () {
+        if (document.hidden || !isHomeActive()) {
+          return;
+        }
+        tickQueueClocks();
+      }, 1000);
     }
     // 타임라인은 실행 단위 기록이라 대시보드보다 느리게 갱신해도 된다(30초).
     if (!state.activityTimer) {
       state.activityTimer = window.setInterval(function () {
-        if (document.hidden) {
+        if (document.hidden || !isHomeActive()) {
           return;
         }
         loadActivity();
@@ -1611,6 +1804,7 @@
 
   window.Home = {
     init: init,
+    refreshLive: loadLive,
     refresh: function () {
       loadLive();
       loadActivity();

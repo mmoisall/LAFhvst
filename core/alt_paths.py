@@ -52,7 +52,15 @@ def resolve_targets(config, base_dir, kind, root_dir=""):
             name = os.path.basename(os.path.normpath(base_dir)) if base_dir else ""
             text = os.path.join(root, name) if root and name else fallback
         elif not os.path.isabs(text):
-            text = os.path.join(root or base_dir, text)
+            # 상대 경로는 루트(또는 원본) 아래에 머물러야 한다. `..` 로 기준 디렉터리를
+            # 벗어나면 해당 항목을 제외한다(원격 설정이 임의 경로를 가리키게 하는 탈출 차단).
+            anchor = root or base_dir
+            candidate = os.path.normpath(os.path.join(anchor, text))
+            anchor_abs = os.path.abspath(anchor)
+            candidate_abs = os.path.abspath(candidate)
+            if candidate_abs != anchor_abs and not candidate_abs.startswith(anchor_abs + os.sep):
+                continue
+            text = candidate
         result.append(os.path.normpath(text))
     # dedupe, 원본과 동일한 대상 제외
     out = []
@@ -73,6 +81,12 @@ def _file_signature(path):
 
 
 def _same_content(path_a, path_b):
+    # 하드링크면 같은 inode 를 공유하므로 O(1) 단축 경로
+    try:
+        if os.path.samefile(path_a, path_b):
+            return True
+    except OSError:
+        pass
     try:
         if os.path.getsize(path_a) != os.path.getsize(path_b):
             return False
@@ -106,14 +120,24 @@ def _link_or_copy(src, dst, mode):
     return "copy"
 
 
-def _iter_files(root):
+def _rel_key(rel):
+    """상대경로 비교용 키(대소문자·구분자 통일)."""
+    return os.path.normcase(os.path.normpath(str(rel)))
+
+
+def _iter_files(root, skip=None):
     """대체경로로 넘길 원본 파일 목록.
 
     점으로 시작하는 폴더·파일은 건너뛴다. 원본 폴더에는 ``.git``·``.trash`` 같은 숨김
     폴더나 ``.DS_Store`` 가 흔히 섞여 있는데, 이걸 그대로 복사하면 하위 구조를 평탄화
     하는 cmb 에서 ``.git/config`` 가 ``config`` 로 올라와 목록을 어지럽힌다. 설정이
     쓰는 ``.metadata``·썸네일 폴더는 EXCLUDED_DIRNAMES 가 따로 막는다.
+
+    ``skip`` 은 넘기지 않을 상대경로 집합(``_rel_key`` 로 비교)이다. 원본 폴더에는
+    남아 있지만 대체경로에 내보내면 안 되는 파일을 빼는 통로다 — 원격에서 사라진
+    게시물의 격리본이 그렇다.
     """
+    skip = skip or frozenset()
     for base, dirs, files in os.walk(root):
         dirs[:] = [
             d for d in dirs if d not in utils.EXCLUDED_DIRNAMES and not d.startswith(".")
@@ -127,7 +151,10 @@ def _iter_files(root):
             if lowered.endswith(".json") or lowered.endswith(".yaml") or lowered.endswith(".yml"):
                 continue
             path = os.path.join(base, name)
-            yield path, os.path.relpath(path, root)
+            rel = os.path.relpath(path, root)
+            if _rel_key(rel) in skip:
+                continue
+            yield path, rel
 
 
 def _unique_flat_name(target_dir, rel_path, src_path):
@@ -160,8 +187,12 @@ def _unique_flat_name(target_dir, rel_path, src_path):
     return candidate, "prefix"
 
 
-def sync(base_dir, config, kind, force=False, root_dir=""):
-    """대체경로 동기화. 반환: 리포트 dict."""
+def sync(base_dir, config, kind, force=False, root_dir="", skip_rels=None):
+    """대체경로 동기화. 반환: 리포트 dict.
+
+    ``skip_rels`` 는 소스 기준 상대경로 중 대상 폴더로 내보내지 않을 파일이다.
+    무엇을 뺄지는 호출자가 정한다(원격 소실 게시물의 격리본 등).
+    """
     config = config or {}
     mode = str(config.get("alt_mode") or "hardlink").lower()
     if mode not in ALT_MODES:
@@ -186,7 +217,7 @@ def sync(base_dir, config, kind, force=False, root_dir=""):
         report["errors"].append("대체경로 대상이 없습니다.")
         return report
 
-    source_files = list(_iter_files(base_dir))
+    source_files = list(_iter_files(base_dir, {_rel_key(rel) for rel in skip_rels or ()}))
     report["total_source_files"] = len(source_files)
     base_norm = os.path.normpath(base_dir)
 
@@ -249,8 +280,12 @@ def _cmb_target_names(source_files):
     return owned
 
 
-def prune(base_dir, config, kind, root_dir="", skip_targets=None):
+def prune(base_dir, config, kind, root_dir="", skip_targets=None, skip_rels=None):
     """원본에 없는 대체경로 파일을 제거한다(수동 트리거 전용).
+
+    ``skip_rels`` 는 내보내지 않기로 한 소스 상대경로다. 그 파일은 "원본에 없다"로
+    판정되므로, 이미 대상에 있던 사본이 정리된다(내보내지 않기로 한 것이 남아 있으면
+    매번 다시 보이는 문제가 생긴다).
 
     ``skip_targets`` 는 다른 아이템과 함께 쓰는 폴더다. 상대 경로(``dup``)나 이름이
     같은 ``default`` 는 아이템마다 같은 폴더로 모이므로, 그런 폴더에서 "원본에 없는
@@ -259,11 +294,12 @@ def prune(base_dir, config, kind, root_dir="", skip_targets=None):
     config = config or {}
     targets = resolve_targets(config, base_dir, kind, root_dir)
     skip = {os.path.normpath(str(path)) for path in (skip_targets or [])}
+    skip_rel_set = {_rel_key(rel) for rel in skip_rels or ()}
     report = {"kind": kind, "removed": 0, "skipped_targets": [], "errors": []}
     if not os.path.isdir(base_dir):
         report["errors"].append("원본 폴더가 없습니다.")
         return report
-    source_files = list(_iter_files(base_dir))
+    source_files = list(_iter_files(base_dir, skip_rel_set))
     if kind == "cmb":
         source_names = _cmb_target_names(source_files)
     else:

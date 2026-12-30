@@ -7,7 +7,7 @@ fingerprint 로 병합해(`merge_open`) 소스당 1행만 남기고 `last_at` �
 계약:
 - 실행 1회 = `run_history` 1행(성공/실패/취소/건너뜀).
 - 추이는 `run_history` 가 있으면 그것을, 비어 있으면 로그 집계를 `source` 로 구분해 쓴다.
-- `/api/home/activity` 는 실행·원격 소실·자동 중지를 시각순으로 합친다.
+- `/api/home/activity` 는 실행·소스 상태·자동 중지를 시각순으로 합치고, 감사 행은 소스 상태만 표시한다.
 - `/api/home/recent` 는 `indexed_at`(배치 시각)이 아니라 `posted_at` 으로 정렬한다.
 """
 
@@ -153,23 +153,60 @@ def test_deleting_a_source_detaches_its_run_history():
         session.close()
 
 
-def test_home_activity_merges_runs_and_missing_posts(local_client):
+def test_home_activity_merges_runs_and_shows_source_status(local_client):
     session = _session()
     try:
         _clear(session)
+        normal_source = models.Source(
+            name="normal-source",
+            site="twitter",
+            key="normal-source",
+            url="https://example.invalid/normal",
+            status=models.SOURCE_STATUS_ACTIVE,
+        )
+        broken_source = models.Source(
+            name="broken-source",
+            site="pixiv",
+            key="broken-source",
+            url="https://example.invalid/broken",
+            status=models.SOURCE_STATUS_ENDED,
+        )
+        session.add_all([normal_source, broken_source])
+        session.commit()
+        normal_source_id = normal_source.id
+        broken_source_id = broken_source.id
         models.record_run(
             session,
-            9101,
+            normal_source_id,
+            status=models.RUN_STATUS_OK,
+            name="normal-source",
+            site="twitter",
+            started_at=datetime.now(),
+            new_files=1,
+        )
+        models.record_run(
+            session,
+            broken_source_id,
             status=models.RUN_STATUS_ERROR,
             name="broken-source",
             site="pixiv",
             started_at=datetime.now(),
             reason="403 forbidden",
         )
+        source = models.Source(
+            name="missing-source",
+            site="twitter",
+            key="missing",
+            url="https://example.invalid/missing",
+            status=models.SOURCE_STATUS_DELETED,
+        )
+        session.add(source)
+        session.commit()
+        source_id = source.id
         session.add(
             models.PostMissing(
                 site="twitter",
-                source_id=None,
+                source_id=source_id,
                 post_id="gone-1",
                 state="gone",
                 last_checked_at=datetime.now(),
@@ -181,10 +218,30 @@ def test_home_activity_merges_runs_and_missing_posts(local_client):
 
     payload = local_client.get("/api/home/activity", params={"limit": 30}).json()
     kinds = {item["kind"] for item in payload["items"]}
-    assert "수집 실패" in kinds
-    assert "원격 소실" in kinds
-    failure = [i for i in payload["items"] if i["kind"] == "수집 실패"][0]
-    assert failure["tone"] == "danger"
+    assert kinds <= {"정상", "휴면", "소실"}
+    assert "수집 완료" not in kinds
+    assert "수집 실패" not in kinds
+    assert "원격 소실" not in kinds
+    assert "원격 확인" not in kinds
+    normal = [i for i in payload["items"] if i["source_id"] == normal_source_id]
+    assert len(normal) == 1
+    assert normal[0]["kind"] == "정상"
+    assert normal[0]["status"] == models.SOURCE_STATUS_ACTIVE
+    assert normal[0]["run_status"] == models.RUN_STATUS_OK
+    assert normal[0]["text"] == "신규 1개"
+    missing = [i for i in payload["items"] if i["source_id"] == source_id]
+    assert len(missing) == 1
+    assert missing[0]["kind"] == "소실"
+    assert missing[0]["status"] == models.SOURCE_STATUS_DELETED
+    assert missing[0]["source"] == "missing-source"
+    assert missing[0]["text"] == ""
+    failure = [
+        i for i in payload["items"] if i["source_id"] == broken_source_id
+    ][0]
+    assert failure["kind"] == "휴면"
+    assert failure["status"] == models.SOURCE_STATUS_ENDED
+    assert failure["run_status"] == models.RUN_STATUS_ERROR
+    assert failure["tone"] == "warn"
     assert failure["text"] == "403 forbidden"
     assert failure["source"] == "broken-source"
     ats = [item["at"] for item in payload["items"]]
@@ -240,17 +297,27 @@ def test_home_recent_orders_by_posted_at_not_indexed_at(local_client):
     assert payload["items"][0]["thumbnail"].startswith("/api/posts/")
 
 
-def test_home_activity_collapses_sibling_media_of_one_post(local_client):
-    """한 게시물의 여러 장이 피드를 다 차지하면 안 된다."""
+def test_home_activity_collapses_missing_rows_to_one_source_status(local_client):
+    """같은 소스의 감사 행은 원격 상태 대신 소스 상태 한 줄만 남긴다."""
     session = _session()
     try:
         _clear(session)
+        source = models.Source(
+            name="pixiv-source",
+            site="pixiv",
+            key="pixiv-source",
+            url="https://example.invalid/pixiv-source",
+            status=models.SOURCE_STATUS_ACTIVE,
+        )
+        session.add(source)
+        session.commit()
+        source_id = source.id
         now = datetime.now()
         for index in range(3):
             session.add(
                 models.PostMissing(
                     site="pixiv",
-                    source_id=None,
+                    source_id=source_id,
                     post_id=(
                         "2025-03-05 234705 - Gullveig AI - pixiv - "
                         "Collar me a Catgirl (2_3)-%d(127912759_p%d)" % (index, index)
@@ -264,21 +331,33 @@ def test_home_activity_collapses_sibling_media_of_one_post(local_client):
         session.close()
 
     payload = local_client.get("/api/home/activity", params={"limit": 30}).json()
-    missing = [i for i in payload["items"] if i["kind"] == "원격 소실"]
-    assert len(missing) == 1, "같은 게시물의 여러 장은 한 줄로 합쳐야 한다"
-    assert missing[0]["text"] == "게시물 Collar me a Catgirl (2_3)… · 원격에서 사라짐"
+    rows = [item for item in payload["items"] if item["source_id"] == source_id]
+    assert len(rows) == 1, "같은 소스의 감사 행은 한 줄로 합쳐야 한다"
+    assert rows[0]["kind"] == "정상"
+    assert rows[0]["status"] == models.SOURCE_STATUS_ACTIVE
+    assert rows[0]["text"] == ""
 
 
 def test_home_activity_hides_old_missing_rows(local_client):
-    """일주일 넘은 의심·소실 건은 홈 피드에 싣지 않는다(DB 탭 목록에서 본다)."""
+    """오래된 감사 행은 홈 피드의 소스 상태 행에서도 제외한다."""
     session = _session()
     try:
         _clear(session)
+        source = models.Source(
+            name="old-source",
+            site="twitter",
+            key="old-source",
+            url="https://example.invalid/old-source",
+            status=models.SOURCE_STATUS_ACTIVE,
+        )
+        session.add(source)
+        session.commit()
+        source_id = source.id
         old = datetime.now() - timedelta(days=8)
         session.add(
             models.PostMissing(
                 site="twitter",
-                source_id=None,
+                source_id=source_id,
                 post_id="1112223334",
                 post_url="https://x.com/handle/status/1112223334",
                 state="gone",
@@ -291,11 +370,11 @@ def test_home_activity_hides_old_missing_rows(local_client):
         session.close()
 
     payload = local_client.get("/api/home/activity", params={"limit": 30}).json()
-    assert [i for i in payload["items"] if i["kind"] == "원격 소실"] == []
+    assert [i for i in payload["items"] if i["source_id"] == source_id] == []
 
 
-def test_home_activity_keeps_one_missing_row_per_source(local_client):
-    """한 소스가 여러 게시물로 피드를 독점하지 않는다."""
+def test_home_activity_keeps_one_source_status_row_per_source(local_client):
+    """소스별 감사 행은 휴면·소실 같은 소스 상태 한 줄로 표시한다."""
     session = _session()
     try:
         _clear(session)
@@ -306,12 +385,14 @@ def test_home_activity_keeps_one_missing_row_per_source(local_client):
         session.commit()
         now = datetime.now()
         source_ids = []
-        for index in range(2):
+        statuses = (models.SOURCE_STATUS_ENDED, models.SOURCE_STATUS_DELETED)
+        for index, status in enumerate(statuses):
             source = models.Source(
                 name="피드 소스 %d" % index,
                 site="twitter",
                 key="feed-%d" % index,
                 url="https://example.invalid/feed-%d" % index,
+                status=status,
             )
             session.add(source)
             session.commit()
@@ -334,6 +415,29 @@ def test_home_activity_keeps_one_missing_row_per_source(local_client):
         session.close()
 
     payload = local_client.get("/api/home/activity", params={"limit": 30}).json()
-    missing = [i for i in payload["items"] if i["kind"] == "원격 확인"]
-    assert len(missing) == 2, "소스마다 한 줄만 실려야 한다"
-    assert {item["source_id"] for item in missing} == set(source_ids)
+    rows = [item for item in payload["items"] if item["source_id"] in source_ids]
+    assert len(rows) == 2, "소스마다 한 줄만 실려야 한다"
+    assert {item["source_id"] for item in rows} == set(source_ids)
+    assert {item["kind"] for item in rows} == {"휴면", "소실"}
+    assert all(item["text"] == "" for item in rows)
+    assert "원격 소실" not in {item["kind"] for item in payload["items"]}
+    assert "원격 확인" not in {item["kind"] for item in payload["items"]}
+
+
+def test_run_feed_duration_format_and_zero_new_files(local_client):
+    import server
+
+    assert server._fmt_duration_ms(0) == ""
+    assert server._fmt_duration_ms(943) == "0.9초"
+    assert server._fmt_duration_ms(8631) == "8.6초"
+    assert server._fmt_duration_ms(38678) == "39초"
+    assert server._fmt_duration_ms(146775) == "2분 27초"
+    assert server._fmt_duration_ms(180000) == "3분"
+    assert server._fmt_duration_ms(3900000) == "1시간 5분"
+    assert (
+        server._run_feed_text({"status": models.RUN_STATUS_OK, "new_files": 0, "duration_ms": 146775})
+        == "신규 0개 · 2분 27초"
+    )
+    # usage_delta=1(쿼터 최소값)이어도 files_written=0이면 신규 파일은 0이어야 한다.
+    assert server._engine_new_files({"usage_delta": 1, "files_written": 0}) == 0
+    assert server._engine_new_files({"usage_delta": 12, "files_written": 3}) == 3

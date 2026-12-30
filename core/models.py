@@ -650,6 +650,9 @@ class ReactiveRule(Base):
     target_folder_id: Mapped[int | None] = mapped_column(
         ForeignKey("folders.id", ondelete="SET NULL"), nullable=True
     )
+    source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("sources.id", ondelete="SET NULL"), nullable=True
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
@@ -742,7 +745,7 @@ def library_root(session) -> str:
     """저장소 루트 폴더의 경로(가장 먼저 만든 루트). 루트가 없으면 빈 문자열.
 
     루트 폴더 이름이 곧 절대 경로다(``folder_context`` 의 ``save_path`` 도 이 값에서
-    출발한다). ``[DELETED]`` 처럼 루트 밖에 있는 경로를 계산할 때 쓴다.
+    출발한다). ``[RESCUED]`` 처럼 루트 밖에 있는 경로를 계산할 때 쓴다.
     """
     row = (
         session.execute(
@@ -1514,6 +1517,8 @@ def source_download_directory(session, source: Source, cache: dict | None = None
 def source_to_dict(session, source: Source, cache: dict | None = None) -> dict:
     context = source_context(session, source, cache=cache)
     download_directory = _build_directory(source, context["save_path"])
+    # 업로드 이력은 개수와 예측이 함께 쓴다 — 원본 문자열 파싱은 한 번만 한다.
+    history_entries = kde.parse_history(source.upload_time_history)
     return {
         "type": "source",
         "id": source.id,
@@ -1569,16 +1574,17 @@ def source_to_dict(session, source: Source, cache: dict | None = None) -> dict:
         "next_retry_at": _iso(source_backoff_until(source)),
         "learned_upload_cycle": int(source.learned_upload_cycle or kde.DEFAULT_BASE_CYCLE_MINUTES),
         "last_new_file_at": _iso(source.last_new_file_at),
-        "upload_history_count": len(kde.parse_history(source.upload_time_history)),
-        "ai_state": _source_ai_state(source),
+        "upload_history_count": len(history_entries),
+        "ai_state": _source_ai_state(source, entries=history_entries),
         "created_at": _iso(source.created_at),
     }
 
 
-def _source_ai_state(source: Source) -> dict | None:
+def _source_ai_state(source: Source, entries: list | None = None) -> dict | None:
     if (source.cyc_option or 0) != 2:
         return None
-    entries = kde.parse_history(source.upload_time_history)
+    if entries is None:
+        entries = kde.parse_history(source.upload_time_history)
     prediction = kde.predict(entries, source.learned_upload_cycle, _now())
     return {
         "label": prediction["label"],
@@ -3548,6 +3554,7 @@ def egress_record_pressure(
     cutoff = now - timedelta(minutes=EGRESS_PRESSURE_WINDOW_MINUTES)
     member_ids = [row.id for row in _egress_members(session, site, proxy_key)]
     distinct = 0
+    event_count = 0
     if member_ids:
         rows = session.execute(
             select(ProfileLearningEvent.profile_id)
@@ -3556,7 +3563,18 @@ def egress_record_pressure(
             .where(ProfileLearningEvent.created_at >= cutoff)
         ).scalars().all()
         distinct = len({row for row in rows if row is not None})
-    if distinct < EGRESS_PRESSURE_THRESHOLD:
+        event_count = len([row for row in rows if row is not None])
+    # 다중 멤버(>=2): 서로 다른 계정 2개 이상이 한도를 맞아야 공유 한도로 판정
+    # 단일 멤버(=1): 같은 계정이 윈도우 안에 2회 이상 터지면 반복 429 압력 학습
+    if len(member_ids) >= 2:
+        if distinct < EGRESS_PRESSURE_THRESHOLD:
+            session.commit()
+            return egress_quota_to_dict(session, quota)
+    elif len(member_ids) == 1:
+        if event_count < EGRESS_PRESSURE_THRESHOLD:
+            session.commit()
+            return egress_quota_to_dict(session, quota)
+    else:
         session.commit()
         return egress_quota_to_dict(session, quota)
 
@@ -4158,7 +4176,7 @@ def single_profile_wait_seconds(session, profile_id) -> float | None:
         wait = _egress_wait_seconds(quota, now)
         if wait is not None:
             waits.append(wait)
-    return min(waits) if waits else None
+    return max(waits) if waits else None
 
 
 def group_profile_count(session, group_id) -> int:
@@ -4360,6 +4378,16 @@ def profile_record_recovery(
         last_error = _naive(profile.last_error_at)
         if last_error is not None:
             observed_wait_minutes = (now - last_error).total_seconds() / 60.0
+            # 스케줄러 유휴 시간 오염 방지: cooldown_until이 있었다면
+            # 예정 쿨다운의 1.5배 또는 COOLDOWN_BASE_MAX_MINUTES로 상한 클램프.
+            # (명시적 observed_wait_minutes가 전달된 경우는 기존 동작 유지)
+            cooldown_until = _naive(profile.cooldown_until)
+            if cooldown_until is not None and cooldown_until > last_error:
+                planned_cooldown = max(
+                    1.0, (cooldown_until - last_error).total_seconds() / 60.0
+                )
+                cap = min(planned_cooldown * 1.5, float(COOLDOWN_BASE_MAX_MINUTES))
+                observed_wait_minutes = min(observed_wait_minutes, cap)
     if observed_wait_minutes is not None and int(profile.consecutive_errors or 0) > 0:
         base = float(_clamp(
             int(profile.learned_cooldown_minutes or DEFAULT_LEARNED_COOLDOWN_MINUTES),
@@ -4915,6 +4943,10 @@ def reactive_rule_to_dict(session, rule: ReactiveRule) -> dict:
     if rule.target_folder_id is not None:
         folder = session.get(Folder, rule.target_folder_id)
         folder_name = folder.name if folder else None
+    source_name = None
+    if rule.source_id is not None:
+        source = session.get(Source, rule.source_id)
+        source_name = source.name if source else None
     return {
         "id": rule.id,
         "name": rule.name,
@@ -4922,9 +4954,184 @@ def reactive_rule_to_dict(session, rule: ReactiveRule) -> dict:
         "keyword_pattern": _parse_keyword_pattern(rule.keyword_pattern),
         "target_folder_id": rule.target_folder_id,
         "target_folder_name": folder_name,
+        "source_id": rule.source_id,
+        "source_name": source_name,
         "is_active": bool(rule.is_active) if rule.is_active is not None else True,
         "created_at": _iso(rule.created_at),
     }
+
+
+_TWITTER_RESERVED_HANDLES = frozenset({
+    "i",
+    "intent",
+    "home",
+    "search",
+    "explore",
+    "notifications",
+    "messages",
+    "settings",
+    "hashtag",
+    "compose",
+    "share",
+    "login",
+    "logout",
+    "tos",
+    "privacy",
+})
+_TWITTER_HANDLE_URL_RE = re.compile(
+    r"https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,32})(?:[/?#]|$)",
+    re.IGNORECASE,
+)
+_PAREN_GROUP_RE = re.compile(r"[\(\uFF08]([^\)\uFF09]+)[\)\uFF09]")
+
+
+def _is_url_like(value: str) -> bool:
+    lowered = value.lower()
+    return lowered.startswith("http://") or lowered.startswith("https://") or "://" in lowered
+
+
+def _is_numeric_twitter_id(value: str) -> bool:
+    return value.isdigit() and len(value) >= 10
+
+
+def suggest_reactive_keywords(source) -> list[str]:
+    """소스 정보에서 반응형 감시용 키워드 후보를 최대 4개 추출한다."""
+    if source is None:
+        return []
+    if isinstance(source, dict):
+        name = str(source.get("name") or "").strip()
+        key = str(source.get("key") or "").strip()
+        url = str(source.get("url") or "").strip()
+    else:
+        name = str(getattr(source, "name", "") or "").strip()
+        key = str(getattr(source, "key", "") or "").strip()
+        url = str(getattr(source, "url", "") or "").strip()
+
+    candidates: list[str] = []
+    seen_lower: set[str] = set()
+
+    def _add(raw_token: str | None) -> None:
+        if not raw_token:
+            return
+        token = str(raw_token).strip().lstrip("@").strip()
+        if len(token) < 2:
+            return
+        if _is_url_like(token):
+            return
+        lowered = token.lower()
+        if lowered in seen_lower:
+            return
+        seen_lower.add(lowered)
+        candidates.append(token)
+
+    # 1. Twitter/X URL handle
+    if url:
+        match = _TWITTER_HANDLE_URL_RE.search(url)
+        if match:
+            handle = match.group(1)
+            if not handle.isdigit() and handle.lower() not in _TWITTER_RESERVED_HANDLES:
+                _add(handle)
+
+    # 2. source.name: parenthesized handle and display name before parentheses
+    if name and not _is_url_like(name):
+        paren_matches = _PAREN_GROUP_RE.findall(name)
+        base_name = _PAREN_GROUP_RE.sub("", name).strip()
+        for inside in paren_matches:
+            _add(inside)
+        _add(base_name)
+
+    # 3. source.key if not a numeric Twitter user_id (>=10 digits) or URL
+    if key and not _is_numeric_twitter_id(key) and not _is_url_like(key):
+        _add(key)
+
+    return candidates[:4]
+
+
+def _normalize_source_keywords(raw_keywords, source: Source) -> str:
+    if isinstance(raw_keywords, str):
+        items = [part.strip() for part in re.split(r"[\r\n,]+", raw_keywords) if part.strip()]
+        parsed = _parse_keyword_pattern(items)
+    else:
+        parsed = _parse_keyword_pattern(raw_keywords)
+    if not parsed:
+        parsed = suggest_reactive_keywords(source)
+    return _dump_keyword_pattern(parsed)
+
+
+def get_reactive_rule_for_source(session, source_id: int) -> dict | None:
+    rule = (
+        session.execute(
+            select(ReactiveRule)
+            .where(ReactiveRule.source_id == int(source_id))
+            .order_by(ReactiveRule.id)
+        )
+        .scalars()
+        .first()
+    )
+    if rule is None:
+        return None
+    return reactive_rule_to_dict(session, rule)
+
+
+def upsert_reactive_rule_for_source(session, source_id: int, payload: dict) -> dict | None:
+    source = session.get(Source, int(source_id))
+    if source is None:
+        return None
+    rule = (
+        session.execute(
+            select(ReactiveRule)
+            .where(ReactiveRule.source_id == source.id)
+            .order_by(ReactiveRule.id)
+        )
+        .scalars()
+        .first()
+    )
+    default_name = (
+        f"{source.site} - {source.name}"
+        if source.site and source.name
+        else (source.name or source.site or "New Rule")
+    )
+    if rule is None:
+        raw_name = payload.get("name")
+        name = str(raw_name).strip() if raw_name and str(raw_name).strip() else default_name
+        rule = ReactiveRule(
+            name=name,
+            site=source.site,
+            keyword_pattern=_normalize_source_keywords(payload.get("keyword_pattern"), source),
+            target_folder_id=source.folder_id,
+            source_id=source.id,
+            is_active=True if payload.get("is_active") is None else bool(payload["is_active"]),
+        )
+        session.add(rule)
+    else:
+        if payload.get("name") is not None and str(payload["name"]).strip():
+            rule.name = str(payload["name"]).strip()
+        rule.site = source.site
+        rule.target_folder_id = source.folder_id
+        rule.source_id = source.id
+        if "keyword_pattern" in payload and payload["keyword_pattern"] is not None:
+            rule.keyword_pattern = _normalize_source_keywords(payload["keyword_pattern"], source)
+        if "is_active" in payload and payload["is_active"] is not None:
+            rule.is_active = bool(payload["is_active"])
+    session.commit()
+    session.refresh(rule)
+    return reactive_rule_to_dict(session, rule)
+
+
+def delete_reactive_rule_for_source(session, source_id: int) -> int:
+    rows = (
+        session.execute(
+            select(ReactiveRule).where(ReactiveRule.source_id == int(source_id))
+        )
+        .scalars()
+        .all()
+    )
+    if not rows:
+        return 0
+    for row in rows:
+        session.delete(row)
+    session.commit()
+    return len(rows)
 
 
 def list_reactive_rules(session) -> list[dict]:
@@ -5744,7 +5951,7 @@ class PostMissing(Base):
     media_rel: Mapped[str | None] = mapped_column(Text, nullable=True)
     state: Mapped[str] = mapped_column(String(16), default="suspect")
     checks: Mapped[int] = mapped_column(Integer, default=1)
-    # [DELETED] 격리 위치(상대경로)와 방식(link/copy). 실패하면 빈 값으로 남는다.
+    # [RESCUED] 격리 위치(상대경로)와 방식(link/copy). 실패하면 빈 값으로 남는다.
     archived_rel: Mapped[str | None] = mapped_column(Text, nullable=True)
     archive_method: Mapped[str] = mapped_column(String(16), default="")
     reason: Mapped[str] = mapped_column(String(255), default="")
@@ -5905,6 +6112,28 @@ class ArtistTag(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
     artist: Mapped["Artist"] = relationship(back_populates="tags")
+
+
+class BrowseFeedback(Base):
+    """Per-post local user feedback for /browse personalization."""
+
+    __tablename__ = "browse_feedback"
+    __table_args__ = (
+        UniqueConstraint("site", "post_id", name="uq_browse_feedback_site_post"),
+        Index("ix_browse_feedback_source_id", "source_id"),
+        Index("ix_browse_feedback_flags", "liked", "bookmarked", "hidden"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    site: Mapped[str] = mapped_column(String(40), nullable=False)
+    post_id: Mapped[str] = mapped_column(String(160), nullable=False)
+    source_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    liked: Mapped[bool] = mapped_column(Boolean, default=False)
+    bookmarked: Mapped[bool] = mapped_column(Boolean, default=False)
+    hidden: Mapped[bool] = mapped_column(Boolean, default=False)
+    tags_json: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 
 def _twitter_source_directory(session, source: Source) -> str:

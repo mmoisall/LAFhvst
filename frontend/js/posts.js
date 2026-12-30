@@ -17,6 +17,9 @@
     offset: 0,
     sources: [],
     selected: null,
+    // 불러온 상세 기록. 라이트박스에 게시물 메타(사이트·작성자·게시일·원문)를 넘기려면
+    // 선택 키만으로는 부족해서 마지막 응답을 들고 있는다.
+    detail: null,
     timer: null,
     busy: false,
     loaded: false
@@ -33,6 +36,12 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
+  }
+
+  // Only http(s) links become anchors — a record's post_url is external data.
+  function safeUrl(value) {
+    var url = String(value || "").trim();
+    return /^https?:\/\//i.test(url) ? url : "";
   }
 
   function toast(message, type) {
@@ -58,6 +67,26 @@
       return author.name || author.id || "익명";
     }
     return author || (item && item.author_id) || "익명";
+  }
+
+  // 확대 뷰에 넘길 게시물 메타. db.js 의 MediaLightbox 는 항목마다 이 키들을 읽어
+  // 하단 바(사이트·작성자·게시일·원문 링크)를 그린다.
+  function mediaMeta(post) {
+    if (!post) {
+      return { site: "", uploader: "", when: "", postUrl: "", sourceId: null };
+    }
+    var author = post.author;
+    var uploader = author && typeof author === "object"
+      ? authorLabel(post)
+      : (author || post.uploader || "");
+    var when = post.posted_at || post.date || "";
+    return {
+      site: post.site || "",
+      uploader: String(uploader || ""),
+      when: when ? fmtDate(when) : "",
+      postUrl: safeUrl(post.post_url || post.url),
+      sourceId: post.source_id || null
+    };
   }
 
   function commentAuthor(comment) {
@@ -168,6 +197,7 @@
 
   function closeDetail() {
     state.selected = null;
+    state.detail = null;
     var box = byId("postsDetail");
     if (box) {
       box.classList.add("hidden");
@@ -207,7 +237,8 @@
       if (comment.deleted) {
         classes += " deleted";
       }
-      return '<li class="' + classes + '" style="margin-left:' + (depth * 14) + 'px">' +
+      return '<li class="' + classes + '" style="margin-left:' +
+        (Math.min(depth, 4) * 14) + 'px">' +
         '<div class="post-comment-head">' +
           "<b>" + esc(commentAuthor(comment)) + "</b>" +
           '<span class="post-comment-date">' + esc(String(comment.date || "")) + "</span>" +
@@ -223,7 +254,8 @@
     if (!box) {
       return;
     }
-    var url = detail.post_url || "";
+    var url = safeUrl(detail.post_url);
+    state.detail = detail;
     box.innerHTML =
       '<div class="post-detail-head">' +
         '<div class="post-detail-title">' + esc(detail.title || "(제목 없음)") + "</div>" +
@@ -244,7 +276,8 @@
       '<div class="post-detail-body">' + esc(detail.body || "(본문 없음)") + "</div>" +
       commentsHtml(detail) +
       '<div class="post-detail-actions">' +
-        (url ? '<a class="btn" href="' + esc(url) + '" target="_blank" rel="noreferrer">원문 열기</a>' : "") +
+        (url ? '<a class="btn" href="' + esc(url) + '" target="_blank" ' +
+          'rel="noopener noreferrer">원문 열기</a>' : "") +
         '<span class="post-detail-source">' +
           (detail.site && window.DBExplorer && window.DBExplorer.siteChipHtml
             ? window.DBExplorer.siteChipHtml(detail.site) + " "
@@ -259,6 +292,7 @@
 
   function openDetail(sourceId, postId) {
     state.selected = { sourceId: sourceId, postId: postId };
+    state.detail = null;
     markSelected();
     var box = byId("postsDetail");
     if (box) {
@@ -386,10 +420,18 @@
         }
         var thumb = event.target.closest(".post-detail-thumb");
         if (thumb && window.MediaLightbox && window.MediaLightbox.open) {
+          var meta = mediaMeta(state.detail);
           var media = Array.prototype.map.call(
             detail.querySelectorAll(".post-detail-thumb"),
             function (img) {
-              return { src: img.getAttribute("data-media-path") || "" };
+              return {
+                src: img.getAttribute("data-media-path") || "",
+                site: meta.site,
+                uploader: meta.uploader,
+                when: meta.when,
+                postUrl: meta.postUrl,
+                sourceId: meta.sourceId
+              };
             }
           );
           var index = Array.prototype.indexOf.call(
@@ -400,6 +442,21 @@
         }
       });
     }
+    // 라이트박스가 열려 있으면 Escape 는 그쪽 몫이다 — 상세는 그다음 눌림에 닫는다.
+    document.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape" || !state.selected) {
+        return;
+      }
+      if (window.MediaLightbox && window.MediaLightbox.isOpen &&
+          window.MediaLightbox.isOpen()) {
+        return;
+      }
+      var box = byId("postsDetail");
+      if (!box || box.classList.contains("hidden")) {
+        return;
+      }
+      closeDetail();
+    });
     if (!window.API || !window.API.getPostRecords) {
       return;
     }

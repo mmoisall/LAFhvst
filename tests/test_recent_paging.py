@@ -182,6 +182,24 @@ def test_sort_change_returns_to_the_first_page():
     assert "loadRecent(undefined, 0)" in script
 
 
+def test_sort_is_a_single_toggle_button():
+    """정렬은 버튼 하나로 뒤집는다.
+
+    두 버튼을 늘어놓으면 헤더 폭을 다 먹고, 라벨과 메타가 같은 말을 두 번 한다
+    ("18건 · 수집한 순"). 라벨이 곧 현재 기준이고 메타는 건수만 센다.
+    """
+    html = _read("frontend", "index.html")
+    assert 'id="recentSortToggle"' in html
+    assert 'id="recentSortLabel"' in html
+    assert 'aria-pressed="false"' in html, "토글 상태를 보조기기에도 알려야 한다"
+    assert "data-recent-sort" not in html, "두 버튼 묶음은 없어야 한다"
+    script = _home_script()
+    assert "state.recentSort === \"collected\" ? \"posted\" : \"collected\"" in script, \
+        "한 버튼이 두 기준을 번갈아 가리켜야 한다"
+    assert 'toggle.setAttribute("aria-pressed"' in script
+    assert "state.recentSort = readRecentSort()" in script, "선택은 다음 방문까지 남는다"
+
+
 def test_refresh_keeps_the_current_page():
     """페이지는 인자로만 바뀐다 — 갱신 호출이 1페이지로 되돌리면 이전 페이지를 못 읽는다."""
     script = _home_script()

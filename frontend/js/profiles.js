@@ -35,6 +35,11 @@
 
   var currentProfile = null;
   var currentGroup = null;
+  // 모달을 연 요소를 기억해 닫을 때 포커스를 돌려준다(키보드 사용자가 맨 위로 튕기지 않게).
+  var profileReturnFocus = null;
+  var groupReturnFocus = null;
+  var profileSaving = false;
+  var groupSaving = false;
   var tickTimer = null;
   var profileSortable = null;
   var groupSortable = null;
@@ -55,6 +60,17 @@
   function showToast(message, type) {
     if (window.Toast) {
       window.Toast.show(message, type);
+    }
+  }
+
+  // 이전 포커스 대상이 재렌더로 DOM 에서 떨어졌으면 focus() 는 예외를 던진다.
+  function restoreFocus(element) {
+    if (element && element.isConnected && element.focus) {
+      try {
+        element.focus();
+      } catch (error) {
+        /* 떨어져 나간 노드는 무시한다 */
+      }
     }
   }
 
@@ -394,7 +410,8 @@
       sessionBadge(profile) +
       '<span class="muted compact-meta">한도 ' + escapeHtml(profile.learned_capacity) +
         " · 사용 " + escapeHtml(profile.recent_usage_count) + " (" + percent + "%)</span>" +
-      '<span class="cooldown-line ' + (profile.in_cooldown ? "cooling" : "ready") + '">' +
+      '<span class="cooldown-line ' + (profile.in_cooldown ? "cooling" : "ready") + '" data-cooldown="' +
+        escapeHtml(profile.cooldown_until || "") + '">' +
         escapeHtml(cooldown) + "</span>" +
       '<span class="row-actions">' +
         (configCred
@@ -421,7 +438,12 @@
       '<span class="compact-title">' + escapeHtml(group.name || "(이름 없음)") + "</span>" +
       '<span class="muted compact-meta profile-site">' + siteIconHtml(group.site) + escapeHtml(group.site || "-") + (group.is_site_default ? '<span class="default-badge" title="사이트 디폴트">⭐</span>' : "") + "</span>" +
       '<span class="count-badge">' + (group.profiles || []).length + "개</span>" +
-      '<span class="cooldown-line ' + (group.in_cooldown ? "cooling" : "ready") + '">' +
+      // 쿨다운이 없으면 속성을 붙이지 않는다 — 빈 data-group-cooldown 은
+      // updateGroupCountdowns 가 예산 0(data-egress-budget 없음)으로 읽어 재조회를 반복한다.
+      '<span class="cooldown-line ' + (group.in_cooldown ? "cooling" : "ready") + '"' +
+        (group.cooldown_until
+          ? ' data-group-cooldown="' + escapeHtml(group.cooldown_until) + '"'
+          : "") + ">" +
         escapeHtml(cooldown) + "</span>" +
       '<span class="row-actions">' +
         '<button class="btn btn-sm' + (group.is_site_default ? " active-toggle" : "") + '" type="button" data-action="default" title="사이트 디폴트">⭐</button>' +
@@ -691,6 +713,7 @@
 
   function openProfileModal(profile) {
     currentProfile = profile || null;
+    profileReturnFocus = document.activeElement;
     byId("profileModalTitle").textContent = profile ? "단일 프로파일 편집" : "새 단일 프로파일";
     byId("profileName").value = profile ? (profile.name || "") : "";
     byId("profileSite").value = profile ? (profile.site || "") : "";
@@ -720,6 +743,9 @@
   }
 
   function saveProfile() {
+    if (profileSaving) {
+      return;
+    }
     var payload = {
       name: byId("profileName").value.trim(),
       site: byId("profileSite").value.trim() || null,
@@ -736,8 +762,13 @@
     var action = currentProfile
       ? window.API.updateProfile(currentProfile.id, payload)
       : window.API.createProfile(payload);
+    var button = byId("profileSave");
+    profileSaving = true;
+    if (button) {
+      button.disabled = true;
+    }
     action.then(function () {
-      byId("profileModal").classList.add("hidden");
+      closeProfileModal();
       showToast("프로파일이 저장되었습니다.", "success");
       if (window.SiteSuggestions) {
         window.SiteSuggestions.invalidate();
@@ -745,11 +776,37 @@
       load();
     }).catch(function (error) {
       showToast(error.message || "프로파일 저장 실패", "error");
+    }).finally(function () {
+      profileSaving = false;
+      if (button) {
+        button.disabled = false;
+      }
     });
+  }
+
+  function closeProfileModal() {
+    var modal = byId("profileModal");
+    if (modal) {
+      modal.classList.add("hidden");
+    }
+    var target = profileReturnFocus;
+    profileReturnFocus = null;
+    restoreFocus(target);
+  }
+
+  function closeGroupModal() {
+    var modal = byId("groupModal");
+    if (modal) {
+      modal.classList.add("hidden");
+    }
+    var target = groupReturnFocus;
+    groupReturnFocus = null;
+    restoreFocus(target);
   }
 
   function openGroupModal(group) {
     currentGroup = group || null;
+    groupReturnFocus = document.activeElement;
     byId("groupModalTitle").textContent = group ? "합동 프로파일 편집" : "새 합동 프로파일";
     byId("groupName").value = group ? (group.name || "") : "";
     byId("groupSite").value = group ? (group.site || "") : "";
@@ -783,6 +840,9 @@
   }
 
   function saveGroup() {
+    if (groupSaving) {
+      return;
+    }
     var ids = [];
     Array.prototype.forEach.call(
       byId("groupProfileList").querySelectorAll("input[type=checkbox]"),
@@ -805,8 +865,13 @@
     var action = currentGroup
       ? window.API.updateProfileGroup(currentGroup.id, payload)
       : window.API.createProfileGroup(payload);
+    var button = byId("groupSave");
+    groupSaving = true;
+    if (button) {
+      button.disabled = true;
+    }
     action.then(function () {
-      byId("groupModal").classList.add("hidden");
+      closeGroupModal();
       showToast("합동 프로파일이 저장되었습니다.", "success");
       if (window.SiteSuggestions) {
         window.SiteSuggestions.invalidate();
@@ -814,16 +879,31 @@
       load();
     }).catch(function (error) {
       showToast(error.message || "합동 프로파일 저장 실패", "error");
+    }).finally(function () {
+      groupSaving = false;
+      if (button) {
+        button.disabled = false;
+      }
     });
   }
 
+  var issuingPixivIds = Object.create(null);
+
   function issuePixivToken(profile) {
+    var pid = String(profile && profile.id || "");
+    if (pid && issuingPixivIds[pid]) {
+      showToast("이미 pixiv 토큰 발급이 진행 중입니다.", "info");
+      return;
+    }
     if (!window.confirm("[" + (profile.name || profile.id) + "]\n\n" +
         "pixiv refresh token 을 발급합니다.\n" +
         "프로파일 브라우저가 열리고, 로그인되어 있으면 자동으로 완료됩니다.\n" +
         "(로그인 화면이 뜨면 로그인하세요. 로그인하면 자동으로 완료됩니다. 최대 10분)\n\n" +
         "진행할까요?")) {
       return;
+    }
+    if (pid) {
+      issuingPixivIds[pid] = true;
     }
     showToast("pixiv 토큰 발급 중… (열린 창을 닫지 마세요)", "info");
     window.API.issuePixivToken(profile.id).then(function (result) {
@@ -832,9 +912,13 @@
       } else {
         showToast((result && result.error) || "pixiv 토큰 발급 실패", "error");
       }
-      refresh();
+      load();
     }).catch(function (error) {
       showToast(error.message || "pixiv 토큰 발급 실패", "error");
+    }).finally(function () {
+      if (pid) {
+        delete issuingPixivIds[pid];
+      }
     });
   }
 
@@ -973,7 +1057,7 @@
     if (profileModal) {
       profileModal.addEventListener("mousedown", function (event) {
         if (event.target === profileModal) {
-          profileModal.classList.add("hidden");
+          closeProfileModal();
         }
       });
     }
@@ -981,7 +1065,7 @@
     if (groupModal) {
       groupModal.addEventListener("mousedown", function (event) {
         if (event.target === groupModal) {
-          groupModal.classList.add("hidden");
+          closeGroupModal();
         }
       });
     }
@@ -989,10 +1073,17 @@
       if (event.key !== "Escape") {
         return;
       }
-      if (profileModal && !profileModal.classList.contains("hidden")) {
-        profileModal.classList.add("hidden");
-      } else if (groupModal && !groupModal.classList.contains("hidden")) {
-        groupModal.classList.add("hidden");
+      var openProfile = profileModal && !profileModal.classList.contains("hidden");
+      var openGroup = groupModal && !groupModal.classList.contains("hidden");
+      if (!openProfile && !openGroup) {
+        return;
+      }
+      // 이미 처리한 Escape 를 다른 문서 핸들러(modals.js)가 다시 처리하지 않게 막는다.
+      event.stopPropagation();
+      if (openProfile) {
+        closeProfileModal();
+      } else {
+        closeGroupModal();
       }
     });
   }
@@ -1149,19 +1240,30 @@
       contextInput.addEventListener("input", renderSessionHint);
     }
     byId("profileSave").addEventListener("click", saveProfile);
-    byId("profileCancel").addEventListener("click", function () {
-      byId("profileModal").classList.add("hidden");
-    });
+    byId("profileCancel").addEventListener("click", closeProfileModal);
     byId("groupSave").addEventListener("click", saveGroup);
-    byId("groupCancel").addEventListener("click", function () {
-      byId("groupModal").classList.add("hidden");
-    });
+    byId("groupCancel").addEventListener("click", closeGroupModal);
     wireViewControls();
     bindModalDismiss();
+    // 1초 카운트다운은 프로파일 탭이 보일 때만 의미가 있다. 다른 탭·백그라운드에서
+    // DOM 을 다시 쓰거나 쿨다운 만료로 목록을 재조회하지 않는다(탭 진입 시 Nav 가 refresh 한다).
     if (!tickTimer) {
-      tickTimer = window.setInterval(updateCountdowns, 1000);
+      tickTimer = window.setInterval(function () {
+        if (document.hidden || !isProfilesActive()) {
+          return;
+        }
+        updateCountdowns();
+      }, 1000);
     }
     load();
+  }
+
+  function isProfilesActive() {
+    var panel = byId("view-profiles");
+    if (!panel || !panel.classList) {
+      return true;
+    }
+    return !panel.classList.contains("hidden") && panel.classList.contains("active");
   }
 
   function focusProfile(profileId) {

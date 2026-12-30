@@ -118,6 +118,45 @@ def save_refresh_token(token: str) -> str:
     return path
 
 
+# --- 프로파일별 pixiv refresh token 저장/로드 -------------------------------
+# 여러 pixiv 프로파일을 운용할 때 전역 config 하나의 토큰을 공유하면
+# 한 계정의 토큰이 다른 계정 수집에 주입되는 문제가 생긴다.
+# 프로파일의 context_dir에 토큰 파일을 따로 둔다.
+
+PROFILE_TOKEN_FILENAME = "pixiv_refresh_token.txt"
+
+
+def profile_token_path(context_dir: str) -> str:
+    """프로파일 context_dir에 대응하는 pixiv refresh token 파일 경로."""
+    return os.path.join(context_dir, PROFILE_TOKEN_FILENAME)
+
+
+def save_profile_refresh_token(token: str, context_dir: str) -> str:
+    """프로파일별 pixiv refresh token을 context_dir에 저장(원자적 쓰기)."""
+    utils.ensure_dir(context_dir)
+    path = profile_token_path(context_dir)
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(str(token).strip() + "\n")
+    os.replace(tmp_path, path)
+    return path
+
+
+def load_profile_refresh_token(context_dir: str) -> str | None:
+    """프로파일 context_dir에서 pixiv refresh token을 읽는다. 없으면 None."""
+    if not context_dir:
+        return None
+    path = profile_token_path(context_dir)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            text = handle.read().strip()
+    except OSError:
+        return None
+    return text or None
+
+
 async def _wait_for_code(context, page, timeout: float) -> str | None:
     holder = {"code": None}
 

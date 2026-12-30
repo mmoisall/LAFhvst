@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import json
 import os
 import subprocess
 import time
@@ -20,6 +21,10 @@ except ImportError:  # pragma: no cover
 
 
 COOKIE_FILENAME = "cookies.txt"
+# 만료 없는(세션) 쿠키만 따로 보관한다. Chrome 은 세션 쿠키를 종료 시 버리고
+# 프로필 DB 에도 남기지 않으므로, 로그인 토큰이 세션 쿠키인 사이트(디시 등)는
+# 창을 다시 열면 로그아웃된다. 다음 실행 때 context 로 되돌려 넣는다.
+SESSION_COOKIE_FILENAME = "session_cookies.json"
 # cf_clearance 를 발급한 브라우저의 UA. 쿠키가 UA 에 묶이므로 옆에 같이 남긴다.
 CLEARANCE_UA_FILENAME = "browser_ua.txt"
 _SNAPSHOT_INTERVAL = 3.0
@@ -245,6 +250,132 @@ async def _maximize_window(context) -> bool:
         return False
 
 
+# alert 문구를 페이지 상단 배너로 다시 보여 준다. alert 은 확인 처리하면 사라지므로,
+# 사용자는 "눌러도 아무 반응이 없다"로만 느낀다. __MESSAGE__ 자리에 실제 문구를 넣어
+# context.add_init_script 로 등록하면, 리다이렉트로 페이지가 바뀌어도 다시 나타난다.
+_DIALOG_BANNER_SECONDS = 12
+_DIALOG_BANNER_SCRIPT = r"""
+(function () {
+  var message = __MESSAGE__;
+  var seconds = __SECONDS__;
+  function paint() {
+    try {
+      if (!document.body) { return; }
+      var id = '__laf_dialog_banner';
+      var box = document.getElementById(id);
+      if (!box) {
+        box = document.createElement('div');
+        box.id = id;
+        box.style.cssText = 'position:fixed;z-index:2147483647;left:0;right:0;top:0;'
+          + 'padding:11px 42px 11px 14px;background:#b3261e;color:#fff;'
+          + 'font:600 14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;'
+          + 'white-space:pre-wrap;word-break:break-word;box-shadow:0 2px 8px rgba(0,0,0,.4)';
+        var close = document.createElement('button');
+        close.type = 'button';
+        close.textContent = '\u00d7';
+        close.style.cssText = 'position:absolute;top:6px;right:8px;border:0;'
+          + 'background:transparent;color:#fff;font-size:18px;line-height:1;cursor:pointer';
+        close.addEventListener('click', function () { box.style.display = 'none'; });
+        var text = document.createElement('span');
+        text.setAttribute('data-role', 'text');
+        box.appendChild(text);
+        box.appendChild(close);
+        document.body.appendChild(box);
+      }
+      box.querySelector('[data-role="text"]').textContent = message;
+      box.style.display = 'block';
+      if (box.__lafTimer) { clearTimeout(box.__lafTimer); }
+      box.__lafTimer = setTimeout(function () {
+        box.style.display = 'none';
+      }, seconds * 1000);
+    } catch (e) {}
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', paint);
+  } else {
+    paint();
+  }
+})();
+"""
+
+
+async def _show_dialog_banner(context, message: str) -> None:
+    """다이얼로그 문구를 지금 페이지와 앞으로 열릴 페이지 상단에 표시한다."""
+    script = (
+        _DIALOG_BANNER_SCRIPT.replace("__MESSAGE__", json.dumps(message, ensure_ascii=False))
+        .replace("__SECONDS__", str(_DIALOG_BANNER_SECONDS))
+    )
+    try:
+        await context.add_init_script(script=script)
+    except Exception:
+        pass
+    for page in list(getattr(context, "pages", []) or []):
+        try:
+            await page.evaluate(script)
+        except Exception:  # 이동 중인 페이지 등
+            pass
+
+
+async def _handle_dialog(dialog, profile_id=None, page=None, context=None) -> None:
+    """로그인 창이 띄운 alert/confirm 을 처리하고 문구를 화면과 앱 로그에 남긴다.
+
+    Playwright 는 dialog 리스너가 없으면 경고 없이 닫아 버린다. 디시 로그인은
+    실패 사유를 alert() 로만 알려주므로, 그대로 두면 "로그인을 눌러도 아무 반응이
+    없다"로 보인다(실제로는 반려된 것). alert 은 그대로 확인 처리하고, 선택을
+    요구하는 confirm/prompt 는 기존 동작(취소)을 유지한다.
+    """
+    kind = str(getattr(dialog, "type", "alert") or "alert")
+    message = str(getattr(dialog, "message", "") or "").strip()
+    try:
+        if kind == "alert":
+            await dialog.accept()
+        else:
+            await dialog.dismiss()
+    except Exception:  # 이미 닫힌 다이얼로그 등
+        pass
+    if not message:
+        return
+    if context is not None:
+        await _show_dialog_banner(context, message)
+    try:
+        from . import error_logger
+
+        log_context = {}
+        try:
+            url = page.url if page is not None else ""
+        except Exception:
+            url = ""
+        if url:
+            log_context["url"] = url
+        error_logger.log(
+            "WARN",
+            "browser",
+            "로그인 창 알림 · " + message,
+            profile_id=profile_id,
+            scope="profile",
+            context=log_context,
+            transient=True,
+        )
+    except Exception:  # 로그 실패가 창을 막지 않게 한다
+        pass
+
+
+def _attach_dialog_logging(context, profile_id) -> None:
+    """창(페이지)마다 dialog 핸들러를 붙인다. 새 탭에서 열린 창도 포함한다."""
+
+    def _watch(page):
+        page.on(
+            "dialog",
+            lambda dialog: _handle_dialog(
+                dialog, profile_id=profile_id, page=page, context=context
+            ),
+        )
+
+    for page in list(getattr(context, "pages", []) or []):
+        _watch(page)
+    context.on("page", _watch)
+
+
 async def _try_launch_candidates(
     playwright, candidates, context_dir, headless, proxy_url, stealth
 ):
@@ -292,6 +423,7 @@ async def launch_context(
         playwright, candidates, context_dir, headless, proxy_url, stealth
     )
     if context is not None:
+        await restore_session_cookies(context, session_cookie_file_path(context_dir))
         return context
     if settings["cleanup"]:
         terminate_dir_browsers(context_dir)
@@ -300,6 +432,7 @@ async def launch_context(
             playwright, candidates, context_dir, headless, proxy_url, stealth
         )
         if context is not None:
+            await restore_session_cookies(context, session_cookie_file_path(context_dir))
             return context
     raise error or RuntimeError("failed to launch browser")
 
@@ -307,6 +440,11 @@ async def launch_context(
 def cookie_file_path(context_dir: str | None, profile_id=None) -> str:
     base = utils.resolve_context_dir(context_dir) or utils.default_profile_dir(profile_id)
     return os.path.join(base, COOKIE_FILENAME)
+
+
+def session_cookie_file_path(context_dir: str | None, profile_id=None) -> str:
+    base = utils.resolve_context_dir(context_dir) or utils.default_profile_dir(profile_id)
+    return os.path.join(base, SESSION_COOKIE_FILENAME)
 
 
 def session_lock_key(context_dir: str | None, profile_id=None) -> str:
@@ -393,8 +531,10 @@ def to_netscape_cookies(cookies) -> str:
 
 def write_cookies_file(cookies, path: str) -> str:
     utils.ensure_dir(os.path.dirname(path) or ".")
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(to_netscape_cookies(cookies))
+    os.replace(tmp_path, path)
     return path
 
 
@@ -404,6 +544,91 @@ async def export_context_cookies(context, path: str) -> str | None:
     except Exception:
         return None
     return await asyncio.to_thread(write_cookies_file, cookies, path)
+
+
+def _session_only(cookies) -> list:
+    """만료가 없거나 이미 지난 쿠키만 고른다(= Chrome 이 종료 시 버리는 쿠키)."""
+    kept = []
+    for cookie in cookies or []:
+        if not isinstance(cookie, dict):
+            continue
+        if not str(cookie.get("domain") or "").strip() or cookie.get("name") in (None, ""):
+            continue
+        expires = cookie.get("expires")
+        try:
+            persistent = expires is not None and float(expires) > 0
+        except (TypeError, ValueError):
+            persistent = False
+        if not persistent:
+            kept.append(cookie)
+    return kept
+
+
+def write_session_cookies(cookies, path: str) -> str:
+    utils.ensure_dir(os.path.dirname(path) or ".")
+    payload = [
+        {
+            "name": str(cookie.get("name")),
+            "value": "" if cookie.get("value") is None else str(cookie.get("value")),
+            "domain": str(cookie.get("domain")),
+            "path": str(cookie.get("path") or "/"),
+            "httpOnly": bool(cookie.get("httpOnly")),
+            "secure": bool(cookie.get("secure")),
+            "sameSite": cookie.get("sameSite"),
+        }
+        for cookie in _session_only(cookies)
+    ]
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(payload, handle, ensure_ascii=False)
+    os.replace(tmp, path)
+    return path
+
+
+async def export_session_cookies(context, path: str) -> str | None:
+    try:
+        cookies = await context.cookies()
+    except Exception:
+        return None
+    try:
+        return await asyncio.to_thread(write_session_cookies, cookies, path)
+    except OSError:
+        return None
+
+
+async def restore_session_cookies(context, path: str) -> int:
+    """저장해 둔 세션 쿠키를 새 컨텍스트에 되돌려 넣는다. 넣은 개수를 반환한다."""
+    if not path or not os.path.isfile(path):
+        return 0
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            stored = json.load(handle)
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(stored, list):
+        return 0
+    cookies = []
+    for cookie in _session_only(stored):
+        entry = {
+            "name": str(cookie.get("name")),
+            "value": "" if cookie.get("value") is None else str(cookie.get("value")),
+            "domain": str(cookie.get("domain")),
+            "path": str(cookie.get("path") or "/"),
+            # 만료 -1 = 세션 쿠키. 저장 당시 만료가 0 이었어도 세션으로 되살린다.
+            "expires": -1,
+            "httpOnly": bool(cookie.get("httpOnly")),
+            "secure": bool(cookie.get("secure")),
+        }
+        if cookie.get("sameSite") in ("Strict", "Lax", "None"):
+            entry["sameSite"] = cookie["sameSite"]
+        cookies.append(entry)
+    if not cookies:
+        return 0
+    try:
+        await context.add_cookies(cookies)
+    except Exception:
+        return 0
+    return len(cookies)
 
 
 def _db_profile(profile_id) -> dict | None:
@@ -491,9 +716,11 @@ def _resolve_target_url(profile: dict, url: str | None) -> str | None:
     return None
 
 
-async def _snapshot_loop(context, path: str) -> None:
+async def _snapshot_loop(context, path: str, session_path: str | None = None) -> None:
     while True:
         await export_context_cookies(context, path)
+        if session_path:
+            await export_session_cookies(context, session_path)
         await asyncio.sleep(_SNAPSHOT_INTERVAL)
 
 
@@ -515,6 +742,7 @@ async def launch_profile_browser(profile_id, url: str | None = None, headless: b
     context_dir = profile["context_dir"]
     await asyncio.to_thread(utils.ensure_dir, context_dir)
     cookie_path = cookie_file_path(context_dir, profile["id"])
+    session_path = session_cookie_file_path(context_dir, profile["id"])
     relogin = None
 
     async with context_lock(context_dir), async_playwright() as playwright:
@@ -531,7 +759,8 @@ async def launch_profile_browser(profile_id, url: str | None = None, headless: b
                 closed.set()
 
         context.on("close", _on_close)
-        snapshot = asyncio.create_task(_snapshot_loop(context, cookie_path))
+        _attach_dialog_logging(context, profile["id"])
+        snapshot = asyncio.create_task(_snapshot_loop(context, cookie_path, session_path))
         try:
             target = _resolve_target_url(profile, url)
             if target and context.pages:
@@ -547,6 +776,9 @@ async def launch_profile_browser(profile_id, url: str | None = None, headless: b
             except asyncio.CancelledError:
                 pass
             await export_context_cookies(context, cookie_path)
+            # 창이 이미 죽었으면 cookies() 가 실패해 직전 스냅샷이 그대로 남는다
+            # (로그아웃 후 닫은 경우엔 살아 있는 컨텍스트에서 빈 목록으로 덮인다).
+            await export_session_cookies(context, session_path)
             relogin = await asyncio.to_thread(
                 release_lock_after_login, profile["id"], cookie_path
             )
@@ -781,3 +1013,135 @@ async def _refresh_clearance_locked(
         "cookies": cookie_path,
         "user_agent": saved_ua,
     }
+
+
+# ---------------------------------------------------------------------------
+# 반응형 감시자용: 프로파일 세션 주입 (SPEC §3.1)
+# ---------------------------------------------------------------------------
+
+
+def parse_netscape_cookies(path: str) -> list[dict]:
+    """Parse a Netscape cookies.txt file into Playwright context.add_cookies() dicts.
+    Skips comments, blank lines, malformed rows, and already-expired cookies (0 < expires < now).
+    """
+    if not path or not os.path.isfile(path):
+        return []
+    cookies: list[dict] = []
+    now = time.time()
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                text = line.rstrip("\r\n")
+                if not text.strip():
+                    continue
+                http_only = False
+                # #HttpOnly_ 접두사는 HttpOnly 쿠키 표시(curl/gallery-dl 포맷)
+                if text.startswith("#HttpOnly_"):
+                    http_only = True
+                    text = text[len("#HttpOnly_"):]
+                elif text.startswith("#"):
+                    continue  # 일반 주석
+                parts = text.split("\t")
+                if len(parts) < 7:
+                    continue  # malformed
+                domain, include_subdomains, cookie_path, secure, expires, name, value = parts[:7]
+                domain = domain.strip()
+                name = name.strip()
+                if not domain or not name:
+                    continue
+                try:
+                    expiry = int(float(expires))
+                except (TypeError, ValueError):
+                    expiry = 0
+                # 이미 만료된 쿠키는 건너뛴다 (0 < expires < now)
+                if 0 < expiry < now:
+                    continue
+                entry = {
+                    "name": name,
+                    "value": value,
+                    "domain": domain,
+                    "path": cookie_path or "/",
+                    "expires": expiry if expiry > 0 else -1,
+                    "httpOnly": http_only,
+                    "secure": secure.strip().upper() == "TRUE",
+                }
+                cookies.append(entry)
+    except OSError:
+        return []
+    return cookies
+
+
+async def inject_profile_cookies(
+    context,
+    context_dir: str | None,
+    profile_id=None,
+) -> int:
+    """Inject cookies.txt + session_cookies.json from an existing profile into `context`.
+    Returns total number of cookies added.
+    """
+    total = 0
+    cookie_path = cookie_file_path(context_dir, profile_id)
+    cookies = parse_netscape_cookies(cookie_path)
+    if cookies:
+        try:
+            await context.add_cookies(cookies)
+            total += len(cookies)
+        except Exception:
+            pass
+    session_path = session_cookie_file_path(context_dir, profile_id)
+    try:
+        total += await restore_session_cookies(context, session_path)
+    except Exception:
+        pass
+    return total
+
+
+async def launch_ephemeral_browser(playwright, headless: bool = True):
+    """Launch a Chromium browser instance (not persistent context) using the same
+    channel preference and stealth/sandbox fallback as launch_context().
+    """
+    settings = _browser_settings()
+    candidates = _channel_candidates(settings["channel"])
+    last_error = None
+    for channel in candidates:
+        options: dict = {
+            "headless": bool(headless),
+            "ignore_default_args": ["--enable-automation"],
+            "chromium_sandbox": True,
+            "args": [
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-infobars",
+            ],
+            "locale": "ko-KR",
+            "timezone_id": "Asia/Seoul",
+        }
+        if headless:
+            major = _installed_chrome_major() or "154"
+            options["user_agent"] = (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36" % major
+            )
+        if channel:
+            options["channel"] = channel
+        try:
+            browser = await playwright.chromium.launch(**options)
+        except Exception as exc:
+            last_error = exc
+            if options.get("chromium_sandbox"):
+                fallback = dict(options)
+                fallback["chromium_sandbox"] = False
+                try:
+                    browser = await playwright.chromium.launch(**fallback)
+                except Exception as exc2:
+                    last_error = exc2
+                    continue
+            else:
+                continue
+        if settings["stealth"]:
+            try:
+                await browser.add_init_script(_STEALTH_INIT_SCRIPT)
+            except Exception:
+                pass
+        return browser
+    raise last_error or RuntimeError("failed to launch browser")

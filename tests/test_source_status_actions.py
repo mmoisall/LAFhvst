@@ -167,3 +167,42 @@ def test_row_folder_fields_come_from_the_source_payload(local_client):
     body = local_client.get(f"/api/sources/{created.json()['id']}").json()
     assert body["save_path"]
     assert "root_name" in body
+
+
+def test_home_stopped_banner_and_quick_modal_contract():
+    html = _read("index.html")
+    assert 'id="homeStoppedBanner"' in html
+    assert 'id="homeStoppedText"' in html
+    assert 'id="homeStoppedOpenBtn"' in html
+    assert 'id="sourceStatusQuickModal"' in html
+    assert 'id="quickStatusList"' in html
+    assert 'id="quickStatusEmpty"' in html
+
+    home_js = _read("js", "home.js")
+    assert "function renderStoppedBanner(live)" in home_js
+    assert "stopped_sources" in home_js
+    assert "window.SourceStatusModal.open" in home_js
+    assert "refreshLive: loadLive" in home_js
+
+    app_js = _read("js", "app.js")
+    assert "window.SourceStatusModal = {" in app_js
+    assert "function openQuickStatusModal(" in app_js
+    assert "function closeQuickStatusModal(" in app_js
+    assert "function refreshQuickStatusModal(" in app_js
+    assert "sourceStatusRow(item, showingDone)" in app_js
+    assert "bindStatusRowEvents(list)" in app_js
+
+
+def test_db_stopped_filter_chip_and_inline_actions_contract():
+    html = _read("index.html")
+    assert 'id="dbStoppedFilterBtn"' in html
+    assert 'id="dbStoppedFilterCount"' in html
+
+    db_js = _read("js", "db.js")
+    assert "stoppedOnly: false" in db_js
+    assert "function isUnconfirmedStopped(item)" in db_js
+    assert "function loadStoppedCount(" in db_js
+    assert 'data-quick-confirm="' in db_js
+    assert 'data-quick-restore="' in db_js
+    assert 'window.API.updateSource(confirmId, { confirmed: true })' in db_js
+    assert 'window.API.updateSource(restoreId, { status: "ACTIVE" })' in db_js

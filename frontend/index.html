@@ -13,8 +13,8 @@
   <meta name="apple-mobile-web-app-title" content="LAFhvst">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <script>/* 테마 FOUC 방지: 첫 페인트 전에 data-theme 적용 (js/theme.js 참조) */try{var __lafTheme=localStorage.getItem("lafhvst-theme");if(__lafTheme){document.documentElement.setAttribute("data-theme",__lafTheme);}}catch(e){}</script>
-  <link rel="stylesheet" href="css/style.css?v=124">
-  <link rel="stylesheet" href="css/themes.css?v=85">
+  <link rel="stylesheet" href="css/style.css?v=134">
+  <link rel="stylesheet" href="css/themes.css?v=87">
 </head>
 <body>
   <div id="installBanner" class="install-banner hidden" role="region" aria-label="홈 화면 추가 안내">
@@ -32,12 +32,19 @@
           title="창을 닫고 트레이에서 서버로 계속 실행">서버 모드</button>
         <div class="home-quick">
           <input type="url" id="quickUrlInput" class="quick-input"
-            placeholder="수집할 URL (DB 등록 없이 1회)">
+            placeholder="수집할 URL (DB 등록 없이 1회)" aria-label="수집할 URL 입력">
           <button id="quickDownloadBtn" class="btn primary" type="button">수집</button>
         </div>
       </header>
       <p class="muted home-quick-status" id="quickStatus">DB에 등록하지 않고 즉시 1회 수집합니다.</p>
       <div id="homeWidgets" class="widget-grid">
+        <div id="homeStoppedBanner" class="home-stopped-banner span-full hidden" role="status" aria-live="polite">
+          <span id="homeStoppedText"></span>
+          <div class="home-stopped-actions">
+            <button id="homeStoppedOpenBtn" class="btn btn-sm primary" type="button">바로 처리</button>
+            <a class="btn btn-sm" href="confirmed" target="_blank" rel="noopener">일괄 처리 ↗</a>
+          </div>
+        </div>
         <!-- 1. 타임라인: 좌 "지금 + 슬롯" / 우 "활동". 홈에서 가장 먼저 보이는 영역이다. -->
         <section class="widget span-full widget-timeline" id="widgetTimeline">
           <div class="home-tl">
@@ -51,16 +58,16 @@
                 <div id="liveQueueList" class="queue-list"><p class="muted">대기 중...</p></div>
                 <div class="home-switches">
                   <div class="switch-item">
-                    <span class="switch-label">AI 스케줄러</span>
+                    <label class="switch-label" for="masterSchedulerToggle">AI 스케줄러</label>
                     <label class="toggle-switch">
-                      <input type="checkbox" id="masterSchedulerToggle">
+                      <input type="checkbox" id="masterSchedulerToggle" aria-label="AI 스케줄러 켜기/끄기">
                       <span class="toggle-slider"></span>
                     </label>
                   </div>
                   <div class="switch-item">
-                    <span class="switch-label">실시간 감시자</span>
+                    <label class="switch-label" for="masterWatcherToggle">실시간 감시자</label>
                     <label class="toggle-switch">
-                      <input type="checkbox" id="masterWatcherToggle">
+                      <input type="checkbox" id="masterWatcherToggle" aria-label="실시간 감시자 켜기/끄기">
                       <span class="toggle-slider"></span>
                     </label>
                   </div>
@@ -108,12 +115,13 @@
           <div class="home-recent-head">
             <h2>최근 수집</h2>
             <div class="home-recent-tools">
-              <div class="trend-toggle" role="group" aria-label="최근 수집 정렬">
-                <button class="btn btn-sm active" type="button" data-recent-sort="posted">게시일</button>
-                <button class="btn btn-sm" type="button" data-recent-sort="collected">수집한 순</button>
-              </div>
-              <span class="muted" id="recentMeta">게시일 최신순</span>
+              <button class="btn btn-sm toggle-chip recent-sort-toggle" id="recentSortToggle" type="button" aria-pressed="false">
+                <span class="recent-sort-icon" aria-hidden="true">⇅</span>
+                <span id="recentSortLabel">게시순</span>
+              </button>
+              <span class="muted" id="recentMeta"></span>
               <button class="btn" id="recommendOpenBtn" type="button">추천 페이지 ↗</button>
+              <a class="btn" href="./browse" target="_blank" rel="noopener">열람 페이지 ↗</a>
             </div>
           </div>
           <div id="recentTiles" class="home-tiles"></div>
@@ -175,7 +183,7 @@
           </details>
 
           <details class="home-fold" id="foldLinks" open>
-            <summary>빠른 링크 · 커뮤니티<span class="home-fold-meta">기존 그대로</span></summary>
+            <summary>빠른 링크 · 커뮤니티<span class="home-fold-meta">글 뷰어 · 외부 링크</span></summary>
             <div class="home-fold-body">
               <div id="quickLinksList" class="quick-links"></div>
               <a id="discordLink" class="discord-link" href="#" target="_blank" rel="noopener">
@@ -188,7 +196,7 @@
           <details class="home-fold" id="foldKde">
             <summary>업로드 확률 히트맵 (KDE)<span class="home-fold-meta">소스별 패턴</span></summary>
             <div class="home-fold-body">
-              <select id="kdeSourceSelect" class="folder-move-select"></select>
+              <select id="kdeSourceSelect" class="folder-move-select" aria-label="KDE 히트맵 소스 선택"></select>
               <p class="muted" id="kdeSummary">소스를 선택하세요.</p>
               <div id="kdeHeatmap" class="kde-heatmap"></div>
               <div class="kde-legend">
@@ -218,8 +226,8 @@
           <button id="dbHeaderMoreBtn" class="btn icon-btn" type="button" title="더보기"
             aria-label="더보기" aria-haspopup="true" aria-expanded="false">⋮</button>
           <div id="dbHeaderMoreMenu" class="header-menu" role="menu" aria-label="DB 도구">
-            <button id="dbDeletedOpenBtn" class="btn" role="menuitem" type="button"
-              title="삭제됨([DELETED]) 저장소 열기 (탐색기)">🗂️ <span class="btn-label">삭제됨 저장소</span></button>
+            <button id="dbRescuedOpenBtn" class="btn" role="menuitem" type="button"
+              title="구조된([RESCUED]) 저장소 열기 (탐색기)">🗂️ <span class="btn-label">구조된 저장소</span></button>
             <button id="dbConsoleOpenBtn" class="btn" role="menuitem" type="button"
               title="소스 콘솔 — 등록된 소스를 표로 검색·정렬">🗒️ <span class="btn-label">소스 콘솔</span></button>
             <button id="dbArtistOpenBtn" class="btn" role="menuitem" type="button"
@@ -236,26 +244,29 @@
           <nav id="breadcrumbBar" class="breadcrumb-bar"></nav>
           <button id="dbSearchToggle" class="btn icon-btn db-search-toggle" type="button" title="검색" aria-label="검색">🔍</button>
           <button id="dbMoreBtn" class="btn icon-btn db-more-btn" type="button" title="더보기" aria-label="더보기">⋮</button>
-          <input id="dbSearchInput" class="search-input" type="text" placeholder="검색 (이름, URL, 태그, 메모)">
+          <input id="dbSearchInput" class="search-input" type="text" placeholder="검색 (이름, URL, 태그, 메모)" aria-label="DB 검색">
         </div>
         <div class="db-row db-row-actions">
           <div class="view-toggle" role="group" aria-label="보기 모드">
-            <button id="dbViewTable" class="btn icon-btn" type="button" title="테이블 보기">▦</button>
-            <button id="dbViewGrid" class="btn icon-btn" type="button" title="그리드 보기">▤</button>
-            <button id="dbViewCompact" class="btn icon-btn" type="button" title="컴팩트 보기">☰</button>
+            <button id="dbViewTable" class="btn icon-btn" type="button" title="테이블 보기" aria-label="테이블 보기">▦</button>
+            <button id="dbViewGrid" class="btn icon-btn" type="button" title="그리드 보기" aria-label="그리드 보기">▤</button>
+            <button id="dbViewCompact" class="btn icon-btn" type="button" title="컴팩트 보기" aria-label="컴팩트 보기">☰</button>
           </div>
-          <button id="newFolderBtn" class="btn" type="button" title="새 폴더" aria-label="새 폴더">＋ <span class="btn-label">Folder</span></button>
-          <button id="newSourceBtn" class="btn primary" type="button" title="새 소스" aria-label="새 소스">＋ <span class="btn-label">Source</span></button>
-          <button id="dbRefreshBtn" class="btn icon-btn" type="button" title="새로고침">↻</button>
+          <button id="newFolderBtn" class="btn" type="button" title="새 폴더" aria-label="새 폴더">＋ <span class="btn-label">새 폴더</span></button>
+          <button id="newSourceBtn" class="btn primary" type="button" title="새 소스" aria-label="새 소스">＋ <span class="btn-label">새 소스</span></button>
+          <button id="dbRefreshBtn" class="btn icon-btn" type="button" title="새로고침" aria-label="새로고침">↻</button>
         </div>
         <div id="dbMoreMenu" class="more-menu">
-          <button id="keepFoldersTopBtn" class="btn toggle-chip" type="button" title="폴더 맨 위로 그룹화">📁 <span class="btn-label">Folders on top</span></button>
+          <button id="keepFoldersTopBtn" class="btn toggle-chip" type="button" title="폴더 맨 위로 그룹화">📁 <span class="btn-label">폴더 맨 위로</span></button>
           <button id="manualOrderBtn" class="btn toggle-chip" type="button" title="드래그로 순서 변경">⠿ <span class="btn-label">수동 순서</span></button>
         </div>
       </div>
 
       <div id="dbStatusBar" class="db-status-bar">
         <span id="dbStatusCounts" class="db-status-counts">폴더 0 · 소스 0</span>
+        <button id="dbStoppedFilterBtn" class="btn btn-sm toggle-chip db-stopped-filter hidden" type="button" aria-pressed="false" title="미확인 종료·소실 소스만 모아 보기">
+          종료·소실 <span id="dbStoppedFilterCount">0</span>
+        </button>
       </div>
 
       <!-- 태그 facet: 칩을 누르면 그 태그로 좁히고, Shift/Alt+클릭은 제외한다.
@@ -281,8 +292,8 @@
         <div id="emptyTip" class="empty-tip hidden">
           <p>표시할 폴더나 소스가 없습니다.</p>
           <div class="empty-actions">
-            <button id="emptyNewFolderBtn" class="btn" type="button">＋ Folder</button>
-            <button id="emptyNewSourceBtn" class="btn primary" type="button">＋ Source</button>
+            <button id="emptyNewFolderBtn" class="btn" type="button">＋ 새 폴더</button>
+            <button id="emptyNewSourceBtn" class="btn primary" type="button">＋ 새 소스</button>
           </div>
         </div>
       </div>
@@ -292,7 +303,7 @@
       <div id="dbSourceConsole" class="console-panel hidden">
         <div class="console-toolbar">
           <input id="consoleSearch" class="search-input" type="text"
-            placeholder="이름 · 핸들 · URL 검색" autocomplete="off">
+            placeholder="이름 · 핸들 · URL 검색" autocomplete="off" aria-label="소스 콘솔 검색">
           <select id="consoleSite" class="folder-move-select" aria-label="사이트 필터"></select>
           <select id="consoleStatus" class="folder-move-select" aria-label="상태 필터"></select>
           <select id="consoleSort" class="folder-move-select" aria-label="정렬">
@@ -322,7 +333,7 @@
       <div id="dbArtistPanel" class="console-panel hidden">
         <div class="console-toolbar">
           <input id="artistSearch" class="search-input" type="text"
-            placeholder="작가 이름 · 지역 검색" autocomplete="off">
+            placeholder="작가 이름 · 지역 검색" autocomplete="off" aria-label="작가 태그 검색">
           <select id="artistRegionFilter" class="folder-move-select" aria-label="지역 필터"></select>
           <select id="artistSort" class="folder-move-select" aria-label="정렬">
             <option value="name">이름순</option>
@@ -357,11 +368,11 @@
         <button id="newProfileBtn" class="btn primary" type="button">＋ 단일 프로파일</button>
         <button id="newGroupBtn" class="btn" type="button">＋ 합동 프로파일</button>
         <div class="view-toggle" role="group" aria-label="보기 모드">
-          <button id="profilesViewGrid" class="btn icon-btn" type="button" title="그리드 보기">▤</button>
-          <button id="profilesViewCompact" class="btn icon-btn" type="button" title="컴팩트 보기">☰</button>
+          <button id="profilesViewGrid" class="btn icon-btn" type="button" title="그리드 보기" aria-label="그리드 보기">▤</button>
+          <button id="profilesViewCompact" class="btn icon-btn" type="button" title="컴팩트 보기" aria-label="컴팩트 보기">☰</button>
         </div>
         <button id="profilesManualBtn" class="btn toggle-chip" type="button" title="드래그로 순서 변경">⠿ 수동 순서</button>
-        <button id="profilesRefreshBtn" class="btn icon-btn" type="button" title="새로고침">↻</button>
+        <button id="profilesRefreshBtn" class="btn icon-btn" type="button" title="새로고침" aria-label="새로고침">↻</button>
       </div>
       <p id="playwrightHint" class="hint muted"></p>
 
@@ -380,9 +391,29 @@
       </header>
       <div class="profile-toolbar">
         <button id="newRuleBtn" class="btn primary" type="button">＋ 반응형 규칙</button>
-        <button id="rulesRefreshBtn" class="btn icon-btn" type="button" title="새로고침">↻</button>
+        <button id="rulesRefreshBtn" class="btn icon-btn" type="button" title="새로고침" aria-label="새로고침">↻</button>
       </div>
       <p class="hint muted">알림 텍스트에 키워드가 감지되면 대상 폴더로 즉시 수집을 시작합니다. 키워드는 일반 문자열(부분일치) 또는 <code>/정규식/플래그</code> 형식을 지원합니다.</p>
+      <div id="watcherMonitorCard" class="watcher-monitor">
+        <div class="watcher-monitor-head">
+          <span id="watcherMonitorBadge" class="watcher-badge off">확인 중</span>
+          <span id="watcherMonitorSummary" class="muted watcher-monitor-summary"></span>
+          <div class="watcher-monitor-actions">
+            <button id="rulesWatcherHeadlessBtn" class="btn btn-sm" type="button">백그라운드 시작</button>
+            <button id="rulesWatcherOpenBtn" class="btn btn-sm" type="button">UI 모드</button>
+            <button id="rulesWatcherStopBtn" class="btn btn-sm danger" type="button">중지</button>
+            <button id="rulesWatcherRefreshBtn" class="btn btn-sm icon-btn" type="button" title="새로고침" aria-label="새로고침">↻</button>
+          </div>
+        </div>
+        <div id="watcherSiteChips" class="watcher-site-chips"></div>
+        <div class="watcher-filter" role="group" aria-label="이벤트 필터">
+          <button class="btn btn-sm active" type="button" data-watcher-filter="all" aria-pressed="true">전체</button>
+          <button class="btn btn-sm" type="button" data-watcher-filter="activity" aria-pressed="false">감지·수집</button>
+          <button class="btn btn-sm" type="button" data-watcher-filter="warn" aria-pressed="false">오류·경고</button>
+        </div>
+        <ul id="watcherEventList" class="watcher-event-list"></ul>
+        <p id="watcherEventEmpty" class="empty-tip">표시할 이벤트가 없습니다.</p>
+      </div>
       <div id="ruleGrid" class="rule-grid"></div>
       <p id="ruleEmpty" class="empty-tip hidden">등록된 반응형 규칙이 없습니다.</p>
     </section>
@@ -414,8 +445,8 @@
           <option value="watcher">감시</option>
           <option value="system">시스템</option>
         </select>
-        <input id="logSearchInput" class="search-input" type="text" placeholder="메시지 검색">
-        <button id="logRefreshBtn" class="btn icon-btn" type="button" title="새로고침">↻</button>
+        <input id="logSearchInput" class="search-input" type="text" placeholder="메시지 검색" aria-label="로그 메시지 검색">
+        <button id="logRefreshBtn" class="btn icon-btn" type="button" title="새로고침" aria-label="새로고침">↻</button>
         <button id="logUnresolvedBtn" class="btn toggle-chip" type="button" title="미해결만 보기">⚠️ 미해결</button>
         <button id="logClearResolvedBtn" class="btn" type="button" title="해결/무시된 로그 정리">🧹 정리</button>
       </div>
@@ -455,15 +486,15 @@
           </header>
           <div class="settings-grid">
             <label class="setting-row">
-              <span>Auto refresh</span>
+              <span>자동 새로고침</span>
               <input type="checkbox" id="autoRefreshToggle">
             </label>
             <label class="setting-row">
-              <span>Max logs</span>
+              <span>최대 로그 수</span>
               <input type="number" id="maxLogCountInput" value="100" min="10" max="1000">
             </label>
             <label class="setting-row">
-              <span>Log level</span>
+              <span>로그 레벨</span>
               <select id="systemLogLevelSelect">
                 <option>DEBUG</option>
                 <option selected>INFO</option>
@@ -509,7 +540,7 @@
               <input type="checkbox" id="twitterCanonicalKeysToggle" checked>
             </label>
             <label class="setting-row">
-              <span class="label-help">Twitter 인증 실패 잠금 재시험 (분)<span class="help-icon" role="button" tabindex="0" data-help="인증 오류(AuthRequired 등)로 프로필이 잠길 때 자동으로 풀리는 대기시간입니다(5~240분). 이 시간 동안 잠긴 프로필의 소스는 쿠키 없이 실행하지 않고 건너뜁니다. 브라우저로 재로그인하면 즉시 해제됩니다.">?</span></span>
+              <span class="label-help">Twitter 인증 실패 잠금 재시험 (분)<span class="help-icon" role="button" tabindex="0" data-help="인증 오류(AuthRequired 등)로 프로파일이 잠길 때 자동으로 풀리는 대기시간입니다(5~240분). 이 시간 동안 잠긴 프로파일의 소스는 쿠키 없이 실행하지 않고 건너뜁니다. 브라우저로 재로그인하면 즉시 해제됩니다.">?</span></span>
               <input type="number" id="twitterAuthLockMinutesInput" value="45" min="5" max="240">
             </label>
             <label class="setting-row">
@@ -650,6 +681,42 @@
             <button id="notifyTestBtn" class="btn" type="button">테스트 전송</button>
             <button id="notifyRecentClearBtn" class="btn" type="button">기록 지우기</button>
             <span id="notifyTestResult" class="muted"></span>
+          </div>
+          <h3 class="remote-subhead">정기 현황 보고 (Discord)</h3>
+          <p id="discordReportStateText" class="muted">정기 보고 상태를 불러오는 중…</p>
+          <div class="settings-grid">
+            <label class="setting-row">
+              <span class="label-help">정기 현황 보고 사용<span class="help-icon" role="button" tabindex="0" data-help="설정한 주기마다 수집 실행·오류 소스·원격 소실 감사([RESCUED]) 현황을 Discord Embed 카드로 자동 보고합니다.">?</span></span>
+              <input type="checkbox" id="discordReportEnabledToggle">
+            </label>
+            <label class="setting-row">
+              <span class="label-help">보고용 Discord 웹훅 URL<span class="help-icon" role="button" tabindex="0" data-help="현황 보고를 보낼 Discord 웹훅 주소입니다. 비워 두고 위 알림 본문 형식이 Discord이면 위 웹훅 URL을 그대로 사용합니다.">?</span></span>
+              <input type="text" id="discordReportWebhookUrlInput" placeholder="비워두면 위 Discord 웹훅 URL 사용">
+            </label>
+            <label class="setting-row">
+              <span class="label-help">보고 주기 (분)<span class="help-icon" role="button" tabindex="0" data-help="정기 보고를 보내는 간격(분)입니다. 최소 15분, 최대 10080분(7일).">?</span></span>
+              <input type="number" id="discordReportIntervalInput" min="15" max="10080" step="15" value="60">
+            </label>
+            <label class="setting-row">
+              <span class="label-help">구조된 짤([RESCUED]) 첨부<span class="help-icon" role="button" tabindex="0" data-help="집계 구간 내 원격 소실로 새로 구조된 게시물의 로컬 이미지를 함께 업로드합니다.">?</span></span>
+              <input type="checkbox" id="discordReportIncludeRescuedToggle" checked>
+            </label>
+            <label class="setting-row">
+              <span class="label-help">구조된 짤 최대 첨부 수<span class="help-icon" role="button" tabindex="0" data-help="보고 1회당 첨부할 구조 이미지 최대 개수(0~10). Discord 제한에 따라 8MB 초과 이미지는 자동 축소됩니다.">?</span></span>
+              <input type="number" id="discordReportMaxRescuedInput" min="0" max="10" step="1" value="4">
+            </label>
+            <label class="setting-row">
+              <span class="label-help">구조된 짤 스포일러 가림<span class="help-icon" role="button" tabindex="0" data-help="첨부하는 구조 이미지에 SPOILER_ 접두사를 붙여 Discord에서 클릭 전까지 블러 처리합니다.">?</span></span>
+              <input type="checkbox" id="discordReportSpoilerToggle" checked>
+            </label>
+            <label class="setting-row">
+              <span class="label-help">변화 없을 때 건너뛰기<span class="help-icon" role="button" tabindex="0" data-help="집계 구간 내 수집 실행과 신규 구조 건이 모두 0건이면 정기 보고를 생략합니다.">?</span></span>
+              <input type="checkbox" id="discordReportSkipEmptyToggle">
+            </label>
+          </div>
+          <div class="watcher-actions">
+            <button id="discordReportSendBtn" class="btn" type="button">지금 보고 보내기</button>
+            <span id="discordReportSendResult" class="muted"></span>
           </div>
           <h3 class="remote-subhead">최근 알림</h3>
           <div id="notifyRecentList" class="trash-list"></div>
@@ -962,7 +1029,7 @@
         <div id="friendInviteList" class="friend-invite-list"></div>
         <h3 class="friend-sub-title">초대 코드로 요청 보내기</h3>
         <div class="friend-open-form">
-          <input type="text" id="friendOpenCodeInput" placeholder="초대 코드 또는 초대 링크 붙여넣기">
+          <input type="text" id="friendOpenCodeInput" placeholder="초대 코드 또는 초대 링크 붙여넣기" aria-label="초대 코드 입력">
           <button id="friendOpenBtn" class="btn primary" type="button">요청 보내기</button>
         </div>
         <p id="friendOpenResult" class="friend-open-result hidden"></p>
@@ -1078,7 +1145,7 @@
             <button id="peerSyncAllBtn" class="btn primary" type="button">전체 동기화</button>
             <button id="peerStopBtn" class="btn danger hidden" type="button">동기화 중지</button>
             <button id="peerSaveNodesBtn" class="btn" type="button">저장</button>
-            <button id="peerRefreshBtn" class="btn icon-btn" type="button" title="새로고침">↻</button>
+            <button id="peerRefreshBtn" class="btn icon-btn" type="button" title="새로고침" aria-label="새로고침">↻</button>
           </div>
           <p id="peerProgressLine" class="peer-progress-text hidden"></p>
           <div id="peerTableWrap" class="peer-table-wrap hidden">
@@ -1098,9 +1165,9 @@
           <p id="peerEmpty" class="empty-tip">등록된 피어가 없습니다. 아래에서 추가하세요.</p>
 
           <div class="peer-add-form">
-            <input type="text" id="peerAddName" placeholder="이름 (예: 노트북)">
-            <input type="text" id="peerAddUrl" placeholder="주소 (예: http://192.168.0.10:17363)">
-            <input type="text" id="peerAddToken" placeholder="토큰">
+            <input type="text" id="peerAddName" placeholder="이름 (예: 노트북)" aria-label="피어 이름">
+            <input type="text" id="peerAddUrl" placeholder="주소 (예: http://192.168.0.10:17363)" aria-label="피어 주소">
+            <input type="text" id="peerAddToken" placeholder="토큰" aria-label="피어 API 토큰">
             <button id="peerAddBtn" class="btn primary" type="button">추가</button>
           </div>
 
@@ -1170,11 +1237,11 @@
         <button id="entityCollectAllBtn" class="btn btn-sm" type="button" title="저장된 범위를 무시하고 전부 수집" hidden>🌐 전체 수집</button>
       </div>
       <div id="entityTabs" class="modal-tabs" role="tablist">
-        <button class="modal-tab active" type="button" data-modal-tab="basic">기본</button>
-        <button class="modal-tab" type="button" data-modal-tab="collect">수집</button>
-        <button class="modal-tab" type="button" data-modal-tab="profile">프로파일</button>
-        <button class="modal-tab" type="button" data-modal-tab="alt">대체경로</button>
-        <button class="modal-tab" type="button" data-modal-tab="log">로그</button>
+        <button class="modal-tab active" type="button" data-modal-tab="basic" role="tab" aria-selected="true">기본</button>
+        <button class="modal-tab" type="button" data-modal-tab="collect" role="tab" aria-selected="false">수집</button>
+        <button class="modal-tab" type="button" data-modal-tab="profile" role="tab" aria-selected="false">프로파일</button>
+        <button class="modal-tab" type="button" data-modal-tab="alt" role="tab" aria-selected="false">대체경로</button>
+        <button class="modal-tab" type="button" data-modal-tab="log" role="tab" aria-selected="false">로그</button>
       </div>
 
       <div class="modal-pane active" data-pane="basic">
@@ -1305,6 +1372,19 @@
       </div>
 
       <div class="modal-pane" data-pane="collect">
+        <div class="form-group hidden" id="entityReactiveWrap">
+          <label class="label-help" for="entityReactiveKeywords">⚡ 반응형 실시간 수집<span class="help-icon" role="button" tabindex="0" data-help="브라우저 감시자가 알림에서 키워드를 포착하면 이 소스 폴더로 즉시 수집합니다. 쉼표 또는 줄바꿈으로 키워드를 구분합니다.">?</span>
+            <span id="entityReactiveBadge" class="status-badge hidden"></span>
+          </label>
+          <input type="text" id="entityReactiveKeywords" placeholder="예: 작가명, 핸들 (쉼표 구분)">
+          <div class="alt-actions">
+            <button id="entityReactiveAddBtn" class="btn btn-sm primary" type="button">⚡ 반응형 수집 추가</button>
+            <button id="entityReactiveSaveBtn" class="btn btn-sm primary hidden" type="button">규칙 저장</button>
+            <button id="entityReactiveToggleBtn" class="btn btn-sm hidden" type="button">비활성화</button>
+            <button id="entityReactiveDeleteBtn" class="btn btn-sm danger hidden" type="button">규칙 삭제</button>
+          </div>
+          <p id="entityReactiveHint" class="field-help" aria-live="polite"></p>
+        </div>
         <div class="form-group" id="entityDateScopeWrap">
           <label class="label-help" for="entityDateMode">수집 시점 범위<span class="help-icon" role="button" tabindex="0" data-help="증분: 이전 성공/파일 시점부터. 전체: 범위 없이 모두. 지정 시점: 입력한 시각 이후만 수집.">?</span></label>
           <select id="entityDateMode">
@@ -1312,7 +1392,7 @@
             <option value="full">전체 (범위 없이 모두)</option>
             <option value="fixed">지정 시점 이후</option>
           </select>
-          <input type="datetime-local" id="entityDateFixed" class="hidden" step="1">
+          <input type="datetime-local" id="entityDateFixed" class="hidden" step="1" aria-label="지정 수집 시점">
         </div>
         <div class="form-group" id="entityRetryWrap">
           <label class="label-help" for="entityRetryDelay">오류 재시도 간격 (초)<span class="help-icon" role="button" tabindex="0" data-help="동일 오류가 2번 나오기 전까지 최대 2회 재시도합니다(프로파일 할당량 이슈는 제외).">?</span></label>
@@ -1407,11 +1487,11 @@
         <div class="form-group" id="entityAltWrap">
           <label>대체경로 (alt=구조유지 / cmb=평탄화 병합)</label>
           <div class="alt-block">
-            <div class="alt-row-head"><span>alt 경로</span><button id="entityAltAdd" class="btn btn-sm" type="button">＋</button></div>
+            <div class="alt-row-head"><span>alt 경로</span><button id="entityAltAdd" class="btn btn-sm" type="button" aria-label="alt 경로 추가">＋</button></div>
             <div id="entityAltList" class="alt-list"></div>
           </div>
           <div class="alt-block">
-            <div class="alt-row-head"><span>cmb 경로</span><button id="entityCmbAdd" class="btn btn-sm" type="button">＋</button></div>
+            <div class="alt-row-head"><span>cmb 경로</span><button id="entityCmbAdd" class="btn btn-sm" type="button" aria-label="cmb 경로 추가">＋</button></div>
             <div id="entityCmbList" class="alt-list"></div>
           </div>
           <div class="form-row">
@@ -1447,7 +1527,7 @@
           <div class="log-modal-head">
             <label>최근 오류 로그</label>
             <span class="log-modal-actions">
-              <button id="entityLogRefresh" class="btn btn-sm" type="button">↻</button>
+              <button id="entityLogRefresh" class="btn btn-sm" type="button" aria-label="로그 새로고침">↻</button>
             </span>
           </div>
           <div id="entityLogList" class="entity-log-list"><p class="muted">불러오는 중...</p></div>
@@ -1662,6 +1742,27 @@
     </div>
   </div>
 
+  <div id="sourceStatusQuickModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="quickStatusTitle">
+    <div class="modal-content quick-status-modal">
+      <div class="modal-head-row quick-status-head">
+        <h3 id="quickStatusTitle">종료·소실 소스 빠른 처리</h3>
+        <div class="quick-status-tools">
+          <div class="quick-status-tabs" role="tablist" aria-label="종료 소스 분류">
+            <button id="quickStatusTabNeed" class="btn btn-sm active" type="button" role="tab" aria-selected="true" data-quick-tab="need">미확인 <span id="quickStatusNeedCount">0</span></button>
+            <button id="quickStatusTabDone" class="btn btn-sm" type="button" role="tab" aria-selected="false" data-quick-tab="done">확인완료 <span id="quickStatusDoneCount">0</span></button>
+          </div>
+          <button id="quickStatusRefreshBtn" class="btn btn-sm icon-btn" type="button" title="새로고침" aria-label="새로고침">↻</button>
+          <a class="btn btn-sm" href="confirmed" target="_blank" rel="noopener" title="독립 페이지에서 일괄 처리">일괄 처리 ↗</a>
+          <button id="quickStatusCloseBtn" class="btn btn-sm icon-btn" type="button" title="닫기" aria-label="닫기">✕</button>
+        </div>
+      </div>
+      <div class="quick-status-body">
+        <div id="quickStatusList" class="trash-list"></div>
+        <p id="quickStatusEmpty" class="empty-tip hidden">표시할 종료·소실 소스가 없습니다.</p>
+      </div>
+    </div>
+  </div>
+
   <datalist id="siteOptions"></datalist>
 
   <div id="imageLightbox" class="image-lightbox hidden" role="dialog" aria-modal="true" aria-label="이미지 크게 보기">
@@ -1692,30 +1793,30 @@
 
   <script src="js/vendor/Sortable.min.js?v=84"></script>
   <script src="js/e2e.js?v=84"></script>
-  <script src="js/theme.js?v=85"></script>
-  <script src="js/api.js?v=104"></script>
-  <script src="js/toast.js?v=1"></script>
+  <script src="js/theme.js?v=86"></script>
+  <script src="js/api.js?v=107"></script>
+  <script src="js/toast.js?v=2"></script>
   <script src="js/sites.js?v=84"></script>
-  <script src="js/help.js?v=84"></script>
+  <script src="js/help.js?v=85"></script>
   <script src="js/urlsync.js?v=84"></script>
-  <script src="js/nav.js?v=90"></script>
+  <script src="js/nav.js?v=128"></script>
   <script src="js/router.js?v=86"></script>
-  <script src="js/modals.js?v=90"></script>
-  <script src="js/db.js?v=122"></script>
-  <script src="js/console.js?v=4"></script>
+  <script src="js/modals.js?v=129"></script>
+  <script src="js/db.js?v=128"></script>
+  <script src="js/console.js?v=5"></script>
   <script src="js/artists.js?v=1"></script>
-  <script src="js/profiles.js?v=94"></script>
-  <script src="js/rules.js?v=85"></script>
-  <script src="js/watcher.js?v=84"></script>
-  <script src="js/logs.js?v=86"></script>
+  <script src="js/profiles.js?v=129"></script>
+  <script src="js/rules.js?v=86"></script>
+  <script src="js/watcher.js?v=85"></script>
+  <script src="js/logs.js?v=87"></script>
   <script src="js/trash.js?v=86"></script>
   <script src="js/peer.js?v=84"></script>
-  <script src="js/source-card.js?v=2"></script>
-  <script src="js/home.js?v=105"></script>
+  <script src="js/source-card.js?v=4"></script>
+  <script src="js/home.js?v=131"></script>
   <script src="js/update.js?v=84"></script>
-  <script src="js/remote.js?v=84"></script>
+  <script src="js/remote.js?v=86"></script>
   <script src="js/install.js?v=84"></script>
-  <script src="js/app.js?v=104"></script>
+  <script src="js/app.js?v=108"></script>
   <script>
     // PWA: 보안 컨텍스트(https/localhost)에서만 등록된다.
     // 릴레이 서브패스(`/h/<host_id>/`)에서는 그 하위에서 등록해 스코프를 맞춘다.

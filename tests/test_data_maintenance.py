@@ -32,10 +32,11 @@ def _create_source(client, name):
 def test_maintain_reports_freelist_without_forcing_vacuum():
     """임계를 크게 주면 VACUUM 하지 않고 통계만 돌려준다(기동 비용 없음)."""
     result = database.maintain(min_free_pages=10 ** 9)
-    assert set(result) == {"free_pages", "reclaimable_bytes", "vacuumed"}
+    assert set(result) == {"free_pages", "reclaimable_bytes", "vacuumed", "pruned"}
     assert result["vacuumed"] is False
     assert result["free_pages"] >= 0
     assert result["reclaimable_bytes"] >= 0
+    assert isinstance(result["pruned"], dict)
 
 
 def test_profile_learning_index_exists():

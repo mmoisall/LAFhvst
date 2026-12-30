@@ -17,6 +17,7 @@ gallery-dl의 dcinside 추출기는 게시물 URL 하나만 처리하고, 이미
 
     {YYYY-MM-DD HHMMSS} - {작성자} - dcinside - {게시물번호}-{순번}({제목} - {원본 첨부파일명}).{ext}
     .metadata/posts/{갤러리}-{게시물번호}.json   (본문·댓글·지표)
+    .metadata/.dc_incomplete_{게시물번호}          (첨부 일부만 받은 글 — 다음 실행이 재시도)
 
 글 기록은 미디어와 분리해 `.metadata/posts/` 에 게시물 1건당 1파일로 둔다. 같은 본문·
 댓글이 이미지 수만큼 중복되지 않고, 텍스트만 있는 글도 흔적이 남는다. 미디어별
@@ -48,7 +49,7 @@ import os
 import random
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
 import requests
@@ -184,6 +185,9 @@ POST_DIRNAME = "posts"
 # 동영상 첨부의 포스터(썸네일)를 모아 두는 `.metadata` 하위 폴더. 원본과 같은 폴더에
 # 두면 포스터가 첨부 하나로 세어져 뷰어에 같은 영상이 두 번 뜨므로 `.metadata` 안에 둔다.
 POSTER_DIRNAME = "posters"
+# 첨부 일부만 받은 게시물 표식. `.metadata` 안에 두어 미디어로 세어지지 않게 하고,
+# 이름으로 게시물 번호를 되읽는다.
+INCOMPLETE_PREFIX = ".dc_incomplete_"
 
 
 # --------------------------------------------------------------------- 정규화
@@ -469,10 +473,21 @@ def _parse_day(raw) -> datetime | None:
     # 올해 글은 `12.14` 처럼 월·일만 적는다.
     month_day = re.fullmatch(r"(\d{1,2})\.(\d{1,2})", text)
     if month_day:
+        now = datetime.now()
         try:
-            return datetime(datetime.now().year, int(month_day.group(1)), int(month_day.group(2)))
+            parsed = datetime(now.year, int(month_day.group(1)), int(month_day.group(2)))
         except ValueError:
             return None
+        # 연도가 없는 표기는 **작년** 글에도 쓰인다. 1월에 보는 `12.28` 은 올해 12월이
+        # 아니라 작년 12월이다. 올해로 읽은 날짜가 아직 오지 않았다면(내일 이후) 작년으로
+        # 당긴다. 이걸 두면 12월 글이 11개월 뒤 날짜로 들어가 증분 컷오프가 통째로 어긋난다.
+        if parsed > now + timedelta(days=1):
+            try:
+                return parsed.replace(year=parsed.year - 1)
+            except ValueError:
+                # 2월 29일 + 평년. 그 해에 없는 날짜이므로 28일로 당겨 둔다.
+                return parsed.replace(year=parsed.year - 1, day=28)
+        return parsed
     return utils.parse_datetime(text)
 
 
@@ -1632,8 +1647,58 @@ def resolve_cutoff(date_after=None, date_filter=None) -> datetime | None:
     return None
 
 
+def incomplete_marker_path(directory: str, no) -> str:
+    """첨부 일부만 받은 게시물의 표식 파일 경로."""
+    return os.path.join(
+        str(directory or ""), utils.METADATA_DIRNAME, INCOMPLETE_PREFIX + str(no)
+    )
+
+
+def mark_incomplete(directory: str, no) -> None:
+    """게시물을 다 받지 못했다고 표시한다. 다음 실행이 이 글을 다시 시도한다."""
+    path = incomplete_marker_path(directory, no)
+    try:
+        utils.ensure_dir(os.path.dirname(path))
+        with open(path, "a", encoding="utf-8"):
+            pass
+    except OSError:
+        # 표식을 못 남겨도 수집을 멈추지 않는다. 최악의 경우 예전처럼 파일 기준으로
+        # 건너뛰지만, 다운로드 자체를 실패시키지는 않는다.
+        pass
+
+
+def clear_incomplete(directory: str, no) -> None:
+    """게시물의 첨부를 모두 받았으므로 표식을 지운다."""
+    path = incomplete_marker_path(directory, no)
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def incomplete_post_ids(directory: str) -> set[str]:
+    """첨부 일부만 받아 둔 게시물 번호(`.metadata/.dc_incomplete_<no>`)."""
+    folder = os.path.join(str(directory or ""), utils.METADATA_DIRNAME)
+    found: set[str] = set()
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return found
+    for name in names:
+        if name.startswith(INCOMPLETE_PREFIX):
+            post_id = name[len(INCOMPLETE_PREFIX) :].strip()
+            if post_id:
+                found.add(post_id)
+    return found
+
+
 def existing_post_ids(directory: str) -> set[str]:
-    """이미 저장된 게시물 번호. 파일명 규약에서 읽으므로 DB 없이도 판정된다."""
+    """이미 저장된 게시물 번호. 파일명 규약에서 읽으므로 DB 없이도 판정된다.
+
+    첨부가 여러 개인 글은 **일부만** 받고 실패할 수 있다. 그러면 파일명만으로는 이미
+    받은 글로 보여 다음 실행이 그 글을 영영 건너뛴다(남은 첨부는 영원히 빠진다).
+    그래서 부분 실패 표식이 있는 번호는 빼서 재시도 대상으로 남긴다.
+    """
     from .post_index import parse_filename
 
     found: set[str] = set()
@@ -1648,7 +1713,7 @@ def existing_post_ids(directory: str) -> set[str]:
             post_id = parse_filename(name).get("post_id")
             if post_id:
                 found.add(str(post_id))
-    return found
+    return found - incomplete_post_ids(directory)
 
 
 def _sleep_between(sleep_request, cancelled) -> bool:
@@ -2010,7 +2075,12 @@ def _save_post(
     retries: int = 2,
     timeout: int = DEFAULT_TIMEOUT,
 ) -> bool:
-    """게시물 하나의 이미지를 저장한다. 취소로 중단했으면 True."""
+    """게시물 하나의 이미지를 저장한다. 취소로 중단했으면 True.
+
+    첨부가 여럿인 글에서 하나라도 실패·취소되면 `.metadata` 에 미완료 표식을 남긴다.
+    파일명은 이미 받은 첨부만 알려주므로, 표식이 없으면 다음 실행이 이 글을 "이미 받은
+    글"로 보고 남은 첨부를 영원히 건너뛴다. 모두 받으면 표식을 지운다.
+    """
     media = list(detail.get("attachments") or [])
     if not media:
         media = [{"url": url, "name": ""} for url in detail.get("inline") or []]
@@ -2018,6 +2088,7 @@ def _save_post(
         return False
 
     result["new_posts"] += 1
+    incomplete = False
     page_url = view_url(board, prefix, post["no"])
     try:
         present = os.listdir(directory)
@@ -2029,6 +2100,7 @@ def _save_post(
 
     for index, item in enumerate(media, 1):
         if cancelled is not None and cancelled():
+            mark_incomplete(directory, post["no"])
             return True
         # 파일명은 `{날짜} - {작성자} - dcinside - {번호}-{순번}({제목}).{ext}` 이므로
         # 작성자를 모르는 상태에서도 게시물·순번으로 이미 저장된 파일을 찾을 수 있다.
@@ -2043,6 +2115,7 @@ def _save_post(
             session, item["url"], temp, page_url, retries=retries, timeout=timeout
         )
         if not ok:
+            incomplete = True
             result["failed"] += 1
             result["errors"].append(
                 {
@@ -2062,6 +2135,7 @@ def _save_post(
             try:
                 os.replace(temp, dest)
             except OSError as exc:
+                incomplete = True
                 result["failed"] += 1
                 result["errors"].append(
                     {
@@ -2087,7 +2161,13 @@ def _save_post(
                         timeout=timeout,
                     )
         if not _sleep_between(sleep_request, cancelled):
+            mark_incomplete(directory, post["no"])
             return True
+    # 모두 받았으면 미완료 표식을 지운다(이전 실행이 남긴 표식 포함).
+    if incomplete:
+        mark_incomplete(directory, post["no"])
+    else:
+        clear_incomplete(directory, post["no"])
     return False
 
 
@@ -2615,7 +2695,13 @@ def collect(
         and not last_page
         and not result["errors"]
     )
-    result["ok"] = not result["cancelled"] and (result["downloaded"] > 0 or not result["errors"])
+    # `aborted`(차단·연속 실패)는 실행을 접은 것이다. 그 앞에서 몇 건을 받았더라도 그
+    # 실행을 성공으로 보고하면 다음 주기가 밀리지 않고, 차단이 이어진 채로 계속 요청한다.
+    result["ok"] = (
+        not aborted
+        and not result["cancelled"]
+        and (result["downloaded"] > 0 or not result["errors"])
+    )
     result["max_pages"] = limit_pages
     result["cutoff"] = cutoff.isoformat() if cutoff else None
     result["reached_end"] = bool(reached_end)

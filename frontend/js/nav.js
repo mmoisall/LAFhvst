@@ -123,11 +123,13 @@
 
   function moveBall(button) {
     var ball = document.querySelector(".nav-ball");
-    if (!ball || !button) {
+    if (!ball || !button || !button.offsetWidth) {
       return;
     }
     ball.style.width = button.offsetWidth + "px";
-    ball.style.transform = "translateX(" + (button.offsetLeft - 6) + "px)";
+    ball.style.height = button.offsetHeight + "px";
+    ball.style.transform =
+      "translate(" + (button.offsetLeft - 6) + "px, " + (button.offsetTop - 6) + "px)";
   }
 
   function switchPage(name) {
@@ -196,6 +198,11 @@
     moveBall(document.querySelector(".nav-btn.active"));
     var active = document.querySelector(".tab-panel.active");
     document.body.classList.toggle("home-view", !active || active.id === VIEW_IDS.home);
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("resize", function () {
+        moveBall(document.querySelector(".nav-btn.active"));
+      });
+    }
   }
 
   window.switchPage = switchPage;

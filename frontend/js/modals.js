@@ -91,10 +91,54 @@
     info.textContent = parts.length ? parts.join(" · ") : "변경 이력 없음";
   }
 
+  var focusStack = [];
+  var FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+  function focusableIn(modal) {
+    return Array.prototype.slice.call(modal.querySelectorAll(FOCUSABLE_SELECTOR))
+      .filter(function (el) {
+        return el.offsetParent !== null || el === document.activeElement;
+      });
+  }
+
+  function trapFocus(modal, event) {
+    if (event.key !== "Tab") {
+      return;
+    }
+    var items = focusableIn(modal);
+    if (!items.length) {
+      event.preventDefault();
+      return;
+    }
+    var first = items[0];
+    var last = items[items.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
   function showModal(id) {
     var modal = byId(id);
     if (modal) {
+      var previousFocus = document.activeElement;
+      focusStack.push(previousFocus);
       modal.classList.remove("hidden");
+      var items = focusableIn(modal);
+      if (items.length) {
+        items[0].focus();
+      }
+      // 같은 모달을 다시 열 때 keydown 핸들러가 겹쳐 쌓이지 않도록 이전 것을 먼저 뗀다.
+      if (modal._lafTrapHandler) {
+        modal.removeEventListener("keydown", modal._lafTrapHandler);
+      }
+      modal._lafTrapHandler = function (event) {
+        trapFocus(modal, event);
+      };
+      modal.addEventListener("keydown", modal._lafTrapHandler);
     }
   }
 
@@ -102,6 +146,14 @@
     var modal = byId(id);
     if (modal) {
       modal.classList.add("hidden");
+      if (modal._lafTrapHandler) {
+        modal.removeEventListener("keydown", modal._lafTrapHandler);
+        modal._lafTrapHandler = null;
+      }
+      var previousFocus = focusStack.pop();
+      if (previousFocus && previousFocus.isConnected && previousFocus.focus) {
+        previousFocus.focus();
+      }
     }
   }
 
@@ -114,6 +166,9 @@
   function notifySaved() {
     if (window.DBExplorer && window.DBExplorer.refresh) {
       window.DBExplorer.refresh();
+    }
+    if (window.SourceConsole && window.SourceConsole.isOpen && window.SourceConsole.isOpen()) {
+      window.SourceConsole.refresh();
     }
   }
 
@@ -1161,13 +1216,23 @@
     return config;
   }
 
+  var syncAltBusy = false;
+
   function syncAltNow(kind) {
+    if (syncAltBusy) {
+      return;
+    }
     var target = current.target;
     if (!target || !target.id) {
       if (window.Toast) {
         window.Toast.show("먼저 저장하세요.", "info");
       }
       return;
+    }
+    var syncBtn = byId("entityAltSync");
+    syncAltBusy = true;
+    if (syncBtn) {
+      syncBtn.disabled = true;
     }
     var itemKind = current.mode === "folder" ? "folder" : "source";
     var config = applyAltConfig(Object.assign({}, target.config || {}));
@@ -1187,10 +1252,20 @@
       if (window.Toast) {
         window.Toast.show(error.message || "대체경로 동기화 실패", "error");
       }
+    }).finally(function () {
+      syncAltBusy = false;
+      if (syncBtn) {
+        syncBtn.disabled = false;
+      }
     });
   }
 
+  var migrateMetaBusy = false;
+
   function migrateMetadataNow(dryRun) {
+    if (migrateMetaBusy) {
+      return;
+    }
     var target = current.target;
     if (!target || !target.id) {
       if (window.Toast) {
@@ -1198,15 +1273,23 @@
       }
       return;
     }
+    var scanBtn = byId("entityMetaScanBtn");
+    var migrateBtn = byId("entityMetaMigrateBtn");
+    migrateMetaBusy = true;
+    if (scanBtn) { scanBtn.disabled = true; }
+    if (migrateBtn) { migrateBtn.disabled = true; }
     var itemKind = current.mode === "folder" ? "folder" : "source";
     var yamlEl = byId("entityMetadataYaml");
     var status = byId("entityMetaStatus");
     if (status) {
       status.textContent = dryRun ? "미리보기 중..." : "정리 중...";
     }
+    // `entityMetadataYaml` 는 체크박스가 아니라 <select>(상속/전역/사용/사용 안 함)다.
+    var yamlValue = yamlEl ? yamlEl.value : "";
+    var yamlOpt = yamlValue === "1" ? true : (yamlValue === "0" ? false : undefined);
     var payload = {
       dry_run: dryRun === true,
-      yaml: yamlEl ? yamlEl.checked === true : undefined,
+      yaml: yamlOpt,
       include_alt: true
     };
     window.API.metadataMigrate(itemKind, target.id, payload).then(function (result) {
@@ -1228,6 +1311,10 @@
       if (window.Toast) {
         window.Toast.show(error.message || "메타데이터 정리 실패", "error");
       }
+    }).finally(function () {
+      migrateMetaBusy = false;
+      if (scanBtn) { scanBtn.disabled = false; }
+      if (migrateBtn) { migrateBtn.disabled = false; }
     });
   }
 
@@ -1301,15 +1388,27 @@
       }
       window.API.resolveLog(id, note).then(function () {
         if (target) { loadEntityLogs(target.id, "open"); }
-      }).catch(function () {});
+      }).catch(function (error) {
+        if (window.Toast) {
+          window.Toast.show(error.message || "해결 처리에 실패했습니다.", "error");
+        }
+      });
     } else if (action === "ignore") {
       window.API.ignoreLog(id).then(function () {
         if (target) { loadEntityLogs(target.id, "open"); }
-      }).catch(function () {});
+      }).catch(function (error) {
+        if (window.Toast) {
+          window.Toast.show(error.message || "무시 처리에 실패했습니다.", "error");
+        }
+      });
     } else if (action === "guide") {
       window.API.request("/api/logs/" + id).then(function (full) {
         window.alert("해결 가이드\n\n" + ((full && full.guide) || "추천 조치가 없습니다."));
-      }).catch(function () {});
+      }).catch(function (error) {
+        if (window.Toast) {
+          window.Toast.show(error.message || "가이드를 불러오지 못했습니다.", "error");
+        }
+      });
     }
   }
 
@@ -1375,6 +1474,7 @@
     byId("entityAltWrap").classList.remove("hidden");
     byId("entityBatchScopeWrap").classList.add("hidden");
     byId("entityStatusWrap").classList.add("hidden");
+    hideReactiveRule();
     setAvailableTabs(["basic", "collect", "profile", "alt"]);
     setModalTab("basic");
     setCommonFields(folder);
@@ -1414,6 +1514,7 @@
     byId("entityAltWrap").classList.remove("hidden");
     byId("entityLogWrap").classList.remove("hidden");
     byId("entityBatchScopeWrap").classList.add("hidden");
+    loadReactiveRule(source);
     setAvailableTabs(["basic", "collect", "profile", "alt", "log"]);
     setModalTab("basic");
     setCommonFields(source);
@@ -1478,6 +1579,7 @@
     byId("entityLogWrap").classList.add("hidden");
     byId("entityBatchScopeWrap").classList.remove("hidden");
     byId("entityStatusWrap").classList.add("hidden");
+    hideReactiveRule();
     byId("entityCollectAllBtn").hidden = true;
     byId("entityName").parentElement.classList.add("hidden");
     byId("entityTabs").classList.add("hidden");
@@ -1496,8 +1598,168 @@
     showModal("entityModal");
   }
 
+  var reactiveState = { sourceId: null, rule: null, watcher: false, seq: 0 };
+
+  function reactiveEl(id) {
+    return byId(id);
+  }
+
+  function hideReactiveRule() {
+    reactiveState.sourceId = null;
+    reactiveState.rule = null;
+    reactiveState.seq += 1;
+    var wrap = reactiveEl("entityReactiveWrap");
+    if (wrap) {
+      wrap.classList.add("hidden");
+    }
+  }
+
+  function parseReactiveKeywords(text) {
+    var seen = {};
+    return String(text || "").split(/[,\n]/).map(function (token) {
+      return token.trim();
+    }).filter(function (token) {
+      var key = token.toLowerCase();
+      if (!token || seen[key]) {
+        return false;
+      }
+      seen[key] = true;
+      return true;
+    });
+  }
+
+  function renderReactiveRule(data) {
+    var rule = data && data.rule ? data.rule : null;
+    reactiveState.rule = rule;
+    reactiveState.watcher = Boolean(data && data.watcher_running);
+    var input = reactiveEl("entityReactiveKeywords");
+    var badge = reactiveEl("entityReactiveBadge");
+    var addBtn = reactiveEl("entityReactiveAddBtn");
+    var saveBtn = reactiveEl("entityReactiveSaveBtn");
+    var toggleBtn = reactiveEl("entityReactiveToggleBtn");
+    var delBtn = reactiveEl("entityReactiveDeleteBtn");
+    var hint = reactiveEl("entityReactiveHint");
+    if (rule) {
+      var kw = rule.keyword_pattern;
+      input.value = Array.isArray(kw) ? kw.join(", ") : String(kw || "");
+      badge.textContent = rule.is_active ? "활성" : "비활성";
+      badge.className = "status-badge " +
+        (rule.is_active ? "profile-status-normal" : "profile-status-blocked");
+      toggleBtn.textContent = rule.is_active ? "비활성화" : "활성화";
+    } else {
+      input.value = ((data && data.suggested_keywords) || []).join(", ");
+      badge.classList.add("hidden");
+    }
+    addBtn.classList.toggle("hidden", Boolean(rule));
+    saveBtn.classList.toggle("hidden", !rule);
+    toggleBtn.classList.toggle("hidden", !rule);
+    delBtn.classList.toggle("hidden", !rule);
+    hint.textContent = reactiveState.watcher
+      ? "감시 브라우저가 실행 중입니다."
+      : "감시 브라우저가 중지되어 있습니다. 켜면 실시간 수집됩니다.";
+  }
+
+  function loadReactiveRule(source) {
+    var wrap = reactiveEl("entityReactiveWrap");
+    if (!wrap) {
+      return;
+    }
+    if (!(current.mode === "source" && source && source.id)) {
+      hideReactiveRule();
+      return;
+    }
+    reactiveState.sourceId = source.id;
+    reactiveState.rule = null;
+    reactiveState.seq += 1;
+    var seq = reactiveState.seq;
+    wrap.classList.add("hidden");
+    window.API.getSourceReactiveRule(source.id).then(function (data) {
+      if (seq !== reactiveState.seq) {
+        return;
+      }
+      renderReactiveRule(data || {});
+      wrap.classList.remove("hidden");
+    }).catch(function () {
+      // 로드 실패 시 섹션을 숨긴 채 둔다.
+    });
+  }
+
+  function reactiveDone(result, message) {
+    var running = result && Object.prototype.hasOwnProperty.call(result, "watcher_running")
+      ? Boolean(result.watcher_running)
+      : reactiveState.watcher;
+    var note = running
+      ? " 감시 브라우저가 실행 중이라 바로 반영됩니다."
+      : " 감시 브라우저를 켜면 실시간 수집됩니다.";
+    showToast(message + note, "success");
+    if (window.Rules && window.Rules.refresh) {
+      window.Rules.refresh();
+    }
+  }
+
+  function reactiveSave(extra, message) {
+    var id = reactiveState.sourceId;
+    if (!id) {
+      return;
+    }
+    var payload = extra || {};
+    var keywords = parseReactiveKeywords(reactiveEl("entityReactiveKeywords").value);
+    if (!keywords.length) {
+      showToast("감지 키워드를 입력하세요.", "error");
+      return;
+    }
+    payload.keyword_pattern = keywords;
+    window.API.saveSourceReactiveRule(id, payload).then(function (result) {
+      if (id !== reactiveState.sourceId) {
+        return;
+      }
+      return window.API.getSourceReactiveRule(id).then(function (data) {
+        renderReactiveRule(data || {});
+        reactiveDone(result, message);
+      });
+    }).catch(function (error) {
+      showToast((error && error.message) || "반응형 규칙 저장 실패", "error");
+    });
+  }
+
+  function reactiveAdd() {
+    reactiveSave({ is_active: true }, "반응형 규칙이 추가되었습니다.");
+  }
+
+  function reactiveSaveOnly() {
+    reactiveSave({}, "반응형 규칙이 저장되었습니다.");
+  }
+
+  function reactiveToggle() {
+    var rule = reactiveState.rule;
+    if (!rule) {
+      return;
+    }
+    var next = !rule.is_active;
+    reactiveSave({ is_active: next }, next ? "반응형 규칙을 활성화했습니다." : "반응형 규칙을 비활성화했습니다.");
+  }
+
+  function reactiveDelete() {
+    var id = reactiveState.sourceId;
+    if (!id || !window.confirm("이 소스의 반응형 규칙을 삭제할까요?")) {
+      return;
+    }
+    window.API.deleteSourceReactiveRule(id).then(function () {
+      if (id !== reactiveState.sourceId) {
+        return;
+      }
+      return window.API.getSourceReactiveRule(id).then(function (data) {
+        renderReactiveRule(data || {});
+        reactiveDone(data, "반응형 규칙이 삭제되었습니다.");
+      });
+    }).catch(function (error) {
+      showToast((error && error.message) || "반응형 규칙 삭제 실패", "error");
+    });
+  }
+
   function closeEntity() {
     hideModal("entityModal");
+    hideReactiveRule();
     closeTagSuggest();
     // 상속 범위는 모달을 넘겨 기억하지 않는다 — 다음에 열면 자체부터.
     tagScopeValue = "self";
@@ -1570,7 +1832,6 @@
   var FIELD_RESET_MOVE_TOLERANCE_PX = 10;
 
   function bindEntityFieldReset(modal) {
-    var touchGesture = false;
     var timer = null;
     var pointerId = null;
     var startX = 0;
@@ -1586,23 +1847,23 @@
       pressedField = null;
     }
 
+    // 일반 우클릭은 브라우저 기본 메뉴(복사·붙여넣기)를 그대로 쓰게 두고,
+    // 초기화는 Alt+우클릭에서만 한다. 터치는 아래 2초 롱프레스가 맡는다.
     modal.addEventListener("contextmenu", function (event) {
+      if (!event.altKey) {
+        return;
+      }
       var field = event.target.closest(ENTITY_FIELD_SELECTOR);
       if (!field || !modal.contains(field)) {
         return;
       }
       event.preventDefault();
-      // 터치는 네이티브 contextmenu 대신 2초 롱프레스로 초기화한다.
-      if (touchGesture) {
-        return;
-      }
       resetEntityField(field);
     });
 
     // 터치: 2초 동안 움직이지 않고 꾹 누르면 필드를 빈칸으로 초기화.
     modal.addEventListener("pointerdown", function (event) {
-      touchGesture = event.pointerType === "touch";
-      if (!touchGesture) {
+      if (event.pointerType !== "touch") {
         return;
       }
       var field = event.target.closest(ENTITY_FIELD_SELECTOR);
@@ -1809,14 +2070,37 @@
     return isNaN(depth) ? null : depth;
   }
 
+  var saveEntityBusy = false;
+
   function saveEntity() {
+    if (saveEntityBusy) {
+      return;
+    }
+    var saveBtn = byId("entitySave");
+    saveEntityBusy = true;
+    if (saveBtn) {
+      saveBtn.disabled = true;
+    }
     var action;
-    if (current.mode === "batch") {
-      action = saveBatch();
-    } else if (current.mode === "folder") {
-      action = saveFolder();
-    } else {
-      action = saveSource();
+    try {
+      if (current.mode === "batch") {
+        action = saveBatch();
+      } else if (current.mode === "folder") {
+        action = saveFolder();
+      } else {
+        action = saveSource();
+      }
+    } catch (error) {
+      saveEntityBusy = false;
+      if (saveBtn) {
+        saveBtn.disabled = false;
+      }
+      if (window.Toast) {
+        window.Toast.show(error.message || "저장에 실패했습니다.", "error");
+      } else {
+        window.alert(error.message || "저장에 실패했습니다.");
+      }
+      return;
     }
     return action.then(function () {
       closeEntity();
@@ -1825,7 +2109,16 @@
         window.SiteSuggestions.invalidate();
       }
     }).catch(function (error) {
-      window.alert(error.message || "저장에 실패했습니다.");
+      if (window.Toast) {
+        window.Toast.show(error.message || "저장에 실패했습니다.", "error");
+      } else {
+        window.alert(error.message || "저장에 실패했습니다.");
+      }
+    }).finally(function () {
+      saveEntityBusy = false;
+      if (saveBtn) {
+        saveBtn.disabled = false;
+      }
     });
   }
 
@@ -1968,7 +2261,7 @@
       var info = state[key] || {};
       var label = info.label || key;
       return '<div class="form-group">' +
-        '<label for="siteKey_' + key + '">' + label + "</label>" +
+        '<label for="siteKey_' + key + '">' + escapeHtml(label) + "</label>" +
         '<input type="text" id="siteKey_' + key + '" data-key="' + key +
           '" autocomplete="off" placeholder="새 값을 입력하면 교체됩니다">' +
         '<p class="hint muted">현재: ' + escapeHtml(siteKeySourceLabel(info)) + "</p>" +
@@ -2024,7 +2317,12 @@
     hideModal("siteKeysModal");
   }
 
+  var saveSiteKeysBusy = false;
+
   function saveSiteKeys() {
+    if (saveSiteKeysBusy) {
+      return;
+    }
     var site = siteKeysState.site;
     if (!site) {
       closeSiteKeys();
@@ -2044,6 +2342,11 @@
       showToast("변경한 값이 없습니다.", "info");
       return;
     }
+    var saveBtn = byId("siteKeysSave");
+    saveSiteKeysBusy = true;
+    if (saveBtn) {
+      saveBtn.disabled = true;
+    }
     window.API.setSiteCredentials(site, values).then(function (result) {
       showToast(
         site + " 자격증명을 저장했습니다" + ((result && result.saved && result.saved.length) ? " · " + result.saved.join(", ") : ""),
@@ -2052,6 +2355,11 @@
       renderSiteKeyFields(result);
     }).catch(function (error) {
       showToast(error.message || "저장 실패", "error");
+    }).finally(function () {
+      saveSiteKeysBusy = false;
+      if (saveBtn) {
+        saveBtn.disabled = false;
+      }
     });
   }
 
@@ -2547,6 +2855,17 @@
     });
     byId("entitySave").addEventListener("click", saveEntity);
     byId("entityCollectAllBtn").addEventListener("click", collectAllNow);
+    [
+      ["entityReactiveAddBtn", reactiveAdd],
+      ["entityReactiveSaveBtn", reactiveSaveOnly],
+      ["entityReactiveToggleBtn", reactiveToggle],
+      ["entityReactiveDeleteBtn", reactiveDelete],
+    ].forEach(function (pair) {
+      var btn = byId(pair[0]);
+      if (btn) {
+        btn.addEventListener("click", pair[1]);
+      }
+    });
     bindTagAutocomplete(byId("entityTags"));
     var tabsBar = byId("entityTabs");
     if (tabsBar) {
@@ -2637,12 +2956,23 @@
       if (event.key !== "Escape") {
         return;
       }
+      // 라이트박스가 열려 있으면 모달 Escape 를 무시한다.
+      if (window.MediaLightbox && window.MediaLightbox.isOpen && window.MediaLightbox.isOpen()) {
+        return;
+      }
+      var closed = false;
       if (!byId("entityModal").classList.contains("hidden")) {
         closeEntity();
+        closed = true;
       } else if (!byId("colSelectModal").classList.contains("hidden")) {
         closeColumns();
+        closed = true;
       } else if (!byId("siteKeysModal").classList.contains("hidden")) {
         closeSiteKeys();
+        closed = true;
+      }
+      if (closed) {
+        event.stopPropagation();
       }
     });
     var entityModal = byId("entityModal");

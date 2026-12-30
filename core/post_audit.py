@@ -1,4 +1,4 @@
-"""과거 재조회 감사 — 원격 소실(삭제된 게시물) 감지와 [DELETED] 격리.
+"""과거 재조회 감사 — 원격 소실(삭제된 게시물) 감지와 [RESCUED] 격리.
 
 수집(`gallery-dl` 실행)과 **같은 사이트·같은 계정·같은 프록시**를 쓰되, 파일을
 내려받지 않고 목록만 조회한다(`gallery-dl -J`). 그래서 감사 1회는 사이트 요청
@@ -23,7 +23,7 @@
 ## 판정
 
 - 목록에서 사라짐 1회 → ``suspect``
-- 2회 연속(또는 verify 에서 확인) → ``gone`` + [DELETED] 격리(하드링크) + 알림
+- 2회 연속(또는 verify 에서 확인) → ``gone`` + [RESCUED] 격리(하드링크) + 알림
 - 다시 나타남 → ``restored`` (행은 이력으로 남긴다)
 
 ``gone`` 은 "삭제"가 아니라 **"원격 목록에서 사라짐"** 이다. 비공개·밴·태그 이탈을
@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 from datetime import datetime, timedelta
 
@@ -53,9 +54,9 @@ from . import (
 from .database import get_session
 
 #: 격리 폴더 이름. 저장소 루트(``[HVST]``)의 **형제**에 루트와 같은 폴더 구조로 만든다
-#: (``<루트의 부모>/[DELETED]/<루트 기준 상대경로>/...``). 하드링크는 같은 볼륨에서만
+#: (``<루트의 부모>/[RESCUED]/<루트 기준 상대경로>/...``). 하드링크는 같은 볼륨에서만
 #: 되므로 루트가 소스와 같은 볼륨일 때만 성립한다.
-DELETED_DIRNAME = "[DELETED]"
+RESCUED_DIRNAME = "[RESCUED]"
 
 HEAD_INTERVAL_MINUTES = 24 * 60
 SWEEP_INTERVAL_MINUTES = 6 * 60
@@ -113,6 +114,82 @@ CLEANUP_LABELS = {
 
 #: 검증 수단이 없어 의심 건으로 쌓지 않은 행의 ``reason`` 접두사.
 UNVERIFIABLE_PREFIX = "검증 불가: "
+
+#: 단건 확인이 실패했을 때 **게시물이 없다**고 확정할 수 있는 오류 문구. gallery-dl 은
+#: 없는 글을 `ok: False` + 오류 줄로 돌려주므로, 실패를 전부 "판정 불가"로 넘기면 사라진
+#: 글이 `suspect` 에만 쌓여 `gone` 승격이 영원히 일어나지 않는다.
+_ABSENT_ERROR_PATTERNS = (
+    "404",
+    "not found",
+    "http error 404",
+    "deleted",
+    "suspended",
+    "does not exist",
+    "no longer available",
+    "unavailable",
+    "removed",
+    "status 404",
+    "no status found",
+    "tweet not found",
+    "work has been deleted",
+)
+
+#: 없음 판정을 뒤집는 문구. 인증·네트워크·서버 문제로 실패한 것은 글이 없어진 증거가
+#: 아니다. 여기 걸리면 `None`(판정 불가)으로 남겨 다음 패스에서 다시 본다.
+_INCONCLUSIVE_ERROR_PATTERNS = (
+    "401",
+    "403",
+    "login",
+    "cookie",
+    "connection",
+    "timed out",
+    "timedout",
+    "timeout",
+    "rate limit",
+    "too many requests",
+    "429",
+    "500",
+    "502",
+    "503",
+    "504",
+)
+
+_NUMERIC_PATTERN_RE = re.compile(r"\d+")
+
+
+def _mentions_pattern(text: str, pattern: str) -> bool:
+    """``text`` 안에 ``pattern`` 이 있는가.
+
+    숫자 패턴(`404`)은 앞뒤에 숫자가 붙은 경우(게시물 ID `1403118`)를 세지 않는다.
+    그냥 부분 문자열로 보면 긴 게시물 번호 안의 `404` 때문에 멀쩡한 글을 없음으로
+    확정할 수 있다.
+    """
+    if _NUMERIC_PATTERN_RE.fullmatch(pattern):
+        return re.search(r"(?<!\d)%s(?!\d)" % re.escape(pattern), text) is not None
+    return pattern in text
+
+
+def _error_text(outcome: dict) -> str:
+    """단건 확인 실패의 오류 문구를 하나로 합친다(소문자)."""
+    parts: list[str] = []
+    for entry in outcome.get("errors") or []:
+        if isinstance(entry, dict):
+            parts.append(str(entry.get("message") or ""))
+        else:
+            parts.append(str(entry or ""))
+    return " ".join(part for part in parts if part).lower()
+
+
+def _absent_evidence(outcome: dict) -> bool:
+    """실패 응답이 "게시물이 없다"는 증거인가."""
+    if outcome.get("rate_limited") or outcome.get("timeout"):
+        return False
+    text = _error_text(outcome)
+    if not text:
+        return False
+    if any(_mentions_pattern(text, pattern) for pattern in _INCONCLUSIVE_ERROR_PATTERNS):
+        return False
+    return any(_mentions_pattern(text, pattern) for pattern in _ABSENT_ERROR_PATTERNS)
 
 
 def _now() -> datetime:
@@ -444,8 +521,8 @@ def listing_untrusted(missing: int, local: int) -> bool:
 
 
 # -------------------------------------------------------------------- archiving
-def deleted_root(root_path: str | None) -> str | None:
-    """격리 루트(``[DELETED]``) 경로. 저장소 루트를 모르면 ``None``.
+def rescued_root(root_path: str | None) -> str | None:
+    """격리 루트(``[RESCUED]``) 경로. 저장소 루트를 모르면 ``None``.
 
     루트가 상대 경로면 격리본의 절대 위치를 정할 수 없으므로 폴백도 없다
     (``archive_root`` 는 이 경우 소스 조상 아래로 물러선다).
@@ -453,7 +530,7 @@ def deleted_root(root_path: str | None) -> str | None:
     root = (root_path or "").strip()
     if not root or not utils.is_absolute_path(root):
         return None
-    return os.path.join(os.path.dirname(os.path.normpath(root)), DELETED_DIRNAME)
+    return os.path.join(os.path.dirname(os.path.normpath(root)), RESCUED_DIRNAME)
 
 
 def archive_root(
@@ -462,12 +539,12 @@ def archive_root(
     """격리 폴더 경로. 저장소 루트(``[HVST]``)의 형제에 같은 폴더 구조로 만든다.
 
     ``D:/LAF/[HVST]/[Artist]/_ 3GS/pixiv - x`` 는
-    ``D:/LAF/[DELETED]/[Artist]/_ 3GS/pixiv - x`` 로 간다. 루트를 모르거나(상대 경로)
-    소스가 루트 밖이면 예전처럼 ``save_path/[DELETED]/<소스 폴더명>`` 으로 물러선다.
+    ``D:/LAF/[RESCUED]/[Artist]/_ 3GS/pixiv - x`` 로 간다. 루트를 모르거나(상대 경로)
+    소스가 루트 밖이면 예전처럼 ``save_path/[RESCUED]/<소스 폴더명>`` 으로 물러선다.
     """
     source_dir = os.path.abspath(source_dir or ".")
     root = (root_path or "").strip()
-    base = deleted_root(root)
+    base = rescued_root(root)
     if base is not None:
         root = os.path.normpath(root)
         try:
@@ -477,7 +554,7 @@ def archive_root(
         if rel == os.curdir or (rel != os.pardir and not rel.startswith(os.pardir + os.sep)):
             return os.path.normpath(os.path.join(base, rel))
     fallback = (save_path or "").strip() or os.path.dirname(source_dir)
-    return os.path.join(fallback, DELETED_DIRNAME, os.path.basename(source_dir))
+    return os.path.join(fallback, RESCUED_DIRNAME, os.path.basename(source_dir))
 
 
 def archive_target(
@@ -524,6 +601,64 @@ def hardlink_files(
                 continue
         result["rels"].append(rel)
     return result
+
+
+def archived_rels(source_dir, save_path=None, root_path=None) -> set:
+    """격리 저장소(``[RESCUED]``)에 실제로 남아 있는 소스 기준 상대경로.
+
+    ``hardlink_files`` 는 상대경로를 그대로 옮겨 담으므로 저장소를 훑으면 게시물이
+    가진 모든 파일(멀티 이미지·사이드카)의 상대경로를 얻는다. 행에 남는
+    ``archived_rel`` 은 첫 파일뿐이라 그걸로는 모자란다.
+    """
+    root = archive_root(source_dir, save_path, root_path)
+    if not os.path.isdir(root):
+        return set()
+    rels = set()
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [
+            d for d in dirs if d not in utils.EXCLUDED_DIRNAMES and not d.startswith(".")
+        ]
+        for name in files:
+            path = os.path.join(base, name)
+            rels.add(os.path.normpath(os.path.relpath(path, root)))
+    return rels
+
+
+def hidden_rels(source_dir, source_id, save_path=None, root_path=None) -> set:
+    """대체경로에 내보내지 않을 소스 상대경로 — 원격에서 사라진 게시물의 파일.
+
+    ``[RESCUED]`` 격리는 하드링크라 로컬 파일을 지우지 않는다. 그래서 파일은 원본
+    폴더에 그대로 남고, 하위폴더를 평탄화하는 cmb 에는 격리한 게시물이 계속 보인다.
+    ``gone`` 으로 올린 게시물의 파일만 골라 내보내기에서 뺀다. ``restored``(다시 목록에
+    나타남)로 내려간 행은 다시 내보낸다.
+    """
+    session = get_session()
+    try:
+        rows = session.execute(
+            select(
+                models.PostMissing.post_id,
+                models.PostMissing.media_rel,
+                models.PostMissing.state,
+            ).where(models.PostMissing.source_id == int(source_id))
+        ).all()
+    finally:
+        session.close()
+    gone_ids = {str(post_id or "") for post_id, _rel, state in rows if state == STATE_GONE}
+    gone_ids.discard("")
+    if not gone_ids:
+        return set()
+    rels = {
+        os.path.normpath(str(rel))
+        for _post_id, rel, state in rows
+        if state == STATE_GONE and str(rel or "").strip()
+    }
+    # 색인에 여러 장이 딸린 게시물은 media_rel 하나로 다 못 덮는다. 격리본은 게시물의
+    # 전체 파일을 담고 있으므로, 저장소 쪽 경로를 같은 post_id 로 되짚어 보충한다.
+    for rel in archived_rels(source_dir, save_path, root_path):
+        name = os.path.basename(rel)
+        if str(post_index.parse_filename(name).get("post_id") or "") in gone_ids:
+            rels.add(rel)
+    return rels
 
 
 def archive_sources_for(source_dir: str, abs_path: str) -> list[str]:
@@ -1113,7 +1248,7 @@ def _site_pacing(site) -> tuple | None:
 
 
 def _archive_gone(source: dict, gone_rows: list[dict]) -> list[dict]:
-    """``gone`` 으로 올라간 게시물의 로컬 파일을 [DELETED] 로 격리한다."""
+    """``gone`` 으로 올라간 게시물의 로컬 파일을 [RESCUED] 로 격리한다."""
     source_dir = source.get("download_directory") or ""
     if not gone_rows or not source_dir or not os.path.isdir(source_dir):
         return []
@@ -1145,9 +1280,9 @@ def _notify_gone(source: dict, gone_rows: list[dict], archived: list[dict] | Non
     names = ", ".join(str(row.get("post_id")) for row in gone_rows[:5])
     more = "" if len(gone_rows) <= 5 else " 외 %d건" % (len(gone_rows) - 5)
     if archived:
-        tail = "로컬 파일 %d건을 [DELETED] 로 복제했습니다." % len(archived)
+        tail = "로컬 파일 %d건을 [RESCUED] 로 복제했습니다." % len(archived)
     else:
-        tail = "로컬 파일을 찾지 못해 [DELETED] 복제는 건너뛰었습니다."
+        tail = "로컬 파일을 찾지 못해 [RESCUED] 복제는 건너뛰었습니다."
     try:
         notifier.notify(
             "post_missing",
@@ -1172,7 +1307,10 @@ async def _verify_post(url, profile, site, pacing) -> bool | None:
         total_timeout=180,
     )
     if not outcome.get("ok"):
-        return None
+        # 없는 글은 실패로 오는 것이 정상이다(404·삭제·정지). 여기서 전부 "판정 불가"로
+        # 돌려주면 사라진 글이 suspect 에만 남고 gone 승격이 한 번도 일어나지 않는다.
+        # 반대로 429·타임아웃·인증 실패는 없음의 증거가 아니므로 None 으로 남긴다.
+        return False if _absent_evidence(outcome) else None
     return bool(parse_listing(outcome.get("payload")))
 
 
@@ -1262,6 +1400,18 @@ async def run_source(source_id: int, *, trigger: str = "scheduler") -> dict:
         }
 
     profile = await asyncio.to_thread(_acquire_profile, source)
+    if not profile and (
+        source.get("effective_profile_id") or source.get("effective_profile_group_id")
+    ):
+        # 계정이 지정된 소스는 그 계정으로만 감사한다. 프로파일이 쿨다운·잠금이면 익명
+        # 요청으로 대신 나가지 않고 다음 틱으로 미룬다. 수집이 계정을 쓰는 이유(로그인
+        # 필요·차단 회피)를 감사만 건너뛰면, 감사 트래픽이 수집을 막는 원인이 된다.
+        return {
+            "source_id": int(source_id),
+            "status": "deferred",
+            "reason": "profile_unavailable",
+            "pass": plan["pass"],
+        }
     # 계정 없이 도는 소스도 감사한다. 수집이 gallery-dl 설정 크레덴셜로 익명 실행되는
     # 것과 같은 조건이고, 예산은 프로파일 윈도우 대신 이그레스 여유에서 잡는다.
     # (예전에는 여기서 전부 defer 되어 유효 프로파일이 없는 50개 소스가 감사되지 않았다.)
@@ -1408,8 +1558,10 @@ async def run_source(source_id: int, *, trigger: str = "scheduler") -> dict:
     )
 
     # verify: 의심 건을 단건 조회로 확정한다(예산이 남을 때만, 최대 VERIFY_LIMIT).
+    # 이번 패스에 새로 잡힌 건이 없어도 계속 돈다. 예전 조건(신규 suspect·승격이 있을
+    # 때만)은 이미 쌓여 있던 미검증 suspect 를 영영 그대로 두었다(실측 4,658건 고착).
     verified_gone: list[int] = []
-    if updated["new_suspect"] or updated["promoted"]:
+    if not untrusted:
         suspects = await asyncio.to_thread(_suspects_for_verify, site, source.get("id"), VERIFY_LIMIT)
         for row in suspects:
             present = await _verify_post(row.get("post_url"), profile, site, pacing)

@@ -5,9 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Posts · LAFhvst</title>
   <link rel="icon" href="data:,">
+  <meta name="theme-color" content="#000000">
   <script>/* 테마 FOUC 방지: 첫 페인트 전에 data-theme 적용 (js/theme.js 참조) */try{var __lafTheme=localStorage.getItem("lafhvst-theme");if(__lafTheme){document.documentElement.setAttribute("data-theme",__lafTheme);}}catch(e){}</script>
-  <link rel="stylesheet" href="css/style.css?v=124">
-  <link rel="stylesheet" href="css/themes.css?v=85">
+  <link rel="stylesheet" href="css/style.css?v=131">
+  <link rel="stylesheet" href="css/themes.css?v=87">
 </head>
 <body>
   <!-- 글 본문·댓글 뷰어는 목록을 훑는 동안 다른 화면을 함께 봐야 해서 메인 탭이 아니라
@@ -25,7 +26,8 @@
     </header>
     <div class="posts-toolbar">
       <select id="postsSourceSelect" class="folder-move-select" title="아이템" aria-label="아이템"></select>
-      <input id="postsSearchInput" class="search-input" type="text" placeholder="제목·본문·댓글 검색">
+      <input id="postsSearchInput" class="search-input" type="search" autocomplete="off"
+             aria-label="글 검색" placeholder="제목·본문·댓글 검색">
       <button id="postsRefreshBtn" class="btn icon-btn" type="button" title="새로고침" aria-label="새로고침">↻</button>
       <span id="postsCount" class="posts-count" role="status" aria-live="polite"></span>
     </div>
@@ -60,14 +62,14 @@
   </div>
 
   <script src="js/e2e.js?v=84"></script>
-  <script src="js/theme.js?v=85"></script>
+  <script src="js/theme.js?v=86"></script>
   <!-- 기기 토큰(Bearer)·E2E 봉투·미디어 blob 로딩을 담당하는 공용 클라이언트. -->
-  <script src="js/api.js?v=104"></script>
-  <script src="js/toast.js?v=1"></script>
+  <script src="js/api.js?v=107"></script>
+  <script src="js/toast.js?v=2"></script>
   <!-- 사이트 아이콘(siteChipHtml)과 확대 뷰(MediaLightbox)를 함께 쓰려고 db.js 를 싣는다.
        이 문서는 DBExplorer.init 을 부르지 않으므로 탐색기 상태는 만들지 않는다. -->
-  <script src="js/db.js?v=122"></script>
-  <script src="js/posts.js?v=5"></script>
+  <script src="js/db.js?v=128"></script>
+  <script src="js/posts.js?v=6"></script>
   <script>
     // 독립 문서라 app.js 의 ModuleBoot 가 없다 — 여기서 직접 깨운다.
     document.addEventListener("DOMContentLoaded", function () {

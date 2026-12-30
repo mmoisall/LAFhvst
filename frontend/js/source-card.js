@@ -15,7 +15,8 @@
     images: [],
     loading: null,
     bound: false,
-    pageTitle: null
+    pageTitle: null,
+    previousFocus: null
   };
 
   function byId(id) {
@@ -29,6 +30,12 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
+  }
+
+  // Only http(s) links become anchors — a source's url is external data.
+  function safeUrl(value) {
+    var url = String(value || "").trim();
+    return /^https?:\/\//i.test(url) ? url : "";
   }
 
   function siteChip(site, url) {
@@ -200,7 +207,7 @@
     if (!foot) {
       return;
     }
-    var url = openUrl(source);
+    var url = safeUrl(openUrl(source));
     var link = url
       ? '<a class="btn primary" href="' + esc(url) + '" target="_blank" rel="noopener"' +
         ' title="' + esc(url) + '">원본 열기 ↗</a>'
@@ -301,12 +308,24 @@
     return state.loading;
   }
 
+  var FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
   function show() {
     var modal = byId(MODAL_ID);
     if (!modal) {
       return;
     }
+    state.previousFocus = document.activeElement;
     modal.classList.remove("hidden");
+    var items = typeof modal.querySelectorAll === "function"
+      ? modal.querySelectorAll(FOCUSABLE_SELECTOR)
+      : [];
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].offsetParent !== null || items[i] === document.activeElement) {
+        items[i].focus();
+        break;
+      }
+    }
   }
 
   function close() {
@@ -321,6 +340,10 @@
     state.id = null;
     state.source = null;
     state.images = [];
+    if (state.previousFocus && state.previousFocus.isConnected && state.previousFocus.focus) {
+      state.previousFocus.focus();
+    }
+    state.previousFocus = null;
   }
 
   function open(sourceId) {
@@ -370,7 +393,9 @@
       return;
     }
     if (name === "reveal") {
-      if (window.RemoteMode && window.RemoteMode.blockLocalOnly()) {
+      if (window.RemoteMode && (window.RemoteMode.handleReveal
+        ? window.RemoteMode.handleReveal("source", source.id)
+        : window.RemoteMode.blockLocalOnly())) {
         return;
       }
       window.API.revealSource(source.id).then(function () {
@@ -404,11 +429,15 @@
       return;
     }
     state.bound = true;
-    modal.addEventListener("click", function (event) {
+    // 배경 클릭은 mousedown으로 분리 — 드래그 후 모달 밖에서 mouseup이 나면
+    // click 이벤트가 modal 타겟으로 오지 않아 오작동으로 닫히는 것을 막는다.
+    modal.addEventListener("mousedown", function (event) {
       if (event.target === modal) {
         close();
         return;
       }
+    });
+    modal.addEventListener("click", function (event) {
       var thumb = event.target.closest ? event.target.closest("[data-card-image]") : null;
       if (thumb) {
         event.preventDefault();
@@ -426,6 +455,11 @@
       if (event.key !== "Escape" || !state.id) {
         return;
       }
+      // 라이트박스가 열려 있으면 이 카드의 Escape 는 무시한다.
+      if (window.MediaLightbox && window.MediaLightbox.isOpen && window.MediaLightbox.isOpen()) {
+        return;
+      }
+      event.stopPropagation();
       close();
     }, true);
   }

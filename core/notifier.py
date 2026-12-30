@@ -9,12 +9,14 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections import deque
 from datetime import datetime, timezone
 
@@ -35,6 +37,8 @@ EVENT_TOGGLES: dict[str, tuple[str, bool]] = {
 
 #: 웹훅 요청 타임아웃(초)
 TIMEOUT_SEC = 10
+#: 파일 첨부(multipart) 업로드 타임아웃(초)
+UPLOAD_TIMEOUT_SEC = 30
 
 #: 최근 알림 기록 보관 개수
 RECENT_LIMIT = 50
@@ -241,12 +245,32 @@ def _compose_text(title: str, message: str) -> str:
     return title or message
 
 
+def _ip_literal_blocked(host: str) -> bool:
+    """IP 리터럴 호스트가 클라우드 메타데이터/링크로컬 대역이면 True.
+
+    `169.254.0.0/16`(메타데이터 서비스)·`fe80::/10`·`0.0.0.0`·`::` 를 차단한다.
+    `127.0.0.1` 로컬 웹훅은 로컬 수신기 테스트와 로컬 알림 서버를 위해 허용한다.
+    """
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_unspecified or ip.is_link_local
+
+
 def _valid_url(url: str) -> bool:
     try:
         parts = urllib.parse.urlsplit(url)
     except Exception:
         return False
-    return parts.scheme in ("http", "https") and bool(parts.netloc)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return False
+    host = (parts.hostname or "").strip()
+    if not host:
+        return False
+    if _ip_literal_blocked(host):
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -295,7 +319,13 @@ def payload_for(
 # ---------------------------------------------------------------------------
 
 
-def _post(url: str, body: bytes, content_type: str) -> tuple[int | None, str | None]:
+def _post(
+    url: str,
+    body: bytes,
+    content_type: str,
+    *,
+    timeout: int = TIMEOUT_SEC,
+) -> tuple[int | None, str | None]:
     """POST 1회. (status, error) 반환. HTTP 오류는 status 로, 그 외는 error 문자열로.
 
     재시도하지 않는다: 응답을 받기 전 끊긴 경우에도 수신 측이 이미 처리했을 수 있어
@@ -303,15 +333,131 @@ def _post(url: str, body: bytes, content_type: str) -> tuple[int | None, str | N
     예외를 던지지 않는다.
     """
     try:
+        parts = urllib.parse.urlsplit(str(url or "").strip())
+    except Exception:
+        return None, "invalid-url"
+    if parts.scheme not in ("http", "https") or _ip_literal_blocked(parts.hostname or ""):
+        # 메타데이터 대역(169.254.0.0/16 등)으로의 SSRF 는 전송 단계에서도 차단한다.
+        return None, "blocked-url"
+    try:
         request = urllib.request.Request(url, data=body, method="POST")
         request.add_header("Content-Type", content_type)
         request.add_header("User-Agent", f"LAFhvst/{_app_version()}")
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SEC) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return int(getattr(response, "status", 0) or 0), None
     except urllib.error.HTTPError as exc:
         return int(exc.code), None
     except Exception as exc:  # 연결 실패/URL 오류/타임아웃 등
         return None, f"{type(exc).__name__}: {exc}"
+
+
+def encode_multipart_form(
+    payload_json: dict,
+    files: list[tuple[str, bytes, str]],
+) -> tuple[bytes, str]:
+    """Encode a Discord webhook multipart/form-data body using stdlib only.
+
+    ``files`` is a sequence of ``(filename, data_bytes, content_type)`` tuples.
+    Returns ``(body_bytes, content_type_header)``.
+    """
+    boundary = f"----LAFhvstBoundary{uuid.uuid4().hex}"
+    chunks: list[bytes] = []
+
+    json_bytes = json.dumps(payload_json, ensure_ascii=False).encode("utf-8")
+    chunks.append(
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="payload_json"\r\n'
+            f"Content-Type: application/json; charset=utf-8\r\n"
+            f"\r\n"
+        ).encode("utf-8")
+    )
+    chunks.append(json_bytes)
+    chunks.append(b"\r\n")
+
+    for idx, (filename, data, mime) in enumerate(files):
+        safe_name = str(filename or f"file_{idx}").replace('"', "_").replace("\r", "").replace("\n", "")
+        safe_mime = str(mime or "application/octet-stream").replace("\r", "").replace("\n", "")
+        chunks.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="files[{idx}]"; filename="{safe_name}"\r\n'
+                f"Content-Type: {safe_mime}\r\n"
+                f"\r\n"
+            ).encode("utf-8")
+        )
+        chunks.append(bytes(data))
+        chunks.append(b"\r\n")
+
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def post_discord_multipart(
+    url: str,
+    payload_json: dict,
+    files: list[tuple[str, bytes, str]] | None = None,
+    *,
+    title: str = "LAFhvst 수집 현황 보고",
+    message: str = "",
+) -> dict:
+    """Send a Discord webhook payload with optional file attachments.
+
+    Records the outcome in ``recent`` under ``event='report'``. Never raises.
+    """
+    clean_url = str(url or "").strip()
+    if not clean_url:
+        return _record(
+            event="report",
+            title=title,
+            message=message,
+            source_id=None,
+            profile_id=None,
+            result={"ok": False, "skipped": None, "status": None, "error": "no-url"},
+            local=False,
+        )
+    if not _valid_url(clean_url):
+        return _record(
+            event="report",
+            title=title,
+            message=message,
+            source_id=None,
+            profile_id=None,
+            result={"ok": False, "skipped": None, "status": None, "error": "invalid-url"},
+            local=False,
+        )
+
+    attached = list(files or [])
+    if attached:
+        body, content_type = encode_multipart_form(payload_json, attached)
+        timeout = UPLOAD_TIMEOUT_SEC
+    else:
+        body = json.dumps(payload_json, ensure_ascii=False).encode("utf-8")
+        content_type = "application/json"
+        timeout = TIMEOUT_SEC
+
+    result: dict = {"ok": False, "skipped": None, "status": None, "error": None}
+    status_code, error = _post(clean_url, body, content_type, timeout=timeout)
+    if error is not None:
+        result["error"] = error
+        _log_warn(f"report 웹훅 전송 실패(discord): {error}")
+    else:
+        result["status"] = status_code
+        if status_code is not None and 200 <= status_code < 300:
+            result["ok"] = True
+        else:
+            result["error"] = f"http-{status_code}"
+            _log_warn(f"report 웹훅 HTTP {status_code}(discord)")
+
+    return _record(
+        event="report",
+        title=title,
+        message=message,
+        source_id=None,
+        profile_id=None,
+        result=result,
+        local=False,
+    )
 
 
 def _dispatch(url: str, preset: str, *, event: str, title: str, message: str,

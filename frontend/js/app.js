@@ -104,7 +104,36 @@
       if (notifyInterval && settings.notifyMinIntervalSec != null) {
         notifyInterval.value = settings.notifyMinIntervalSec;
       }
+      var drEnabled = document.getElementById("discordReportEnabledToggle");
+      if (drEnabled) {
+        drEnabled.checked = settings.discordReportEnabled === true;
+      }
+      var drUrl = document.getElementById("discordReportWebhookUrlInput");
+      if (drUrl && settings.discordReportWebhookUrl !== undefined) {
+        drUrl.value = settings.discordReportWebhookUrl || "";
+      }
+      var drInterval = document.getElementById("discordReportIntervalInput");
+      if (drInterval && settings.discordReportIntervalMinutes != null) {
+        drInterval.value = settings.discordReportIntervalMinutes;
+      }
+      var drIncludeRescued = document.getElementById("discordReportIncludeRescuedToggle");
+      if (drIncludeRescued) {
+        drIncludeRescued.checked = settings.discordReportIncludeRescued !== false;
+      }
+      var drMaxRescued = document.getElementById("discordReportMaxRescuedInput");
+      if (drMaxRescued && settings.discordReportMaxRescuedImages != null) {
+        drMaxRescued.value = settings.discordReportMaxRescuedImages;
+      }
+      var drSpoiler = document.getElementById("discordReportSpoilerToggle");
+      if (drSpoiler) {
+        drSpoiler.checked = settings.discordReportSpoiler !== false;
+      }
+      var drSkipEmpty = document.getElementById("discordReportSkipEmptyToggle");
+      if (drSkipEmpty) {
+        drSkipEmpty.checked = settings.discordReportSkipEmpty === true;
+      }
       refreshNotifyStatus();
+      refreshDiscordReportStatus();
       var browserChannel = document.getElementById("browserChannelSelect");
       if (browserChannel && settings.browserChannel) {
         browserChannel.value = settings.browserChannel;
@@ -469,7 +498,28 @@
         : true,
       notifyMinIntervalSec: document.getElementById("notifyMinIntervalInput")
         ? (parseInt(document.getElementById("notifyMinIntervalInput").value, 10) || 0)
-        : 60
+        : 60,
+      discordReportEnabled: document.getElementById("discordReportEnabledToggle")
+        ? document.getElementById("discordReportEnabledToggle").checked
+        : false,
+      discordReportWebhookUrl: document.getElementById("discordReportWebhookUrlInput")
+        ? document.getElementById("discordReportWebhookUrlInput").value.trim()
+        : "",
+      discordReportIntervalMinutes: document.getElementById("discordReportIntervalInput")
+        ? (parseInt(document.getElementById("discordReportIntervalInput").value, 10) || 60)
+        : 60,
+      discordReportIncludeRescued: document.getElementById("discordReportIncludeRescuedToggle")
+        ? document.getElementById("discordReportIncludeRescuedToggle").checked
+        : true,
+      discordReportMaxRescuedImages: document.getElementById("discordReportMaxRescuedInput")
+        ? (parseInt(document.getElementById("discordReportMaxRescuedInput").value, 10) || 0)
+        : 4,
+      discordReportSpoiler: document.getElementById("discordReportSpoilerToggle")
+        ? document.getElementById("discordReportSpoilerToggle").checked
+        : true,
+      discordReportSkipEmpty: document.getElementById("discordReportSkipEmptyToggle")
+        ? document.getElementById("discordReportSkipEmptyToggle").checked
+        : false
     };
   }
 
@@ -689,6 +739,42 @@
     });
   }
 
+  function refreshDiscordReportStatus() {
+    var el = document.getElementById("discordReportStateText");
+    if (!el || !window.API.notifyReportStatus) {
+      return;
+    }
+    window.API.notifyReportStatus().then(function (status) {
+      if (!status) {
+        el.textContent = "정기 보고 상태를 불러오지 못했습니다.";
+        return;
+      }
+      if (!status.enabled) {
+        el.textContent = "정기 보고 꺼짐" +
+          (status.last_at ? (" · 마지막 보고 " + fmtDateTime(status.last_at)) : "");
+        return;
+      }
+      if (!status.webhook_configured) {
+        el.textContent = "정기 보고 켜짐 · 웹훅 URL이 설정되지 않았습니다.";
+        return;
+      }
+      var parts = [
+        "정기 보고 켜짐",
+        "주기 " + (status.interval_minutes || 60) + "분",
+        "대상 " + (status.url_host || "-") + (status.using_fallback_url ? " (기본 Discord 웹훅)" : "")
+      ];
+      if (status.last_at) {
+        parts.push("마지막 " + fmtDateTime(status.last_at));
+      }
+      if (status.next_at) {
+        parts.push("다음 " + fmtDateTime(status.next_at));
+      }
+      el.textContent = parts.join(" · ");
+    }).catch(function () {
+      el.textContent = "정기 보고 상태를 불러오지 못했습니다.";
+    });
+  }
+
   function escapeHtml(value) {
     return String(value === null || value === undefined ? "" : value)
       .replace(/&/g, "&amp;")
@@ -696,6 +782,12 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
+  }
+
+  // Only http(s) links become anchors — a source's url is external data.
+  function safeUrl(value) {
+    var url = String(value || "").trim();
+    return /^https?:\/\//i.test(url) ? url : "";
   }
 
   // 사이트 이름 앞의 아이콘. 마크업은 db.js 칩 렌더러 하나만 쓴다.
@@ -726,6 +818,9 @@
     }
     if (event === "test") {
       return "테스트";
+    }
+    if (event === "report") {
+      return "정기 보고";
     }
     return event || "알림";
   }
@@ -859,7 +954,7 @@
 
   function sourceStatusOpenButtons(item) {
     var id = escapeHtml(item.id);
-    var url = sourceStatusUrl(item);
+    var url = safeUrl(sourceStatusUrl(item));
     // 링크는 앵커로 둔다(가운데 클릭·새 창 열기가 앱 자체 처리 경로를 그대로 탄다).
     var link = url
       ? '<a class="btn btn-sm" href="' + escapeHtml(url) + '" target="_blank" rel="noopener" ' +
@@ -929,6 +1024,40 @@
     }
   }
 
+  function sourceStatusThumbHtml(item) {
+    var id = item && item.id;
+    if (!id) {
+      return "";
+    }
+    var src = "/api/sources/" + encodeURIComponent(id) + "/thumbnail";
+    return '<img class="source-status-thumb" data-media-path="' + escapeHtml(src) +
+      '" alt="" decoding="async">';
+  }
+
+  function attachStatusThumbs(container) {
+    if (!container) {
+      return;
+    }
+    var imgs = container.querySelectorAll("img.source-status-thumb");
+    Array.prototype.forEach.call(imgs, function (img) {
+      img.addEventListener("load", function () {
+        img.classList.add("is-loaded");
+      }, { once: true });
+      img.addEventListener("error", function () {
+        img.classList.remove("is-loaded");
+        img.remove();
+      }, { once: true });
+    });
+    if (window.API && window.API.attachImages) {
+      window.API.attachImages(container);
+    }
+    Array.prototype.forEach.call(imgs, function (img) {
+      if (img.complete && img.naturalWidth > 0) {
+        img.classList.add("is-loaded");
+      }
+    });
+  }
+
   // 행 하나를 그린다. 확인필요/확인완료는 같은 모양이되 동작 버튼 묶음만 다르다
   // (자리 이동 비용을 줄이려고 순서는 링크 → DB 위치 → 폴더 열기로 고정).
   function sourceStatusRow(item, confirmed) {
@@ -944,11 +1073,13 @@
       meta.push(fmtDateTime(item.confirmed_at) + " 확인");
     }
     return '<div class="trash-row">' +
-      '<div class="trash-main">' +
+      '<div class="trash-main has-thumb">' +
+      sourceStatusThumbHtml(item) +
+      '<div class="source-status-info">' +
       "<b>" + siteIcon(item.site) + escapeHtml(sourceStatusHeadline(item)) + "</b>" +
       '<span class="trash-meta">' + escapeHtml(meta.join(" · ")) + "</span>" +
       sourceStatusFolderLine(item) +
-      "</div>" +
+      "</div></div>" +
       '<div class="trash-actions">' +
       sourceStatusOpenButtons(item) +
       (confirmed ? sourceStatusConfirmedButtons(item) : sourceStatusConfirmButton(item)) +
@@ -978,10 +1109,12 @@
     list.innerHTML = need.map(function (item) {
       return sourceStatusRow(item, false);
     }).join("");
+    attachStatusThumbs(list);
     if (confirmedList) {
       confirmedList.innerHTML = done.map(function (item) {
         return sourceStatusRow(item, true);
       }).join("");
+      attachStatusThumbs(confirmedList);
     }
     if (confirmedCount) {
       confirmedCount.textContent = String(done.length);
@@ -1024,6 +1157,17 @@
     });
   }
 
+  function syncQuickAndHome() {
+    if (quickStatusOpen) {
+      refreshQuickStatusModal();
+    }
+    if (window.Home && window.Home.refreshLive) {
+      window.Home.refreshLive();
+    } else if (window.Home && window.Home.refresh) {
+      window.Home.refresh();
+    }
+  }
+
   function applySourceStatus(select) {
     var sourceId = select.getAttribute("data-source-status-id");
     var value = select.value;
@@ -1038,6 +1182,7 @@
       if (window.DBExplorer && window.DBExplorer.refresh) {
         window.DBExplorer.refresh();
       }
+      syncQuickAndHome();
     }).catch(function (error) {
       select.disabled = false;
       Toast.show(error.message || "상태를 바꾸지 못했습니다.", "error");
@@ -1049,8 +1194,10 @@
     if (!sourceId) {
       return;
     }
-    // 탐색기 열기는 로컬(loopback) 전용이라 원격 기기에서는 403 이다. 부르기 전에 막는다.
-    if (window.RemoteMode && window.RemoteMode.blockLocalOnly()) {
+    // 탐색기 열기는 로컬(loopback) 전용이다. 원격 Android 는 LAF 갤러리 딥링크로 넘긴다.
+    if (window.RemoteMode && (window.RemoteMode.handleReveal
+      ? window.RemoteMode.handleReveal("source", sourceId)
+      : window.RemoteMode.blockLocalOnly())) {
       return;
     }
     var restore = function () {
@@ -1081,6 +1228,7 @@
       if (window.DBExplorer && window.DBExplorer.refresh) {
         window.DBExplorer.refresh();
       }
+      syncQuickAndHome();
     }).catch(function (error) {
       button.disabled = false;
       Toast.show(error.message || "확인완료로 옮기지 못했습니다.", "error");
@@ -1099,6 +1247,7 @@
       if (window.DBExplorer && window.DBExplorer.refresh) {
         window.DBExplorer.refresh();
       }
+      syncQuickAndHome();
     }).catch(function (error) {
       button.disabled = false;
       Toast.show(error.message || "되돌리지 못했습니다.", "error");
@@ -1131,6 +1280,7 @@
       if (window.DBExplorer && window.DBExplorer.refresh) {
         window.DBExplorer.refresh();
       }
+      syncQuickAndHome();
     }).catch(function (error) {
       button.disabled = false;
       Toast.show(error.message || "휴지통에 보관하지 못했습니다.", "error");
@@ -1143,6 +1293,9 @@
     if (!sourceId) {
       return;
     }
+    if (quickStatusOpen) {
+      closeQuickStatusModal();
+    }
     if (window.Nav && window.Nav.switchPage) {
       window.Nav.switchPage("db");
     }
@@ -1152,6 +1305,140 @@
     }
     Toast.show("DB 탭에서 이 소스를 찾을 수 없습니다.", "error");
   }
+
+  var quickStatusOpen = false;
+  var quickStatusTab = "need";
+  var quickStatusItems = [];
+
+  function renderQuickStatusModal() {
+    var list = document.getElementById("quickStatusList");
+    var empty = document.getElementById("quickStatusEmpty");
+    var needCount = document.getElementById("quickStatusNeedCount");
+    var doneCount = document.getElementById("quickStatusDoneCount");
+    var tabNeed = document.getElementById("quickStatusTabNeed");
+    var tabDone = document.getElementById("quickStatusTabDone");
+    if (!list) {
+      return;
+    }
+    var need = [];
+    var done = [];
+    (quickStatusItems || []).forEach(function (item) {
+      if (!item) {
+        return;
+      }
+      (item.confirmed_at ? done : need).push(item);
+    });
+    if (needCount) {
+      needCount.textContent = String(need.length);
+    }
+    if (doneCount) {
+      doneCount.textContent = String(done.length);
+    }
+    var showingDone = quickStatusTab === "done";
+    if (tabNeed) {
+      tabNeed.classList.toggle("active", !showingDone);
+      tabNeed.setAttribute("aria-selected", showingDone ? "false" : "true");
+    }
+    if (tabDone) {
+      tabDone.classList.toggle("active", showingDone);
+      tabDone.setAttribute("aria-selected", showingDone ? "true" : "false");
+    }
+    var rows = showingDone ? done : need;
+    list.innerHTML = rows.map(function (item) {
+      return sourceStatusRow(item, showingDone);
+    }).join("");
+    attachStatusThumbs(list);
+    if (empty) {
+      empty.classList.toggle("hidden", rows.length > 0);
+      empty.textContent = showingDone
+        ? "확인완료한 종료·소실 소스가 없습니다."
+        : "미확인 종료·소실 소스가 없습니다.";
+    }
+  }
+
+  function refreshQuickStatusModal() {
+    var list = document.getElementById("quickStatusList");
+    if (!list || !window.API || !window.API.getSources) {
+      return Promise.resolve();
+    }
+    return window.API.getSources().then(function (sources) {
+      quickStatusItems = (sources || []).filter(function (item) {
+        return item && (item.status === "ENDED" || item.status === "DELETED");
+      });
+      renderQuickStatusModal();
+    }).catch(function (error) {
+      Toast.show((error && error.message) || "종료 소스를 불러오지 못했습니다.", "error");
+    });
+  }
+
+  function openQuickStatusModal(tab) {
+    var modal = document.getElementById("sourceStatusQuickModal");
+    if (!modal) {
+      return;
+    }
+    if (tab === "done" || tab === "need") {
+      quickStatusTab = tab;
+    }
+    quickStatusOpen = true;
+    modal.classList.remove("hidden");
+    refreshQuickStatusModal();
+  }
+
+  function closeQuickStatusModal() {
+    var modal = document.getElementById("sourceStatusQuickModal");
+    quickStatusOpen = false;
+    if (modal) {
+      modal.classList.add("hidden");
+    }
+  }
+
+  function bindQuickStatusModal() {
+    var modal = document.getElementById("sourceStatusQuickModal");
+    var list = document.getElementById("quickStatusList");
+    var closeBtn = document.getElementById("quickStatusCloseBtn");
+    var refreshBtn = document.getElementById("quickStatusRefreshBtn");
+    var tabNeed = document.getElementById("quickStatusTabNeed");
+    var tabDone = document.getElementById("quickStatusTabDone");
+    if (list) {
+      bindStatusRowEvents(list);
+    }
+    if (closeBtn) {
+      closeBtn.addEventListener("click", closeQuickStatusModal);
+    }
+    if (refreshBtn) {
+      refreshBtn.addEventListener("click", refreshQuickStatusModal);
+    }
+    if (tabNeed) {
+      tabNeed.addEventListener("click", function () {
+        quickStatusTab = "need";
+        renderQuickStatusModal();
+      });
+    }
+    if (tabDone) {
+      tabDone.addEventListener("click", function () {
+        quickStatusTab = "done";
+        renderQuickStatusModal();
+      });
+    }
+    if (modal) {
+      modal.addEventListener("click", function (event) {
+        if (event.target === modal) {
+          closeQuickStatusModal();
+        }
+      });
+    }
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && quickStatusOpen) {
+        closeQuickStatusModal();
+      }
+    });
+  }
+
+  window.SourceStatusModal = {
+    open: openQuickStatusModal,
+    close: closeQuickStatusModal,
+    refresh: refreshQuickStatusModal
+  };
 
   function bindSourceStatusTools() {
     var toggle = document.getElementById("sourceStatusToggleBtn");
@@ -1248,10 +1535,43 @@
         });
       });
     }
+    var reportBtn = document.getElementById("discordReportSendBtn");
+    var reportResult = document.getElementById("discordReportSendResult");
+    if (reportBtn) {
+      reportBtn.addEventListener("click", function () {
+        reportBtn.disabled = true;
+        if (reportResult) {
+          reportResult.textContent = "보고서 생성 및 전송 중…";
+        }
+        window.API.notifyReportSend().then(function (payload) {
+          refreshNotifyRecent();
+          refreshDiscordReportStatus();
+          if (!reportResult) {
+            return;
+          }
+          if (payload && payload.ok) {
+            var att = payload.attached_count ? (", 구조 짤 " + payload.attached_count + "건 첨부") : "";
+            reportResult.textContent = "전송했습니다 (HTTP " + payload.status + att + ").";
+          } else if (payload && payload.error === "no-url") {
+            reportResult.textContent = "Discord 웹훅 URL이 설정되지 않았습니다.";
+          } else {
+            reportResult.textContent = "실패: " +
+              ((payload && (payload.error || payload.skipped)) || "unknown");
+          }
+        }).catch(function (error) {
+          if (reportResult) {
+            reportResult.textContent = "실패: " + (error.message || "");
+          }
+        }).then(function () {
+          reportBtn.disabled = false;
+        });
+      });
+    }
     var form = document.getElementById("settingsForm");
     if (form) {
       form.addEventListener("submit", function () {
         window.setTimeout(refreshNotifyStatus, 400);
+        window.setTimeout(refreshDiscordReportStatus, 400);
       });
     }
   }
@@ -1369,6 +1689,7 @@
     bindConfigTools();
     bindNotifyTools();
     bindSourceStatusTools();
+    bindQuickStatusModal();
     loadSettings();
   }
 

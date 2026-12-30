@@ -12,8 +12,10 @@
 이미지가 아닌 캐시(차단 페이지 등)는 제거 후 다시 받는다.
 """
 
+import ipaddress
 import os
 import re
+import socket
 import time
 import urllib.parse
 import urllib.request
@@ -66,8 +68,28 @@ def cache_dir() -> str:
     return os.path.join(utils.project_root(), "data", FAVICON_DIRNAME)
 
 
+def _is_public_ip(ip_text: str) -> bool:
+    """Return True only for globally routable IP addresses."""
+    try:
+        ip = ipaddress.ip_address(ip_text)
+    except ValueError:
+        return False
+    return ip.is_global and not (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
 def host_of(url: str) -> str | None:
-    """URL 에서 호스트(포트 제외)를 뽑는다. http(s) 가 아니면 None."""
+    """URL 에서 호스트(포트 제외)를 뽑는다. http(s) 가 아니면 None.
+
+    호스트가 IP 리터럴이고 공인 주소가 아니면(None) — 사설/루프백/링크로컬 IP 로의
+    파비콘 요청(SSRF)을 호스트 단계에서 차단한다. 도메인 문자열은 DNS 조회 없이 통과한다.
+    """
     try:
         parts = urllib.parse.urlsplit(str(url or "").strip())
     except ValueError:
@@ -77,7 +99,51 @@ def host_of(url: str) -> str | None:
     host = (parts.hostname or "").strip().lower()
     if not host or "." not in host:
         return None
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass  # 도메인 문자열 — _get 에서 DNS 해석 후 확인한다
+    else:
+        if not _is_public_ip(host):
+            return None
     return host
+
+
+def _is_safe_url(url: str) -> bool:
+    """요청 전에 대상이 공인 IP 로만 해석되는지 확인한다(SSRF 방어).
+
+    IP 리터럴 호스트는 그대로 판정하고, 도메인은 `socket.getaddrinfo` 로 해석된
+    모든 주소가 공인일 때만 True 를 돌려준다(DNS 실패는 fail-closed).
+    """
+    try:
+        parts = urllib.parse.urlsplit(str(url or "").strip())
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return False
+    host = parts.hostname
+    try:
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return False
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass  # 도메인 — 아래에서 DNS 해석해서 확인
+    else:
+        return _is_public_ip(host)
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except (ValueError, IndexError):
+            return False
+        if not _is_public_ip(str(ip)):
+            return False
+    return True
 
 
 def safe_name(host: str) -> str:
@@ -111,6 +177,8 @@ def _pick_ext(content_type: str, url: str) -> str:
 
 def _get(url: str, limit: int = MAX_BYTES) -> tuple[bytes, str, str] | None:
     """(data, content_type, final_url) 또는 None."""
+    if not _is_safe_url(url):
+        return None
     try:
         request = urllib.request.Request(
             url,

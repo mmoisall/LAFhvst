@@ -126,7 +126,53 @@
 // v108: 추천 페이지의 '민감 포함'을 끄면 explicit 등급 게시물을 싣지 않는다. 성인 전용
 //       사이트(e621·inkbunny 등)의 등급 미상 행도 함께 빠지고, 체크 상태는 서버 기본값에
 //       기대지 않고 항상 명시해 보낸다(recommend.js ?v=58).
-var SHELL_CACHE = "lafhvst-shell-v109";
+// v110: 밝은 테마에서 홈 칩·활동 배지·콘솔 배지의 글자가 반투명 배경에 묻히던 것 — 글자색을
+//       테마 토큰(--accent-soft-text 등)으로 돌리고 밝은 테마에 진한 값을 준다
+//       (style.css ?v=125 · themes.css ?v=86).
+// v111: DB 탭 브레드크럼 바 전체가 드롭 영역이 된다 — 조각 사이 여백·구분선 위에 놓아도
+//       가장 가까운 상위 폴더로 이동하고, 드래그 중 대상 조각이 강조된다
+//       (db.js ?v=123 · style.css ?v=126).
+// v112: 아이템 위에 놓기 — 고스트가 자리를 차지해 드롭 시점에 포인터 아래에 끌고 있던 행이
+//       오더라도, 드래그 중 Sortable 이 알려준 형제 행을 대상으로 쓴다. 폴더 행 위에 놓으면
+//       그 폴더로 들어가고, 폴더가 아닌 행 위에 놓으면 아무 일도 하지 않는다(db.js ?v=124).
+// v113: 드롭 대상 = 드래그 중 강조된 폴더 행 하나. 폴더끼리만 이동하고 소스끼리는 무동작이며,
+//       그리드·컴팩트에도 강조를 표시한다. 여러 개를 선택해 끌면 전부 이동한다.
+//       (db.js ?v=125 · style.css ?v=127)
+// v114: 독립 열람 페이지(/browse) 자산을 셸 프리캐시에 추가(browse.html · css/browse.css ·
+//       js/browse.js). 이 자산들은 런타임 첫 fetch 로 SHELL_CACHE 에 들어갈 수 있어,
+//       본문이 바뀌면 버전을 올려 예전 파일을 계속 서빙하지 않게 한다.
+// v115: /browse 소스 편집 딥링크를 pathname 에 맞춰 수정 — /browse/(끝 슬래시)는 ../?source=<id>&edit=1, /browse·/browse.html 은 ./?source=<id>&edit=1 (js/browse.js ?v=4 · browse.html).
+// v116: /browse/(trailing slash) 를 precache browse.html 로 직접 서빙하지 않고 오프라인에서
+//       scopeUrl("browse") 로 302 리다이렉트한다(server 의 /browse/ → ../browse 302 와 짝).
+//       js/browse.js ?v=5 — VIDEO_EXT 에 mkv·avi 추가.
+// v117: Keep E2E envelopes on the shared API mount so relay subpaths do not lose /h/<host>.
+// v118: api.js now forwards direct pairing links (#t=... or ?t=...) on any page to pair.html.
+// v119: /browse 날짜 칸이 올해가 아닌 기록은 연도까지 보여 준다(YYYY.MM.DD) — 오늘 HH:MM, 올해 MM.DD 유지(js/browse.js ?v=6 · browse.html).
+// v120: DB missing badge/state label renamed to "구조" (db.js ?v=126).
+// v121: /browse booru tag panel and episode vertical reader (js/browse.js ?v=7 · css/browse.css ?v=3).
+// v122: /browse list loading indicator and busy button states (js/browse.js ?v=8 · css/browse.css ?v=4).
+// v123: /browse infinite scroll sentinel + Back/Forward-friendly detail hash
+//       #/post/<sourceId>/<postId> (js/browse.js ?v=9 · css/browse.css ?v=5 · browse.html).
+// v124: /browse 다중 사이트 토글 칩 + 통합 피드/그리드(mixed) 전환
+//       (js/browse.js ?v=10 · css/browse.css ?v=6 · browse.html).
+// v125: trash.html·js/trash-page.js 프리캐시 추가, 클린 URL(/posts·/recommend·/trash·/confirmed) 매핑 추가.
+// v126: /browse 넓은 화면비(landscape >= 600px) 스플릿뷰 지원 및 회전 시 스크롤 잠금 동기화
+//       (js/browse.js ?v=12 · css/browse.css ?v=8 · browse.html).
+// v127: /browse 스크롤 다운 시 상단바 숨김, 스크롤 업 시 상단바 복귀
+//       (js/browse.js ?v=13 · css/browse.css ?v=9 · browse.html).
+// v128: /browse 추천(For You)·랜덤 정렬과 세션 시드, «새로 섞기»·«안 본 글» 필터
+//       (js/browse.js ?v=14 · css/browse.css ?v=10 · js/api.js ?v=105 · browse.html).
+// v129: /browse 로컬 좋아요·북마크·숨김 피드백과 취향 필터
+//       (js/browse.js ?v=15 · css/browse.css ?v=11 · js/api.js ?v=106 · browse.html).
+// v130: /browse 상단바 재노출 시 --br-topbar-offset 으로 스플릿뷰 상세·태그 패널 가림 방지
+//       (js/browse.js ?v=16 · css/browse.css ?v=12 · browse.html).
+// v131: /browse 플로팅 상단바를 추천탭 스타일(투명 판 + 플로팅 알약·컨트롤)로 변경
+//       (css/browse.css ?v=13 · browse.html).
+// v132: 종료·소실 소스 빠른 처리 동선(홈 배너 + 빠른 처리 모달 + DB 빠른 필터 + confirmed 탭/일괄/단축키)
+//       (style.css ?v=132 · db.js ?v=127 · home.js ?v=131 · app.js ?v=105).
+// v135: 원격 Android 브라우저에서 '폴더 열기' 시 LAF 갤러리 네트워크 딥링크로 열기
+//       (api.js ?v=107 · remote.js ?v=86 · db.js ?v=128 · app.js ?v=108 · source-card.js ?v=4 · confirmed-page.js ?v=5).
+var SHELL_CACHE = "lafhvst-shell-v135";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;
@@ -167,10 +213,13 @@ var SHELL_ASSETS = [
   "pair.html",
   "posts.html",
   "confirmed.html",
+  "browse.html",
   "recommend.html",
+  "trash.html",
   "css/style.css",
   "css/themes.css",
   "css/recommend.css",
+  "css/browse.css",
   "js/vendor/Sortable.min.js",
   "js/api.js",
   "js/e2e.js",
@@ -189,6 +238,7 @@ var SHELL_ASSETS = [
   "js/modals.js",
   "js/db.js",
   "js/posts.js",
+  "js/browse.js",
   "js/confirmed-page.js",
   "js/console.js",
   "js/artists.js",
@@ -197,6 +247,7 @@ var SHELL_ASSETS = [
   "js/watcher.js",
   "js/logs.js",
   "js/trash.js",
+  "js/trash-page.js",
   "js/source-card.js",
   "js/home.js",
   "js/update.js",
@@ -288,12 +339,68 @@ function cacheFirstImage(request) {
   });
 }
 
+// Clean URLs do not have their own cache entry: `/browse` is served from the
+// precached browse.html. Keep the lookup scope-relative so relay `/h/<host>/` mounts
+// resolve to the same deployment, and leave every other page's fallback unchanged.
+// `/browse/` (trailing slash) is deliberately NOT mapped: the server answers it with
+// a 302 to `../browse`, and serving browse.html under the `/browse/` URL would make
+// relative deep links (./?source=...) resolve inside /browse/ and break.
+var NAVIGATION_SHELL_ROUTES = {
+  "/browse": "browse.html",
+  "/browse.html": "browse.html",
+  "/posts": "posts.html",
+  "/posts.html": "posts.html",
+  "/recommend": "recommend.html",
+  "/recommend.html": "recommend.html",
+  "/trash": "trash.html",
+  "/trash.html": "trash.html",
+  "/confirmed": "confirmed.html",
+  "/confirmed.html": "confirmed.html"
+};
+
+function navigationShellAsset(request) {
+  var url = new URL(request.url);
+  return NAVIGATION_SHELL_ROUTES[relativePath(url.pathname)] || "";
+}
+
+function defaultShellFallback() {
+  return caches.match(SCOPE_URL).then(function (shell) {
+    return shell || caches.match(scopeUrl("index.html"));
+  });
+}
+
+// Offline fallback for the trailing-slash `/browse/`: answer with a 302 to the
+// clean scope-relative `/browse` instead of any cached HTML. This runs BEFORE the
+// exact cache lookup so stale browse.html entries cached under the `/browse/` URL
+// can never be served; the browser then re-requests `/browse`, which resolves
+// through the normal precache mapping above (relay `/h/<host>/` scope preserved).
+function trailingSlashBrowseRedirect(request) {
+  var url = new URL(request.url);
+  if (relativePath(url.pathname) === "/browse/") {
+    return Response.redirect(scopeUrl("browse"), 302);
+  }
+  return null;
+}
+
 function networkFirstShell(request) {
   return fetch(request).catch(function () {
     // 오프라인에서도 **요청한 페이지**를 보여준다. 셸 캐시에 pair.html 이 있으므로
     // 설치된 앱을 페어링 화면으로 열어도 대시보드로 튕기지 않는다(등록 안내가 사라지던 문제).
+    var redirect = trailingSlashBrowseRedirect(request);
+    if (redirect) {
+      return redirect;
+    }
     return caches.match(request).then(function (exact) {
-      return exact || caches.match(SCOPE_URL) || caches.match(scopeUrl("index.html"));
+      if (exact) {
+        return exact;
+      }
+      var asset = navigationShellAsset(request);
+      if (asset) {
+        return caches.match(scopeUrl(asset)).then(function (cached) {
+          return cached || defaultShellFallback();
+        });
+      }
+      return defaultShellFallback();
     });
   });
 }

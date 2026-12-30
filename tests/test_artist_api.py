@@ -181,7 +181,7 @@ def test_artist_panel_sits_in_the_db_view():
     markup = _read("index.html")
 
     # 패널은 DB 탭 섹션 안에 있고, 열기 버튼은 헤더 ⋮ 메뉴(#dbHeaderMoreMenu)에만 있다.
-    # 툴바 메뉴(#dbMoreMenu)와 중복해서 두지 않는다 — 삭제됨 저장소와 같은 규칙이다.
+    # 툴바 메뉴(#dbMoreMenu)와 중복해서 두지 않는다 — 구조된 저장소와 같은 규칙이다.
     panel_at = markup.index('id="dbArtistPanel"')
     assert markup.rfind('id="view-db"', 0, panel_at) > 0
     assert markup.index('id="view-profiles"') > panel_at

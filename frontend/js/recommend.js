@@ -29,6 +29,12 @@
       .replace(/'/g, "&#39;");
   }
 
+  // Only http(s) links become anchors — a post's url is external data.
+  function safeUrl(value) {
+    var url = String(value || "").trim();
+    return /^https?:\/\//i.test(url) ? url : "";
+  }
+
   function compact(value) {
     var number = Number(value) || 0;
     if (number >= 1000000) {
@@ -1036,8 +1042,9 @@
       body += sourceEditLink(post.source_id, "✎ 소스 편집", "메인 앱에서 이 소스 설정을 연다");
     }
     body += '<button type="button" class="btn btn-sm" data-filter-uploader="' + esc(post.uploader || post.uploader_name) + '">🔍 이 작가만 보기</button>';
-    if (post.url) {
-      body += '<a class="btn btn-sm rec-link" href="' + esc(post.url) +
+    var postUrl = safeUrl(post.url);
+    if (postUrl) {
+      body += '<a class="btn btn-sm rec-link" href="' + esc(postUrl) +
         '" target="_blank" rel="noopener noreferrer">원문 열기 ↗</a>';
     }
     body += "</div>";
@@ -1560,7 +1567,9 @@
         return;
       }
 
-      var card = target.closest(".rec-card, .fresh-item, .hero-spotlight");
+      var card = target.closest(
+        ".rec-card, .fresh-item, .hero-spotlight, .hero-rank-card, .collection-card"
+      );
       if (card && card.dataset.post) {
         openModal(card.dataset.post);
         return;
@@ -1602,7 +1611,9 @@
         if (
           active.classList.contains("rec-card") ||
           active.classList.contains("fresh-item") ||
-          active.classList.contains("hero-spotlight")
+          active.classList.contains("hero-spotlight") ||
+          active.classList.contains("hero-rank-card") ||
+          active.classList.contains("collection-card")
         ) {
           event.preventDefault();
           openModal(active.dataset.post);

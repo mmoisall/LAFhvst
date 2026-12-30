@@ -107,7 +107,7 @@ allowed = pool * auditBudgetShare
 | 상태 | 조건 | 동작 |
 |---|---|---|
 | `suspect` | 원격 목록에서 누락(반복돼도 유지) | 기록만 |
-| `gone` | **단건 확인(`_verify_post`)이 없음을 확인** | `[DELETED]` 격리 + 알림(`notifyOnPostMissing`) |
+| `gone` | **단건 확인(`_verify_post`)이 없음을 확인** | `[RESCUED]` 격리 + 알림(`notifyOnPostMissing`) |
 | `restored` | 다시 목록에 나타남 | 상태만 갱신(격리본은 남긴다) |
 | `ignored` | 사용자가 무시 | 알림·집계 제외 |
 
@@ -125,23 +125,23 @@ sweep 1회에 122건 오탐 실측). 누락이 반복된 건은 verify 순서에
 `gone` 은 삭제·비공개·밴·태그 이탈을 구분할 수 없으므로 UI 문구도 "원격 소실"이다.
 로컬 파일은 지우지 않는다.
 
-## 격리 폴더 `[DELETED]`
+## 격리 폴더 `[RESCUED]`
 
 ```
-<저장소 루트의 부모>/[DELETED]/<저장소 루트 기준 상대경로>/<소스 폴더 기준 상대경로>
+<저장소 루트의 부모>/[RESCUED]/<저장소 루트 기준 상대경로>/<소스 폴더 기준 상대경로>
 ```
 
 ```
 D:/LAF/[HVST]/[Artist]/_ 3GS/pixiv - x/a.jpg
-→ D:/LAF/[DELETED]/[Artist]/_ 3GS/pixiv - x/a.jpg
+→ D:/LAF/[RESCUED]/[Artist]/_ 3GS/pixiv - x/a.jpg
 ```
 
-- `[DELETED]` 는 저장소 루트(`[HVST]`)의 **형제**이고, 루트 기준 경로를 그대로 재현한다.
+- `[RESCUED]` 는 저장소 루트(`[HVST]`)의 **형제**이고, 루트 기준 경로를 그대로 재현한다.
   격리본이 `[HVST]` 트리에 섞이지 않으므로 폴더 파일 수·색인·수집 스캔에 끼어들지 않는다.
 - 하드링크는 같은 볼륨에서만 되므로 루트와 같은 볼륨일 때만 성립한다. 루트를 모르거나
-  (상대 경로) 소스가 루트 밖이면 `<save_path>/[DELETED]/<소스 폴더명>` 으로 물러선다.
+  (상대 경로) 소스가 루트 밖이면 `<save_path>/[RESCUED]/<소스 폴더명>` 으로 물러선다.
 - `post_missing.archived_rel` 은 격리 루트 기준 상대경로라 배치가 바뀌어도 그대로 유효하다.
-  기존 `[DELETED]` 를 옮긴 이력은 `backups/deleted-mirror-move-*.csv`(`src,dst,size,ino`)에 있다.
+  기존 `[RESCUED]` 를 옮긴 이력은 `backups/deleted-mirror-move-*.csv`(`src,dst,size,ino`)에 있다.
 - 파일마다 `os.link` 를 먼저 시도하고, 실패하면 `copy2` 로 대체한다(방식은
   `post_missing.archive_method` 에 `link`/`copy` 로 남는다). 둘 다 실패하면 건너뛰고
   `archived_rel` 을 비워 둔다 — 격리는 보조 수단이고 판정을 되돌릴 이유는 아니다.
@@ -150,14 +150,30 @@ D:/LAF/[HVST]/[Artist]/_ 3GS/pixiv - x/a.jpg
   건너뛰었다고 알린다(격리 실패를 성공으로 보고하지 않는다).
 - 목록 API 가 게시물을 하나도 안 주는 소스는 `audit_state='unsupported'` 로 7일 제외한다.
 
+## 평탄화 뷰(cmB)에서 감추기
+
+격리는 하드링크라 원본 폴더의 파일을 지우지 않는다. 하위폴더를 평탄화하는 cmb 는 원본
+폴더를 그대로 훑으므로, 격리한 게시물이 평탄화 뷰에 계속 보였다. 그래서 감사가
+`gone` 으로 올린 게시물의 파일은 cmb 동기화·정리에서 뺀다.
+
+- 목록은 `post_audit.hidden_rels(source_dir, source_id, save_path, root_path)` 가 만든다.
+  `gone` 행의 `media_rel` 에 더해, 격리 저장소(`archive_root`)를 훑어 같은 `post_id` 를
+  가진 파일을 모두 채운다 — 멀티 이미지 게시물은 `media_rel` 한 줄로 다 덮이지 않는다.
+- 정책은 `server._cmb_hidden_rels` 가 정한다: **cmb 에만** 적용하고 alt 는 그대로 둔다
+  (alt 는 원본 구조의 반영본이다). `alt_paths.sync`/`prune` 은 `skip_rels` 로 목록만 받는다.
+- `restored` 로 내려간 행은 다시 내보낸다. `ignored`(사용자가 무시)는 감춤 대상이 아니다.
+- cmb 쪽에 이미 있던 사본은 `prune` 이 지운다. 내보내지 않는 파일을 "원본에 없다"로
+  판정하는 기존 규칙을 그대로 쓰므로, 감춤을 적용한 뒤 한 번 정리를 돌려야 과거 사본이
+  사라진다.
+
 ## 열어 보기
 
-DB 탭 헤더 우상단 `⋮ → 🗂️ 삭제됨 저장소`가 `POST /api/library/reveal-deleted`
-를 부르면 탐색기로 격리 루트를 연다. `[DELETED]` 는 저장소 루트의 형제라 DB 폴더 행이
+DB 탭 헤더 우상단 `⋮ → 🗂️ 구조된 저장소`가 `POST /api/library/reveal-rescued`
+를 부르면 탐색기로 격리 루트를 연다. `[RESCUED]` 는 저장소 루트의 형제라 DB 폴더 행이
 없으므로, 서버가 `models.library_root` 로 루트를 찾아 경로를 계산한다(로컬 전용, 원격 403).
 
 - 격리본이 아직 없으면 없는 폴더를 만들지 않고 가장 가까운 상위 폴더를 열며 `exists=false`
-  로 답한다(UI 는 "아직 삭제됨 저장소가 없습니다" 로 알린다).
+  로 답한다(UI 는 "아직 구조된 저장소가 없습니다" 로 알린다).
 - 루트를 모르면(루트 행 없음·상대 경로) 열 대상이 없으므로 404 다.
 
 ## API

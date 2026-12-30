@@ -15,15 +15,20 @@ import json
 import os
 import re
 import threading
+from collections import OrderedDict
 from datetime import datetime
 
 from . import dcinside, models, post_index, utils
 
 # 상세 조회가 게시물 1건을 읽고, 목록은 훑은 만큼 읽는다. 같은 파일을 다시 읽지 않도록
-# (mtime, 크기)가 같으면 파싱 결과를 재사용한다. 파일은 글 1건당 1개라 수가 적다.
+# (mtime, 크기)가 같으면 파싱 결과를 재사용한다.
+#
+# 상한을 넘으면 예전에는 전부 비웠는데, 4,000건을 넘는 순간 매 읽기가 다시 파싱되는
+# 스래싱이 생겼다. 지금은 `OrderedDict` LRU 로 가장 오래 안 쓴 항목부터 하나씩 밀어낸다 —
+# 목록 첫 페이지가 늘 캐시에 남아 반복 조회가 파싱을 다시 하지 않는다.
 _CACHE_LOCK = threading.Lock()
-_CACHE: dict[str, tuple[float, int, dict]] = {}
-_CACHE_LIMIT = 4000
+_CACHE: OrderedDict[str, tuple[float, int, dict]] = OrderedDict()
+_CACHE_LIMIT = int(os.environ.get("LAF_POST_VIEW_CACHE_LIMIT") or 12000)
 
 # 게시물 번호는 파일명에 그대로 들어간다. 경로 조작 문자가 섞이면 조회를 거부한다.
 _POST_ID = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -87,8 +92,10 @@ def _read(path: str) -> dict | None:
     key = os.path.abspath(path)
     with _CACHE_LOCK:
         cached = _CACHE.get(key)
-    if cached is not None and cached[0] == stat.st_mtime and cached[1] == stat.st_size:
-        return cached[2]
+        if cached is not None and cached[0] == stat.st_mtime and cached[1] == stat.st_size:
+            # 히트한 항목은 최근 사용으로 올린다 — 밀려날 순서를 다시 정한다.
+            _CACHE.move_to_end(key)
+            return cached[2]
     try:
         with open(path, encoding="utf-8") as handle:
             record = json.load(handle)
@@ -97,9 +104,10 @@ def _read(path: str) -> dict | None:
     if not isinstance(record, dict):
         return None
     with _CACHE_LOCK:
-        if len(_CACHE) >= _CACHE_LIMIT:
-            _CACHE.clear()
         _CACHE[key] = (stat.st_mtime, stat.st_size, record)
+        _CACHE.move_to_end(key)
+        while len(_CACHE) > _CACHE_LIMIT:
+            _CACHE.popitem(last=False)
     return record
 
 

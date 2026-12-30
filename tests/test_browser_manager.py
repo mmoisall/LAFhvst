@@ -1,3 +1,5 @@
+import asyncio
+import json
 import os
 
 import pytest
@@ -276,6 +278,112 @@ def test_cookie_file_path_resolves_relative_context_dir():
     assert path == os.path.join(utils.project_root(), rel, "cookies.txt")
 
 
+# --- 세션 쿠키 보존 ------------------------------------------------------
+# Chrome 은 만료 없는 쿠키를 종료 시 버리므로 디시 같은 사이트는 창을 다시 열면
+# 로그아웃된다. 세션 쿠키만 따로 저장했다가 다음 실행에서 되돌려 넣는다.
+
+class _FakeContext:
+    def __init__(self):
+        self.added = []
+
+    async def add_cookies(self, items):
+        self.added.extend(items)
+
+
+def test_session_cookie_file_path(tmp_path):
+    explicit = browser_manager.session_cookie_file_path(str(tmp_path), 7)
+    assert explicit == os.path.join(str(tmp_path), "session_cookies.json")
+    assert browser_manager.session_cookie_file_path(None, 7).endswith("session_cookies.json")
+
+
+def test_write_session_cookies_keeps_only_session(tmp_path):
+    path = str(tmp_path / "nested" / "session_cookies.json")
+    browser_manager.write_session_cookies(
+        [
+            {
+                "domain": ".dcinside.com",
+                "name": "PHPSESSID",
+                "value": "sess",
+                "path": "/",
+                "expires": -1,
+                "httpOnly": True,
+                "sameSite": "Lax",
+            },
+            {
+                "domain": ".dcinside.com",
+                "name": "saveid",
+                "value": "mmobeall",
+                "path": "/",
+                "expires": 1797792571.0,
+            },
+            {"domain": "", "name": "broken", "value": "x", "expires": -1},
+        ],
+        path,
+    )
+    with open(path, "rb") as handle:
+        raw = handle.read()
+    assert b"\r\n" not in raw  # LF 로 기록된다
+    stored = json.loads(raw.decode("utf-8"))
+    assert [cookie["name"] for cookie in stored] == ["PHPSESSID"]
+
+
+def test_restore_session_cookies_reinjects_as_session(tmp_path):
+    path = str(tmp_path / "session_cookies.json")
+    browser_manager.write_session_cookies(
+        [
+            {
+                "domain": ".dcinside.com",
+                "name": "PHPSESSID",
+                "value": "sess",
+                "path": "/",
+                "expires": 0,
+                "secure": True,
+                "sameSite": "Lax",
+            },
+            {"domain": ".dcinside.com", "name": "keep", "value": "v", "expires": 1800000000},
+        ],
+        path,
+    )
+    context = _FakeContext()
+    assert asyncio.run(browser_manager.restore_session_cookies(context, path)) == 1
+    added = context.added[0]
+    assert added["name"] == "PHPSESSID"
+    assert added["expires"] == -1
+    assert added["sameSite"] == "Lax"
+    assert added["secure"] is True
+
+
+def test_restore_session_cookies_missing_or_broken(tmp_path):
+    context = _FakeContext()
+    assert asyncio.run(browser_manager.restore_session_cookies(context, "")) == 0
+    assert asyncio.run(
+        browser_manager.restore_session_cookies(context, str(tmp_path / "none.json"))
+    ) == 0
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not json", encoding="utf-8")
+    assert asyncio.run(browser_manager.restore_session_cookies(context, str(broken))) == 0
+    assert context.added == []
+
+
+def test_launch_context_restores_session_cookies(monkeypatch, tmp_path):
+    restored = {}
+
+    async def fake_try_launch(*_args, **_kwargs):
+        return "CTX", None
+
+    async def fake_restore(context, path):
+        restored["context"] = context
+        restored["path"] = path
+        return 1
+
+    monkeypatch.setattr(browser_manager, "_try_launch_candidates", fake_try_launch)
+    monkeypatch.setattr(browser_manager, "restore_session_cookies", fake_restore)
+    context = asyncio.run(browser_manager.launch_context(object(), str(tmp_path), headless=True))
+    assert context == "CTX"
+    assert restored["context"] == "CTX"
+    assert restored["path"] == os.path.join(str(tmp_path), "session_cookies.json")
+
+
 # --- 대상 URL 결정 -------------------------------------------------------
 
 def test_is_http():
@@ -317,3 +425,127 @@ def test_resolve_target_url_site_http_and_none(monkeypatch):
     assert browser_manager._resolve_target_url(
         {"site": "twitter", "account_key": "", "account_url": ""}, None
     ) is None
+
+
+# --- 로그인 창 다이얼로그 -------------------------------------------------
+
+class _FakeDialog:
+    def __init__(self, kind, message):
+        self.type = kind
+        self.message = message
+        self.accepted = False
+        self.dismissed = False
+
+    async def accept(self):
+        self.accepted = True
+
+    async def dismiss(self):
+        self.dismissed = True
+
+
+class _DialogFakePage:
+    def __init__(self):
+        self.handlers = {}
+        self.url = "https://sign.dcinside.com/login"
+        self.evaluated = []
+
+    def on(self, event, handler):
+        self.handlers[event] = handler
+
+    async def evaluate(self, script):
+        self.evaluated.append(script)
+
+
+class _DialogFakeContext:
+    def __init__(self, pages):
+        self.pages = pages
+        self.handlers = {}
+        self.scripts = []
+
+    def on(self, event, handler):
+        self.handlers[event] = handler
+
+    async def add_init_script(self, script=None, **_kwargs):
+        self.scripts.append(script)
+
+
+def _capture_log(monkeypatch):
+    from core import error_logger
+
+    calls = []
+
+    def fake_log(*args, **kwargs):
+        calls.append((args, kwargs))
+        return 1
+
+    monkeypatch.setattr(error_logger, "log", fake_log)
+    return calls
+
+
+def test_handle_dialog_accepts_alert_and_logs(monkeypatch):
+    calls = _capture_log(monkeypatch)
+    dialog = _FakeDialog("alert", "식별 코드 또는 비밀번호를 확인해 주세요.")
+    asyncio.run(browser_manager._handle_dialog(dialog, profile_id=11))
+    assert dialog.accepted is True
+    assert dialog.dismissed is False
+    (args, kwargs) = calls[0]
+    assert args[0] == "WARN"
+    assert "식별 코드 또는 비밀번호를 확인해 주세요." in args[2]
+    assert kwargs["profile_id"] == 11
+    assert kwargs["transient"] is True
+
+
+def test_handle_dialog_dismisses_confirm(monkeypatch):
+    calls = _capture_log(monkeypatch)
+    dialog = _FakeDialog("confirm", "창을 닫을까요?")
+    asyncio.run(browser_manager._handle_dialog(dialog))
+    assert dialog.dismissed is True
+    assert dialog.accepted is False
+    assert calls[0][0][0] == "WARN"
+
+
+def test_handle_dialog_ignores_empty_message(monkeypatch):
+    calls = _capture_log(monkeypatch)
+    dialog = _FakeDialog("alert", "   ")
+    asyncio.run(browser_manager._handle_dialog(dialog))
+    assert dialog.accepted is True
+    assert calls == []
+
+
+def test_attach_dialog_logging_watches_existing_and_new_pages(monkeypatch):
+    calls = _capture_log(monkeypatch)
+    first = _DialogFakePage()
+    context = _DialogFakeContext([first])
+    browser_manager._attach_dialog_logging(context, 11)
+    assert "dialog" in first.handlers
+    assert "page" in context.handlers
+
+    dialog = _FakeDialog("alert", "식별 코드를 입력해 주십시오.")
+    asyncio.run(first.handlers["dialog"](dialog))
+    assert dialog.accepted is True
+    assert "식별 코드를 입력해 주십시오." in calls[0][0][2]
+
+    second = _DialogFakePage()
+    context.handlers["page"](second)
+    assert "dialog" in second.handlers
+
+
+def test_handle_dialog_shows_banner_in_window(monkeypatch):
+    _capture_log(monkeypatch)
+    page = _DialogFakePage()
+    context = _DialogFakeContext([page])
+    dialog = _FakeDialog("alert", "로그인을 5번 실패 하셨습니다. 내일 다시 이용해 주세요")
+    asyncio.run(
+        browser_manager._handle_dialog(
+            dialog, profile_id=11, page=page, context=context
+        )
+    )
+    assert dialog.accepted is True
+    assert len(context.scripts) == 1
+    script = context.scripts[0]
+    assert "로그인을 5번 실패 하셨습니다." in script
+    assert "__MESSAGE__" not in script
+    assert "__SECONDS__" not in script
+    assert page.evaluated == [script]
+
+

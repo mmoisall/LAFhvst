@@ -133,17 +133,17 @@
     }
   }
 
-  function load() {
-    if (state.loading || state.loaded) {
+  function load(force) {
+    if (state.loading || (state.loaded && !force)) {
       render();
-      return;
+      return Promise.resolve();
     }
     state.loading = true;
     var summary = byId("consoleSummary");
     if (summary) {
       summary.textContent = "불러오는 중…";
     }
-    window.API.getConsoleSources().then(function (data) {
+    return window.API.getConsoleSources().then(function (data) {
       state.items = (data && data.items) || [];
       state.loaded = true;
       fillSelect(byId("consoleSite"), (data && data.sites) || [], "사이트 전체");
@@ -163,7 +163,24 @@
       if (source && window.Modals && window.Modals.openSource) {
         window.Modals.openSource(source);
       }
-    }).catch(function () {});
+    }).catch(function (error) {
+      if (window.Toast && window.Toast.show) {
+        window.Toast.show(error.message || "소스를 불러오지 못했습니다.", "error");
+      }
+    });
+  }
+
+  function openSite(site) {
+    state.site = site || "";
+    // 사이트 목록은 첫 로드에서 채워진다. 그 전에 값을 넣으면 빈 select 라 지워지므로
+    // 로드가 끝난 뒤에 고른다.
+    return Promise.resolve(open()).then(function () {
+      var select = byId("consoleSite");
+      if (select) {
+        select.value = state.site;
+      }
+      render();
+    });
   }
 
   function open() {
@@ -172,7 +189,7 @@
     var toolbar = byId("dbToolbar");
     var statusBar = byId("dbStatusBar");
     if (!panel) {
-      return;
+      return Promise.resolve();
     }
     state.open = true;
     panel.classList.remove("hidden");
@@ -188,11 +205,12 @@
     if (statusBar) {
       statusBar.classList.add("hidden");
     }
-    load();
+    var loading = load();
     var search = byId("consoleSearch");
     if (search) {
       search.focus();
     }
+    return loading;
   }
 
   function close() {
@@ -295,9 +313,13 @@
     init: init,
     open: open,
     close: close,
-    reload: function () {
-      state.loaded = false;
-      load();
+    openSite: openSite,
+    isOpen: function () {
+      return Boolean(state.open);
+    },
+    // 모달에서 저장이 끝나면 modals.js 가 이걸로 표를 다시 읽는다.
+    refresh: function () {
+      return load(true);
     }
   };
 
