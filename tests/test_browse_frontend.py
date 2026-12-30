@@ -712,11 +712,11 @@ def test_feed_mode_controls_and_version_tokens():
     assert toolbar < html.index('id="brUnseenBtn"') < refresh
 
     # 독립 문서 자산 버전은 셸 캐시와 함께 올라간다.
-    assert "js/api.js?v=107" in html
+    assert "js/api.js?v=109" in html
     assert "js/browse.js?v=16" in html
     assert "css/browse.css?v=13" in html
     worker = _read("sw.js")
-    assert 'var SHELL_CACHE = "lafhvst-shell-v135";' in worker
+    assert 'var SHELL_CACHE = "lafhvst-shell-v140";' in worker
 
 
 def test_api_client_forwards_the_seed_query_parameter():
@@ -728,7 +728,7 @@ def test_api_client_forwards_the_seed_query_parameter():
     assert 'params.push("seed=" + encodeURIComponent(opts.seed));' in browse
     # api.js 버전 토큰이 바뀌면 다른 페이지도 같이 올라가야 한다.
     for page in ("index.html", "posts.html", "recommend.html", "trash.html", "confirmed.html"):
-        assert "js/api.js?v=107" in _read(page), page
+        assert "js/api.js?v=109" in _read(page), page
 
 
 def test_feed_mode_css_uses_existing_tokens():
@@ -1226,11 +1226,11 @@ def test_feedback_filter_control_and_version_tokens():
     assert html.index('id="brSortSelect"') < html.index('id="brOnlySelect"')
     assert html.index('id="brOnlySelect"') < html.index('id="brSearchInput"')
 
-    assert "js/api.js?v=107" in html
+    assert "js/api.js?v=109" in html
     assert "js/browse.js?v=16" in html
     assert "css/browse.css?v=13" in html
     worker = _read("sw.js")
-    assert 'var SHELL_CACHE = "lafhvst-shell-v135";' in worker
+    assert 'var SHELL_CACHE = "lafhvst-shell-v140";' in worker
 
 
 def test_api_client_forwards_only_and_posts_feedback():
@@ -1251,7 +1251,7 @@ def test_api_client_forwards_only_and_posts_feedback():
     assert 'request("/api/browse/feedback", { method: "POST", body: payload || {} })' in feedback
     # api.js 토큰이 바뀌면 다른 페이지도 같이 올라가야 한다.
     for page in ("index.html", "posts.html", "recommend.html", "trash.html", "confirmed.html"):
-        assert "js/api.js?v=107" in _read(page), page
+        assert "js/api.js?v=109" in _read(page), page
 
 
 def test_browse_js_feedback_state_and_bindings():

@@ -8,6 +8,7 @@ FastAPI lifespan에서 asyncio Task로 구동되며 메인 스레드를 블로�
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 from datetime import datetime
@@ -74,8 +75,31 @@ def source_prediction(source, now=None) -> dict:
     return kde.predict(entries, source.learned_upload_cycle, moment)
 
 
-def gather_due_ids() -> list[int]:
+def jittered_interval_minutes(
+    source_id: int,
+    base_minutes: float,
+    jitter_pct: int,
+    last_at: datetime | None,
+) -> float:
+    """Apply deterministic per-cycle ±jitter_pct% to base_minutes.
+
+    Uses sha256(f"{source_id}:{last_at.isoformat(timespec='seconds')}") so repeated
+    30-second scheduler ticks evaluate the exact same deadline for the current cycle,
+    while the next cycle (new last_at) gets a fresh random offset.
+    """
+    pct = max(0, min(50, int(jitter_pct or 0)))
+    if pct <= 0 or last_at is None:
+        return float(base_minutes)
+    seed = f"{source_id}:{last_at.isoformat(timespec='seconds')}".encode("utf-8")
+    digest = hashlib.sha256(seed).digest()
+    u = int.from_bytes(digest[:8], "big") / float((1 << 64) - 1)
+    offset = (2.0 * u - 1.0) * (pct / 100.0)
+    return max(1.0, float(base_minutes) * (1.0 + offset))
+
+
+def gather_due_ids(settings: dict | None = None) -> list[int]:
     """현재 실행해야 할 소스 ID 목록을 계산한다(동기, to_thread로 호출)."""
+    global_settings = settings if isinstance(settings, dict) else models.get_app_settings()
     session = get_session()
     try:
         rows = (
@@ -87,6 +111,10 @@ def gather_due_ids() -> list[int]:
         )
         now = datetime.now()
         due: list[int] = []
+        default_cache: dict = {}
+        profile_raw_cache: dict[int, str | None] = {}
+        group_raw_cache: dict[int, str | None] = {}
+        folder_cache: dict[int, list] = {}
         for source in rows:
             interval = source_interval_minutes(source, now)
             if interval is None:
@@ -100,7 +128,38 @@ def gather_due_ids() -> list[int]:
                 or models._naive(source.recent_run_at)
                 or models._naive(source.created_at)
             )
-            if last is None or (now - last).total_seconds() >= interval * 60.0:
+            effective_interval = interval
+            if last is not None and not archive_scan_pending(source):
+                ancestors = (
+                    models.folder_chain(session, source.folder_id, cache=folder_cache)
+                    if source.folder_id is not None
+                    else []
+                )
+                ref = models._resolve_effective_profile(
+                    session, source, ancestors, source.site, cache=default_cache
+                )
+                profile_raw = None
+                group_raw = None
+                pid = ref.get("profile_id")
+                gid = ref.get("profile_group_id")
+                if pid is not None:
+                    if pid not in profile_raw_cache:
+                        prof = session.get(models.Profile, pid)
+                        profile_raw_cache[pid] = prof.run_randomization if prof is not None else None
+                    profile_raw = profile_raw_cache[pid]
+                elif gid is not None:
+                    if gid not in group_raw_cache:
+                        grp = session.get(models.ProfileGroup, gid)
+                        group_raw_cache[gid] = grp.run_randomization if grp is not None else None
+                    group_raw = group_raw_cache[gid]
+                rand_cfg = models.resolve_run_randomization(
+                    profile_raw, group_raw, global_settings
+                )
+                if rand_cfg["enabled"] and rand_cfg["cycle_jitter_pct"] > 0:
+                    effective_interval = jittered_interval_minutes(
+                        source.id, interval, rand_cfg["cycle_jitter_pct"], last
+                    )
+            if last is None or (now - last).total_seconds() >= effective_interval * 60.0:
                 due.append(source.id)
         return due
     finally:
@@ -120,7 +179,7 @@ async def _loop(
         try:
             settings = get_settings() or {}
             if settings.get("schedulerEnabled", True):
-                due_ids = await asyncio.to_thread(gather_due_ids)
+                due_ids = await asyncio.to_thread(gather_due_ids, settings)
                 if due_ids:
                     trigger(due_ids)
                 if alt_trigger is not None:

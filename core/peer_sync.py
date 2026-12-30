@@ -21,7 +21,7 @@ import os
 import time
 import urllib.parse
 
-from . import models, utils
+from . import models, source_identity, utils
 from .database import get_session
 from .post_index import MEDIA_EXTENSIONS
 
@@ -279,6 +279,7 @@ def build_manifest(directory: str, site: str, key: str, name: str = "") -> dict:
         files.append(entry)
     files.sort(key=lambda item: item["rel"])
     return {
+        "schema_version": 1,
         "site": (site or "").strip(),
         "key": str(key or "").strip(),
         "name": name or "",
@@ -308,7 +309,7 @@ def manifest_index(manifest: dict) -> dict[str, dict]:
 
 
 # ------------------------------------------------------------------ 소스 매칭
-def site_key(item) -> tuple[str, str] | None:
+def _raw_site_key(item) -> tuple[str, str] | None:
     site = str((item or {}).get("site") or "").strip().lower()
     key = str((item or {}).get("key") or "").strip()
     if not site or not key:
@@ -316,15 +317,57 @@ def site_key(item) -> tuple[str, str] | None:
     return site, key
 
 
+def site_key(item) -> tuple[str, str] | None:
+    data = item or {}
+    identity = source_identity.canonical_identity(
+        data.get("site"),
+        key=data.get("key"),
+        directory_key=data.get("directory_key") or data.get("canonical_key"),
+        url=data.get("url"),
+    )
+    if identity is not None:
+        return identity
+    return _raw_site_key(data)
+
+
+def _match_keys(item) -> set[tuple[str, str]]:
+    data = item or {}
+    keys = source_identity.canonical_identities_for_match(
+        data.get("site"),
+        key=data.get("key"),
+        directory_key=data.get("directory_key") or data.get("canonical_key"),
+        url=data.get("url"),
+    )
+    raw = _raw_site_key(data)
+    if raw is not None:
+        keys.add(raw)
+    return keys
+
+
 def source_item(session, source) -> dict:
     """Source ORM 객체 → 피어 동기화용 dict(사이트/키/이름/디렉터리)."""
     context = models.source_context(session, source)
+    effective_dir_key = (
+        source_identity.canonical_directory_key(
+            source.site,
+            key=source.key,
+            directory_key=source.directory_key,
+            url=source.url,
+        )
+        or str(source.key or "").strip()
+    )
+    canon_key = source_identity.canonical_key(
+        source.site,
+        key=source.key,
+        directory_key=source.directory_key,
+        url=source.url,
+    )
     directory = utils.build_download_directory(
         context.get("save_path"),
         {
             "site": source.site,
             "key": source.key,
-            "directory_key": source.directory_key or source.key,
+            "directory_key": effective_dir_key,
             "folder_name": source.folder_name,
             "name": source.name or source.url,
             "url": source.url,
@@ -334,6 +377,8 @@ def source_item(session, source) -> dict:
         "id": source.id,
         "site": (source.site or "").strip(),
         "key": str(source.key or "").strip(),
+        "directory_key": effective_dir_key,
+        "canonical_key": canon_key or "",
         "name": source.name or source.url or "",
         "url": str(source.url or "").strip(),
         "directory": directory,
@@ -347,39 +392,71 @@ def local_sources(session) -> list[dict]:
     return [source_item(session, source) for source in rows]
 
 
-def find_local_source(session, site: str, key: str) -> dict | None:
-    """``(site, key)`` 로 로컬 소스 하나를 찾는다(전체 디렉터리 스캔 없음)."""
-    identity = site_key({"site": site, "key": key})
-    if identity is None:
+def find_local_source(
+    session,
+    site: str,
+    key: str,
+    directory_key: str | None = None,
+    url: str | None = None,
+) -> dict | None:
+    """정규 식별자(``canonical_identities_for_match``)로 로컬 소스 하나를 찾는다."""
+    target = {
+        "site": site,
+        "key": key,
+        "directory_key": directory_key,
+        "url": url,
+    }
+    primary = site_key(target)
+    match_keys = _match_keys(target)
+    if primary is None and not match_keys:
         return None
+    fallback = None
     for source in session.execute(models.select(models.Source)).scalars().all():
-        if site_key({"site": source.site, "key": source.key}) == identity:
+        candidate = {
+            "site": source.site,
+            "key": source.key,
+            "directory_key": source.directory_key,
+            "url": source.url,
+        }
+        if primary is not None and site_key(candidate) == primary:
             return source_item(session, source)
-    return None
+        if fallback is None and match_keys and (_match_keys(candidate) & match_keys):
+            fallback = source
+    return source_item(session, fallback) if fallback is not None else None
 
 
 def adopt_remote_sources(session, items) -> tuple[list[tuple[dict, dict]], list[str]]:
     """상대에게만 있는 소스를 내 쪽에 새로 만든다.
 
-    이미 같은 ``(site, key)`` 소스가 있거나 URL 이 없으면 건너뛴다. 만든 소스는
+    이미 같은 정규 식별자 소스가 있거나 URL 이 없으면 건너뛴다. 만든 소스는
     디렉터리가 비어 있으므로, 이후 일반 비교 단계에서 상대 파일을 전부 당겨온다.
 
     반환: ``([(local_item, remote_item), ...], [오류 문구, ...])``.
     """
     created: list[tuple[dict, dict]] = []
     errors: list[str] = []
-    existing = {site_key(item) for item in local_sources(session)}
+    existing_keys: set[tuple[str, str]] = set()
+    for local_item in local_sources(session):
+        existing_keys.update(_match_keys(local_item))
     for item in items or []:
         identity = site_key(item)
+        match_keys = _match_keys(item)
         url = str(item.get("url") or "").strip()
-        if identity is None or not url or identity in existing:
+        if identity is None or not url or (match_keys & existing_keys):
             continue
+        dir_key = str(
+            item.get("directory_key")
+            or item.get("canonical_key")
+            or item.get("key")
+            or ""
+        ).strip()
         try:
             models.create_source(
                 session,
                 {
                     "site": str(item.get("site") or "").strip(),
                     "key": str(item.get("key") or "").strip(),
+                    "directory_key": dir_key or None,
                     "name": str(item.get("name") or url).strip() or url,
                     "url": url,
                 },
@@ -387,7 +464,7 @@ def adopt_remote_sources(session, items) -> tuple[list[tuple[dict, dict]], list[
         except Exception as exc:  # DB 오류로 전체 동기화를 멈추지 않는다
             errors.append("소스 생성 실패(%s): %s" % (key_text(item), _error_text(exc)))
             continue
-        existing.add(identity)
+        existing_keys.update(match_keys)
         local = find_local_source(session, identity[0], identity[1])
         if local is not None:
             created.append((local, item))
@@ -395,29 +472,56 @@ def adopt_remote_sources(session, items) -> tuple[list[tuple[dict, dict]], list[
 
 
 def match_sources(local: list[dict], remote: list[dict]):
-    """``(site, key)`` 로 로컬/원격 소스를 짝지는다.
+    """정규 식별자로 로컬/원격 소스를 1:1 짝지는다.
+
+    1차로 정규 ``canonical_identity`` 일치를 먼저 묶고, 남은 항목끼리
+    ``canonical_identities_for_match`` (트위터 핸들 폴백 등)로 묶는다.
 
     반환: ``(pairs, unmatched_local, unmatched_remote)`` — pairs 는
     ``(local_item, remote_item)`` 튜플.
     """
-    index: dict[tuple[str, str], dict] = {}
-    for item in local:
-        identity = site_key(item)
-        if identity is not None:
-            index[identity] = item
-    pairs = []
-    unmatched_remote = []
-    used: set[tuple[str, str]] = set()
-    for item in remote:
-        identity = site_key(item)
-        if identity is not None and identity in index:
-            pairs.append((index[identity], item))
-            used.add(identity)
-        else:
-            unmatched_remote.append(item)
-    unmatched_local = [
-        item for item in local if site_key(item) not in used
-    ]
+    primary_index: dict[tuple[str, str], list[int]] = {}
+    local_match_keys: list[set[tuple[str, str]]] = []
+    for idx, item in enumerate(local):
+        primary = site_key(item)
+        if primary is not None:
+            primary_index.setdefault(primary, []).append(idx)
+        local_match_keys.append(_match_keys(item))
+
+    used_local: set[int] = set()
+    used_remote: set[int] = set()
+    pairs: list[tuple[dict, dict]] = []
+
+    # 1차: 정규 식별자(canonical_identity) 직접 일치
+    for ridx, ritem in enumerate(remote):
+        primary = site_key(ritem)
+        if primary is None:
+            continue
+        for lidx in primary_index.get(primary, ()):
+            if lidx not in used_local:
+                used_local.add(lidx)
+                used_remote.add(ridx)
+                pairs.append((local[lidx], ritem))
+                break
+
+    # 2차: 교차 형식(예: handle(id) <-> handle-only) 일치
+    for ridx, ritem in enumerate(remote):
+        if ridx in used_remote:
+            continue
+        rkeys = _match_keys(ritem)
+        if not rkeys:
+            continue
+        for lidx, lkeys in enumerate(local_match_keys):
+            if lidx in used_local:
+                continue
+            if rkeys & lkeys:
+                used_local.add(lidx)
+                used_remote.add(ridx)
+                pairs.append((local[lidx], ritem))
+                break
+
+    unmatched_remote = [item for ridx, item in enumerate(remote) if ridx not in used_remote]
+    unmatched_local = [item for lidx, item in enumerate(local) if lidx not in used_local]
     return pairs, unmatched_local, unmatched_remote
 
 

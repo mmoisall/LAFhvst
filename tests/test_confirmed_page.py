@@ -108,8 +108,8 @@ def test_shell_cache_carries_the_new_document():
 
 def test_confirmed_html_tabs_bulk_bar_and_versions():
     html = _read("confirmed.html")
-    assert "css/style.css?v=134" in html
-    assert "js/db.js?v=128" in html
+    assert "css/style.css?v=139" in html
+    assert "js/db.js?v=131" in html
     assert "js/confirmed-page.js?v=5" in html
     assert 'data-tab="unconfirmed"' in html
     assert 'data-tab="confirmed"' in html

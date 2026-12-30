@@ -172,7 +172,13 @@
 //       (style.css ?v=132 · db.js ?v=127 · home.js ?v=131 · app.js ?v=105).
 // v135: 원격 Android 브라우저에서 '폴더 열기' 시 LAF 갤러리 네트워크 딥링크로 열기
 //       (api.js ?v=107 · remote.js ?v=86 · db.js ?v=128 · app.js ?v=108 · source-card.js ?v=4 · confirmed-page.js ?v=5).
-var SHELL_CACHE = "lafhvst-shell-v135";
+// v138: 프로파일 실행 랜덤화 옵션(전역 기본값 + 프로파일/그룹 개별 설정)
+//       (style.css ?v=137 · app.js ?v=109 · profiles.js ?v=130).
+// v139: 소스 일괄 추가 모달 및 캐시 버전 동기화
+//       (style.css ?v=138 · api.js ?v=108 · db.js ?v=130 · modals.js ?v=131).
+// v140: 리스트 번들 내보내기/가져오기 연동 및 홈 10분 온보딩 가이드 카드
+//       (style.css ?v=139 · api.js ?v=109 · db.js ?v=131 · home.js ?v=132 · modals.js ?v=132).
+var SHELL_CACHE = "lafhvst-shell-v140";
 // v2: 예전 번들 폴백이 `/api/favicon` URL 로 캐시해 둔 저해상도 아이콘을 버린다.
 var IMAGE_CACHE = "lafhvst-img-v2";
 var IMAGE_LIMIT = 150;

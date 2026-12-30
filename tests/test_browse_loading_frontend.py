@@ -96,7 +96,7 @@ def test_version_tokens_match_shell_cache():
     assert "js/browse.js?v=16" in html
     assert "css/browse.css?v=13" in html
     worker = _read("sw.js")
-    assert 'var SHELL_CACHE = "lafhvst-shell-v135";' in worker
+    assert 'var SHELL_CACHE = "lafhvst-shell-v140";' in worker
 
 
 def test_list_loading_state_contract_execute_in_node():

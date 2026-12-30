@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-title" content="LAFhvst">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <script>/* 테마 FOUC 방지: 첫 페인트 전에 data-theme 적용 (js/theme.js 참조) */try{var __lafTheme=localStorage.getItem("lafhvst-theme");if(__lafTheme){document.documentElement.setAttribute("data-theme",__lafTheme);}}catch(e){}</script>
-  <link rel="stylesheet" href="css/style.css?v=134">
+  <link rel="stylesheet" href="css/style.css?v=139">
   <link rel="stylesheet" href="css/themes.css?v=87">
 </head>
 <body>
@@ -45,6 +45,45 @@
             <a class="btn btn-sm" href="confirmed" target="_blank" rel="noopener">일괄 처리 ↗</a>
           </div>
         </div>
+        <section id="homeOnboardingCard" class="widget span-full home-onboarding hidden" role="region" aria-label="10분 시작 가이드">
+          <div class="home-onboarding-head">
+            <div>
+              <h2>처음이신가요? 10분 시작 가이드</h2>
+              <p class="muted home-onboarding-note">공식 지원: Twitter · Pixiv · Bluesky · e621 · DCInside (기타 사이트는 gallery-dl 기본 지원)</p>
+            </div>
+            <button id="homeOnboardingDismissBtn" class="btn btn-sm" type="button">닫기</button>
+          </div>
+          <ol class="home-onboarding-steps">
+            <li class="home-onboarding-step">
+              <div class="home-onboarding-step-text">
+                <strong>1. 저장 폴더 확인</strong>
+                <span class="muted">다운로드가 저장될 기본 경로를 확인하세요.</span>
+              </div>
+              <button id="onboardOpenSettingsBtn" class="btn btn-sm" type="button">설정 열기</button>
+            </li>
+            <li class="home-onboarding-step">
+              <div class="home-onboarding-step-text">
+                <strong>2. Core 사이트 프로파일 로그인(선택)</strong>
+                <span class="muted">연령 제한·팔로워 전용 게시물 수집이 필요할 때 연결하세요.</span>
+              </div>
+              <button id="onboardOpenProfilesBtn" class="btn btn-sm" type="button">프로파일 열기</button>
+            </li>
+            <li class="home-onboarding-step">
+              <div class="home-onboarding-step-text">
+                <strong>3. 일괄 추가 버튼으로 URL 3~5개 붙여넣기</strong>
+                <span class="muted">자주 보는 작가 URL이나 리스트 번들(.json)을 한 번에 등록하세요.</span>
+              </div>
+              <button id="onboardOpenBulkBtn" class="btn btn-sm primary" type="button">일괄 추가</button>
+            </li>
+            <li class="home-onboarding-step">
+              <div class="home-onboarding-step-text">
+                <strong>4. 첫 수집 실행</strong>
+                <span class="muted">DB 탭에서 등록한 소스를 선택하고 수집을 시작하세요.</span>
+              </div>
+              <button id="onboardOpenDbBtn" class="btn btn-sm" type="button">DB 열기</button>
+            </li>
+          </ol>
+        </section>
         <!-- 1. 타임라인: 좌 "지금 + 슬롯" / 우 "활동". 홈에서 가장 먼저 보이는 영역이다. -->
         <section class="widget span-full widget-timeline" id="widgetTimeline">
           <div class="home-tl">
@@ -254,16 +293,21 @@
           </div>
           <button id="newFolderBtn" class="btn" type="button" title="새 폴더" aria-label="새 폴더">＋ <span class="btn-label">새 폴더</span></button>
           <button id="newSourceBtn" class="btn primary" type="button" title="새 소스" aria-label="새 소스">＋ <span class="btn-label">새 소스</span></button>
+          <button id="bulkAddBtn" class="btn" type="button" title="일괄 추가" aria-label="일괄 추가">📥 <span class="btn-label">일괄 추가</span></button>
           <button id="dbRefreshBtn" class="btn icon-btn" type="button" title="새로고침" aria-label="새로고침">↻</button>
         </div>
         <div id="dbMoreMenu" class="more-menu">
           <button id="keepFoldersTopBtn" class="btn toggle-chip" type="button" title="폴더 맨 위로 그룹화">📁 <span class="btn-label">폴더 맨 위로</span></button>
           <button id="manualOrderBtn" class="btn toggle-chip" type="button" title="드래그로 순서 변경">⠿ <span class="btn-label">수동 순서</span></button>
+          <button id="exportListBtn" class="btn" type="button" title="리스트 내보내기 (JSON 번들)">📤 <span class="btn-label">리스트 내보내기</span></button>
         </div>
       </div>
 
       <div id="dbStatusBar" class="db-status-bar">
         <span id="dbStatusCounts" class="db-status-counts">폴더 0 · 소스 0</span>
+        <select id="dbSiteFilter" class="db-site-filter" title="전체 폴더에서 사이트별 소스 모아 보기" aria-label="사이트 필터">
+          <option value="">사이트 전체 (현재 폴더)</option>
+        </select>
         <button id="dbStoppedFilterBtn" class="btn btn-sm toggle-chip db-stopped-filter hidden" type="button" aria-pressed="false" title="미확인 종료·소실 소스만 모아 보기">
           종료·소실 <span id="dbStoppedFilterCount">0</span>
         </button>
@@ -534,6 +578,22 @@
             <label class="setting-row">
               <span class="label-help">게이트 기준 (학습 상한 대비)<span class="help-icon" role="button" tabindex="0" data-help="학습 상한의 몇 할까지 쓰고 멈출지 정합니다. 0.9 = 상한의 90%에서 대기(기본). 남은 10%는 사이트 카운팅 지연과 계정 간 오차를 흡수하는 여유입니다. 낮추면 더 일찍 멈추고, 1.0이면 상한에 닿을 때 멈춥니다.">?</span></span>
               <input type="number" id="egressHeadroomRatioInput" value="0.9" min="0.5" max="1" step="0.05">
+            </label>
+            <label class="setting-row">
+              <span class="label-help">프로파일 실행 랜덤화 (전역 기본값)<span class="help-icon" role="button" tabindex="0" data-help="켜면 자동 수집 시 주기 지터와 실행 간 랜덤 대기를 적용합니다. 프로파일·합동 그룹별로 개별 설정하거나 끌 수 있습니다.">?</span></span>
+              <input type="checkbox" id="profileRunRandomEnabledToggle">
+            </label>
+            <label class="setting-row">
+              <span class="label-help">수집 주기 지터 (±%)<span class="help-icon" role="button" tabindex="0" data-help="고정·AI 예측 수집 주기에 ±비율의 지터를 적용합니다(0~50%). 같은 사이클 안에서는 동일한 마감 시각을 유지합니다.">?</span></span>
+              <input type="number" id="profileCycleJitterPctInput" value="20" min="0" max="50" step="1">
+            </label>
+            <label class="setting-row">
+              <span class="label-help">실행 간 최소 랜덤 대기 (초)<span class="help-icon" role="button" tabindex="0" data-help="자동 수집 시 같은 프로파일/그룹의 연속 실행 시작 시각 사이에 두는 최소 무작위 간격입니다(0~600초). 수동 즉시 수집에는 적용하지 않습니다.">?</span></span>
+              <input type="number" id="profileRunDelayMinInput" value="5" min="0" max="600" step="1">
+            </label>
+            <label class="setting-row">
+              <span class="label-help">실행 간 최대 랜덤 대기 (초)<span class="help-icon" role="button" tabindex="0" data-help="자동 수집 시 같은 프로파일/그룹의 연속 실행 시작 시각 사이에 두는 최대 무작위 간격입니다(0~600초, 최소값 이상).">?</span></span>
+              <input type="number" id="profileRunDelayMaxInput" value="30" min="0" max="600" step="1">
             </label>
             <label class="setting-row">
               <span class="label-help">Twitter 키를 handle(id)로 자동 정규화<span class="help-icon" role="button" tabindex="0" data-help="숫자 ID·핸들·handle(id)를 모두 읽고, 핸들과 ID를 알면 handle(id)로 저장합니다. 하이퍼링크는 핸들을 사용하며, 수집 메타데이터에서 핸들 변경을 감지하면 자동 갱신합니다.">?</span></span>
@@ -1261,7 +1321,10 @@
         </div>
         <div class="form-group" id="entityUrlGroup">
           <label for="entityUrl">URL</label>
-          <input type="text" id="entityUrl" placeholder="https://example.com/user">
+          <div class="url-input-row">
+            <input type="text" id="entityUrl" placeholder="https://example.com/user">
+            <button id="entityUrlOpenBtn" class="btn btn-sm" type="button" title="새 탭에서 URL 열기" aria-label="URL 열기">링크 열기 ↗</button>
+          </div>
         </div>
         <div class="form-row" id="entitySiteKeyGroup">
           <div class="form-group">
@@ -1636,6 +1699,30 @@
           <p class="muted field-help">±비율. gallery-dl sleep-request 범위로 전달</p>
         </div>
       </div>
+      <h4 class="modal-section">실행 랜덤화</h4>
+      <div class="form-group">
+        <label for="profileRunRandomMode">적용 방식</label>
+        <select id="profileRunRandomMode">
+          <option value="inherit">전역 기본값 따름</option>
+          <option value="enabled">직접 지정 (켜기)</option>
+          <option value="disabled">끄기 (항상 비활성)</option>
+        </select>
+        <p class="muted field-help">자동 수집의 주기 지터와 실행 간 랜덤 대기를 이 프로파일에 개별 적용합니다.</p>
+      </div>
+      <div id="profileRunRandomFields" class="form-row run-random-fields hidden">
+        <div class="form-group">
+          <label for="profileCycleJitterPct">주기 지터 (±%)</label>
+          <input type="number" id="profileCycleJitterPct" min="0" max="50" step="1" placeholder="전역값">
+        </div>
+        <div class="form-group">
+          <label for="profileRunDelayMin">최소 대기 (초)</label>
+          <input type="number" id="profileRunDelayMin" min="0" max="600" step="1" placeholder="전역값">
+        </div>
+        <div class="form-group">
+          <label for="profileRunDelayMax">최대 대기 (초)</label>
+          <input type="number" id="profileRunDelayMax" min="0" max="600" step="1" placeholder="전역값">
+        </div>
+      </div>
       <div class="modal-foot">
         <button id="profileCancel" class="btn" type="button">취소</button>
         <button id="profileSave" class="btn primary" type="button">저장</button>
@@ -1682,6 +1769,30 @@
         <span>사이트 공유 한도로 관리 (직렬화 + 그룹 쿨다운)</span>
         <input type="checkbox" id="groupShared" checked>
       </label>
+      <h4 class="modal-section">실행 랜덤화</h4>
+      <div class="form-group">
+        <label for="groupRunRandomMode">적용 방식</label>
+        <select id="groupRunRandomMode">
+          <option value="inherit">전역 기본값 따름</option>
+          <option value="enabled">직접 지정 (켜기)</option>
+          <option value="disabled">끄기 (항상 비활성)</option>
+        </select>
+        <p class="muted field-help">멤버 프로파일에 개별 설정이 없으면 이 그룹의 랜덤화 설정이 우선 적용됩니다.</p>
+      </div>
+      <div id="groupRunRandomFields" class="form-row run-random-fields hidden">
+        <div class="form-group">
+          <label for="groupCycleJitterPct">주기 지터 (±%)</label>
+          <input type="number" id="groupCycleJitterPct" min="0" max="50" step="1" placeholder="전역값">
+        </div>
+        <div class="form-group">
+          <label for="groupRunDelayMin">최소 대기 (초)</label>
+          <input type="number" id="groupRunDelayMin" min="0" max="600" step="1" placeholder="전역값">
+        </div>
+        <div class="form-group">
+          <label for="groupRunDelayMax">최대 대기 (초)</label>
+          <input type="number" id="groupRunDelayMax" min="0" max="600" step="1" placeholder="전역값">
+        </div>
+      </div>
       <h4 class="modal-section">멤버</h4>
       <div class="form-group">
         <label>포함할 단일 프로파일</label>
@@ -1763,6 +1874,59 @@
     </div>
   </div>
 
+  <div id="bulkAddModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="bulkAddModalTitle">
+    <div class="modal-content bulk-add-modal">
+      <div class="modal-head-row">
+        <h3 id="bulkAddModalTitle">소스 일괄 추가</h3>
+      </div>
+      <div id="bulkAddDropZone" class="bulk-drop-zone" role="button" tabindex="0" aria-label="파일 드롭 또는 선택">
+        <p class="bulk-drop-title">여기에 <code>.txt</code> · <code>.html</code>(북마크) · <code>.json</code>(번들) 파일을 끌어놓거나 클릭해 선택하세요.</p>
+        <p class="muted bulk-drop-hint">선택한 파일은 자동으로 미리보기 분석됩니다.</p>
+        <input type="file" id="bulkAddFileInput" accept=".txt,.html,.htm,.json" hidden>
+      </div>
+      <div class="form-group">
+        <label for="bulkAddText">URL 목록 붙여넣기 (줄바꿈·공백 구분)</label>
+        <textarea id="bulkAddText" class="bulk-add-textarea" rows="5" placeholder="https://x.com/artist1&#10;https://www.pixiv.net/users/12345&#10;https://bsky.app/profile/artist.bsky.social"></textarea>
+      </div>
+      <div class="bulk-preview-toolbar">
+        <button id="bulkAddPreviewBtn" class="btn btn-sm" type="button">미리보기</button>
+        <span id="bulkAddSummary" class="bulk-summary muted" role="status" aria-live="polite">URL을 입력하거나 파일을 선택하세요.</span>
+      </div>
+      <div class="bulk-preview-wrap">
+        <table class="bulk-preview-table">
+          <thead>
+            <tr>
+              <th class="bulk-col-check" scope="col">선택</th>
+              <th class="bulk-col-status" scope="col">상태</th>
+              <th class="bulk-col-site" scope="col">사이트</th>
+              <th class="bulk-col-name" scope="col">이름 / URL</th>
+              <th class="bulk-col-reason" scope="col">비고</th>
+            </tr>
+          </thead>
+          <tbody id="bulkAddTableBody"></tbody>
+        </table>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="bulkAddFolder">대상 폴더</label>
+          <select id="bulkAddFolder"></select>
+        </div>
+        <div class="form-group">
+          <label for="bulkAddTags">공통 태그 (쉼표 구분)</label>
+          <input type="text" id="bulkAddTags" placeholder="예: 일러스트, 즐겨찾기">
+        </div>
+      </div>
+      <label class="setting-row bulk-queue-row">
+        <span>추가 후 바로 수집</span>
+        <input type="checkbox" id="bulkAddQueueNow">
+      </label>
+      <div class="modal-foot">
+        <button id="bulkAddCancel" class="btn" type="button">취소</button>
+        <button id="bulkAddSubmit" class="btn primary" type="button" disabled>선택 항목 추가</button>
+      </div>
+    </div>
+  </div>
+
   <datalist id="siteOptions"></datalist>
 
   <div id="imageLightbox" class="image-lightbox hidden" role="dialog" aria-modal="true" aria-label="이미지 크게 보기">
@@ -1794,29 +1958,29 @@
   <script src="js/vendor/Sortable.min.js?v=84"></script>
   <script src="js/e2e.js?v=84"></script>
   <script src="js/theme.js?v=86"></script>
-  <script src="js/api.js?v=107"></script>
+  <script src="js/api.js?v=109"></script>
   <script src="js/toast.js?v=2"></script>
   <script src="js/sites.js?v=84"></script>
   <script src="js/help.js?v=85"></script>
   <script src="js/urlsync.js?v=84"></script>
   <script src="js/nav.js?v=128"></script>
   <script src="js/router.js?v=86"></script>
-  <script src="js/modals.js?v=129"></script>
-  <script src="js/db.js?v=128"></script>
+  <script src="js/modals.js?v=132"></script>
+  <script src="js/db.js?v=131"></script>
   <script src="js/console.js?v=5"></script>
   <script src="js/artists.js?v=1"></script>
-  <script src="js/profiles.js?v=129"></script>
+  <script src="js/profiles.js?v=130"></script>
   <script src="js/rules.js?v=86"></script>
   <script src="js/watcher.js?v=85"></script>
   <script src="js/logs.js?v=87"></script>
   <script src="js/trash.js?v=86"></script>
   <script src="js/peer.js?v=84"></script>
   <script src="js/source-card.js?v=4"></script>
-  <script src="js/home.js?v=131"></script>
+  <script src="js/home.js?v=132"></script>
   <script src="js/update.js?v=84"></script>
   <script src="js/remote.js?v=86"></script>
   <script src="js/install.js?v=84"></script>
-  <script src="js/app.js?v=108"></script>
+  <script src="js/app.js?v=109"></script>
   <script>
     // PWA: 보안 컨텍스트(https/localhost)에서만 등록된다.
     // 릴레이 서브패스(`/h/<host_id>/`)에서는 그 하위에서 등록해 스코프를 맞춘다.

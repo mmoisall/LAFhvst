@@ -852,6 +852,21 @@
     createSource: function (payload) {
       return request("/api/sources", { method: "POST", body: payload });
     },
+    previewBulkSources: function (payload) {
+      return request("/api/sources/bulk/preview", { method: "POST", body: payload || {} });
+    },
+    commitBulkSources: function (payload) {
+      return request("/api/sources/bulk", { method: "POST", body: payload || {} });
+    },
+    exportListBundle: function (folderId) {
+      var query = folderId !== null && folderId !== undefined && folderId !== ""
+        ? "?folder_id=" + encodeId(folderId)
+        : "";
+      return request("/api/lists/export" + query);
+    },
+    importListBundle: function (payload) {
+      return request("/api/lists/import", { method: "POST", body: payload || {} });
+    },
     updateSource: function (id, payload) {
       return request("/api/sources/" + encodeId(id), { method: "PUT", body: payload });
     },

@@ -6972,8 +6972,36 @@ body.remote-mode #serverModeBtn {
 #quickStatusList a.btn-sm { display: inline-flex; align-items: center; text-decoration: none; }
 #quickStatusList .btn-sm:disabled { opacity: 0.45; cursor: not-allowed; }
 
-.db-stopped-filter {
+.url-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.url-input-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.url-input-row .btn {
+  flex: none;
+  white-space: nowrap;
+}
+.db-site-filter {
   margin-left: auto;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.db-site-filter.is-active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.db-stopped-filter {
+  margin-left: 0;
 }
 #dbStoppedFilterBtn.is-active {
   border-color: var(--warn, #f59e0b);
@@ -7044,4 +7072,274 @@ body.remote-mode #serverModeBtn {
   opacity: 1;
   border: 1px solid var(--border);
   pointer-events: auto;
+}
+
+.run-random-fields.hidden {
+  display: none;
+}
+
+.stat-badge.run-random-badge.is-disabled {
+  opacity: 0.72;
+}
+
+/* ------------------------------------------------------------------ */
+/* Bulk Add Modal (#bulkAddModal)                                      */
+/* ------------------------------------------------------------------ */
+
+#bulkAddModal .bulk-add-modal {
+  width: min(860px, 96vw);
+  max-width: 860px;
+}
+
+.bulk-drop-zone {
+  margin-bottom: var(--sp-12);
+  padding: var(--sp-16) var(--sp-14);
+  border: 1.5px dashed var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--panel-2);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color var(--dur-fast, 0.15s) var(--ease), background var(--dur-fast, 0.15s) var(--ease);
+}
+
+.bulk-drop-zone:hover,
+.bulk-drop-zone:focus-visible,
+.bulk-drop-zone.is-dragover {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(249, 115, 22, 0.1));
+  outline: none;
+}
+
+.bulk-drop-title {
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fs-md);
+  color: var(--text);
+}
+
+.bulk-drop-hint {
+  margin: 0;
+  font-size: var(--fs-xs);
+}
+
+.bulk-add-textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 96px;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: var(--fs-sm);
+}
+
+.bulk-preview-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-10);
+  margin: var(--sp-8) 0;
+}
+
+.bulk-summary {
+  font-size: var(--fs-sm);
+}
+
+.bulk-preview-wrap {
+  max-height: 280px;
+  overflow: auto;
+  margin-bottom: var(--sp-12);
+  border: var(--bw-thin) solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--panel-2);
+}
+
+.bulk-preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+}
+
+.bulk-preview-table th,
+.bulk-preview-table td {
+  padding: var(--sp-7) var(--sp-8);
+  border-bottom: var(--bw-thin) solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.bulk-preview-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  color: var(--muted);
+  font-weight: var(--fw-semibold);
+}
+
+.bulk-preview-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.bulk-col-check {
+  width: 48px;
+  text-align: center;
+}
+
+.bulk-col-status {
+  width: 68px;
+  white-space: nowrap;
+}
+
+.bulk-col-site {
+  width: 100px;
+  white-space: nowrap;
+}
+
+.bulk-col-name {
+  min-width: 180px;
+  max-width: 340px;
+}
+
+.bulk-col-reason {
+  min-width: 120px;
+  font-size: var(--fs-xs);
+}
+
+.bulk-item-name {
+  font-weight: var(--fw-medium);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bulk-item-url {
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bulk-empty-cell {
+  text-align: center;
+  padding: var(--sp-16);
+}
+
+.bulk-row.is-duplicate,
+.bulk-row.is-invalid {
+  opacity: 0.78;
+}
+
+.bulk-status-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  border: var(--bw-thin) solid var(--border);
+  white-space: nowrap;
+}
+
+.bulk-status-badge.is-new {
+  color: var(--success);
+  border-color: var(--success-border, rgba(34, 197, 94, 0.5));
+  background: var(--success-soft, rgba(34, 197, 94, 0.12));
+}
+
+.bulk-status-badge.is-duplicate {
+  color: var(--warn);
+  border-color: var(--warn-border, rgba(234, 179, 8, 0.5));
+  background: var(--warn-soft, rgba(234, 179, 8, 0.12));
+}
+
+.bulk-status-badge.is-invalid {
+  color: var(--danger);
+  border-color: var(--danger-border, rgba(239, 68, 68, 0.5));
+  background: var(--danger-soft-faint, rgba(239, 68, 68, 0.12));
+}
+
+.bulk-queue-row {
+  margin-top: var(--sp-4);
+}
+
+/* ================================================================== */
+/* 온보딩 가이드 카드 (빈 DB 첫 실행)                                  */
+/* ================================================================== */
+.home-onboarding {
+  border-color: var(--accent);
+}
+
+.home-onboarding-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.home-onboarding-head h2 {
+  margin: 0 0 4px;
+}
+
+.home-onboarding-note {
+  margin: 0;
+  font-size: var(--fs-sm, 13px);
+}
+
+.home-onboarding-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.home-onboarding-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: var(--bw-thin, 1px) solid var(--border);
+  border-radius: var(--radius-md, 10px);
+  background: var(--panel-2, var(--bg));
+}
+
+.home-onboarding-step-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.home-onboarding-step-text strong {
+  font-size: var(--fs-sm, 13px);
+  color: var(--text);
+}
+
+.home-onboarding-step-text .muted {
+  font-size: var(--fs-xs, 12px);
+}
+
+.home-onboarding-step .btn-sm {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .home-onboarding-steps {
+    grid-template-columns: 1fr;
+  }
+
+  .home-onboarding-step {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  #bulkAddModal .bulk-add-modal {
+    width: 98vw;
+    padding: var(--sp-12);
+  }
+
+  .bulk-preview-table {
+    min-width: 560px;
+  }
 }

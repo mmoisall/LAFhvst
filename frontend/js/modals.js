@@ -1533,6 +1533,7 @@
     byId("entitySavePath").classList.remove("is-inherited");
     updateSavePathInherited(source);
     byId("entityUrl").value = source && source.url ? source.url : "";
+    updateUrlOpenBtn();
     byId("entitySite").value = source && source.site ? source.site : "";
     byId("entityKey").value = source && source.key ? source.key : "";
     loadDcFilters(source);
@@ -2313,6 +2314,525 @@
     });
   }
 
+  // Bulk add modal state
+  var bulkState = {
+    items: [],
+    selected: {},
+    lastPayload: null,
+    debounceTimer: null,
+    previewSeq: 0,
+    submitting: false,
+    bound: false
+  };
+
+  function populateBulkFolders(selectedId) {
+    var select = byId("bulkAddFolder");
+    if (!select) {
+      return Promise.resolve();
+    }
+    if (!window.API || !window.API.getFolders) {
+      return Promise.resolve();
+    }
+    return window.API.getFolders().then(function (folders) {
+      select.innerHTML = "";
+      var rootOption = document.createElement("option");
+      rootOption.value = "";
+      rootOption.textContent = "루트 (Root)";
+      select.appendChild(rootOption);
+      (folders || []).forEach(function (folder) {
+        var option = document.createElement("option");
+        option.value = String(folder.id);
+        option.textContent = folder.name;
+        select.appendChild(option);
+      });
+      var target = selectedId === undefined ? currentFolderId() : selectedId;
+      select.value = target === null || target === undefined ? "" : String(target);
+    }).catch(function () {});
+  }
+
+  function bulkSelectedNewItems() {
+    return (bulkState.items || []).filter(function (item) {
+      return item && item.status === "new" && Boolean(bulkState.selected[item.index]);
+    });
+  }
+
+  function syncBulkSubmitState() {
+    var submitBtn = byId("bulkAddSubmit");
+    if (!submitBtn) {
+      return;
+    }
+    var count = bulkSelectedNewItems().length;
+    submitBtn.disabled = bulkState.submitting || count === 0;
+    submitBtn.textContent = count > 0 ? ("선택 항목 추가 (" + count + ")") : "선택 항목 추가";
+  }
+
+  function bulkStatusLabel(status) {
+    if (status === "new") {
+      return "신규";
+    }
+    if (status === "duplicate") {
+      return "중복";
+    }
+    return "오류";
+  }
+
+  function bulkReasonText(item) {
+    if (!item) {
+      return "";
+    }
+    if (item.status === "duplicate") {
+      if (item.duplicate_of) {
+        var dupSite = item.duplicate_of.site || "";
+        var dupName = item.duplicate_of.name || "";
+        if (dupSite && dupName) {
+          return dupSite + " - " + dupName;
+        }
+        return dupSite || dupName || (item.reason || "이미 등록된 소스");
+      }
+      return item.reason || "이미 등록된 소스";
+    }
+    if (item.status === "invalid") {
+      return item.reason || "유효하지 않은 URL";
+    }
+    return item.folder_path || "";
+  }
+
+  function renderBulkSummary(counts) {
+    var summary = byId("bulkAddSummary");
+    if (!summary) {
+      return;
+    }
+    if (!counts) {
+      summary.textContent = "URL을 입력하거나 파일을 선택하세요.";
+      return;
+    }
+    var text = "신규 " + (counts.new || 0) +
+      " · 중복 스킵 " + (counts.duplicate || 0) +
+      " · 오류 " + (counts.invalid || 0);
+    if ((counts.deduped_in_input || 0) > 0) {
+      text += " · 입력 중복 제거 " + counts.deduped_in_input;
+    }
+    summary.textContent = text;
+  }
+
+  function renderBulkPreviewTable() {
+    var tbody = byId("bulkAddTableBody");
+    if (!tbody) {
+      return;
+    }
+    tbody.innerHTML = "";
+    var items = bulkState.items || [];
+    if (!items.length) {
+      var emptyRow = document.createElement("tr");
+      var emptyCell = document.createElement("td");
+      emptyCell.colSpan = 5;
+      emptyCell.className = "muted bulk-empty-cell";
+      emptyCell.textContent = "미리보기 항목이 없습니다.";
+      emptyRow.appendChild(emptyCell);
+      tbody.appendChild(emptyRow);
+      syncBulkSubmitState();
+      return;
+    }
+    items.forEach(function (item) {
+      var status = item.status || "invalid";
+      var isNew = status === "new";
+      var tr = document.createElement("tr");
+      tr.className = "bulk-row is-" + status;
+
+      var tdCheck = document.createElement("td");
+      tdCheck.className = "bulk-col-check";
+      var cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.disabled = !isNew;
+      cb.checked = isNew && Boolean(bulkState.selected[item.index]);
+      cb.setAttribute("aria-label", (item.name || item.url || "항목") + " 선택");
+      cb.addEventListener("change", function () {
+        bulkState.selected[item.index] = cb.checked;
+        syncBulkSubmitState();
+      });
+      tdCheck.appendChild(cb);
+
+      var tdStatus = document.createElement("td");
+      tdStatus.className = "bulk-col-status";
+      var badge = document.createElement("span");
+      badge.className = "bulk-status-badge is-" + status;
+      badge.textContent = bulkStatusLabel(status);
+      tdStatus.appendChild(badge);
+
+      var tdSite = document.createElement("td");
+      tdSite.className = "bulk-col-site";
+      tdSite.textContent = item.site || "-";
+
+      var tdName = document.createElement("td");
+      tdName.className = "bulk-col-name";
+      var nameLine = document.createElement("div");
+      nameLine.className = "bulk-item-name";
+      nameLine.textContent = item.name || "-";
+      var urlLine = document.createElement("div");
+      urlLine.className = "bulk-item-url muted";
+      urlLine.textContent = item.url || "";
+      urlLine.title = item.url || "";
+      tdName.appendChild(nameLine);
+      tdName.appendChild(urlLine);
+
+      var tdReason = document.createElement("td");
+      tdReason.className = "bulk-col-reason muted";
+      tdReason.textContent = bulkReasonText(item);
+
+      tr.appendChild(tdCheck);
+      tr.appendChild(tdStatus);
+      tr.appendChild(tdSite);
+      tr.appendChild(tdName);
+      tr.appendChild(tdReason);
+      tbody.appendChild(tr);
+    });
+    syncBulkSubmitState();
+  }
+
+  function resetBulkPreview(message) {
+    bulkState.items = [];
+    bulkState.selected = {};
+    var summary = byId("bulkAddSummary");
+    if (summary) {
+      summary.textContent = message || "URL을 입력하거나 파일을 선택하세요.";
+    }
+    renderBulkPreviewTable();
+  }
+
+  function runBulkPreview(payload) {
+    var effectivePayload = payload;
+    if (!effectivePayload) {
+      var textEl = byId("bulkAddText");
+      var text = textEl ? textEl.value.trim() : "";
+      if (text) {
+        effectivePayload = { text: text };
+      } else if (bulkState.lastPayload) {
+        effectivePayload = bulkState.lastPayload;
+      } else {
+        resetBulkPreview();
+        return Promise.resolve();
+      }
+    }
+    bulkState.lastPayload = effectivePayload;
+    var seq = ++bulkState.previewSeq;
+    var summary = byId("bulkAddSummary");
+    if (summary) {
+      summary.textContent = "분석 중…";
+    }
+    return window.API.previewBulkSources(effectivePayload).then(function (data) {
+      if (seq !== bulkState.previewSeq) {
+        return;
+      }
+      var items = (data && Array.isArray(data.items)) ? data.items : [];
+      bulkState.items = items;
+      bulkState.selected = {};
+      items.forEach(function (item) {
+        if (item && item.status === "new") {
+          bulkState.selected[item.index] = true;
+        }
+      });
+      renderBulkSummary((data && data.counts) || {
+        new: items.filter(function (x) { return x.status === "new"; }).length,
+        duplicate: items.filter(function (x) { return x.status === "duplicate"; }).length,
+        invalid: items.filter(function (x) { return x.status === "invalid"; }).length,
+        deduped_in_input: 0
+      });
+      renderBulkPreviewTable();
+    }).catch(function (error) {
+      if (seq !== bulkState.previewSeq) {
+        return;
+      }
+      resetBulkPreview((error && error.message) || "미리보기 분석에 실패했습니다.");
+      showToast((error && error.message) || "미리보기 분석에 실패했습니다.", "error");
+    });
+  }
+
+  function scheduleBulkTextPreview() {
+    if (bulkState.debounceTimer !== null) {
+      window.clearTimeout(bulkState.debounceTimer);
+    }
+    bulkState.debounceTimer = window.setTimeout(function () {
+      bulkState.debounceTimer = null;
+      var textEl = byId("bulkAddText");
+      var text = textEl ? textEl.value.trim() : "";
+      if (!text) {
+        bulkState.lastPayload = null;
+        resetBulkPreview();
+        return;
+      }
+      runBulkPreview({ text: text });
+    }, 300);
+  }
+
+  function handleBulkFile(file) {
+    if (!file) {
+      return;
+    }
+    var name = String(file.name || "").toLowerCase();
+    var reader = new FileReader();
+    reader.onload = function () {
+      var content = String(reader.result || "");
+      if (name.endsWith(".json")) {
+        var parsed;
+        try {
+          parsed = JSON.parse(content);
+        } catch (error) {
+          showToast("유효한 JSON 파일이 아닙니다.", "error");
+          return;
+        }
+        runBulkPreview({ bundle: parsed });
+      } else if (name.endsWith(".html") || name.endsWith(".htm")) {
+        runBulkPreview({ bookmarks_html: content });
+      } else if (name.endsWith(".txt")) {
+        var textEl = byId("bulkAddText");
+        if (textEl) {
+          textEl.value = content;
+        }
+        runBulkPreview({ text: content });
+      } else {
+        showToast("지원하지 않는 파일 형식입니다. (.txt, .html, .json)", "error");
+      }
+    };
+    reader.onerror = function () {
+      showToast("파일을 읽지 못했습니다.", "error");
+    };
+    reader.readAsText(file, "utf-8");
+  }
+
+  function closeBulkAdd() {
+    if (bulkState.debounceTimer !== null) {
+      window.clearTimeout(bulkState.debounceTimer);
+      bulkState.debounceTimer = null;
+    }
+    hideModal("bulkAddModal");
+  }
+
+  function submitBulkAdd() {
+    if (bulkState.submitting) {
+      return;
+    }
+    var selected = bulkSelectedNewItems();
+    if (!selected.length) {
+      syncBulkSubmitState();
+      return;
+    }
+    var folderEl = byId("bulkAddFolder");
+    var rawFolder = folderEl ? folderEl.value : "";
+    var folderId = rawFolder === "" ? null : parseInt(rawFolder, 10);
+    if (folderId !== null && isNaN(folderId)) {
+      folderId = null;
+    }
+    var tagsEl = byId("bulkAddTags");
+    var tagList = splitTags(tagsEl ? tagsEl.value : "");
+    var queueEl = byId("bulkAddQueueNow");
+    var queueNow = Boolean(queueEl && queueEl.checked);
+    var items = selected.map(function (item) {
+      return {
+        url: item.url,
+        site: item.site || null,
+        key: item.key || null,
+        name: item.name || null,
+        tag_list: Array.isArray(item.tags) ? item.tags : []
+      };
+    });
+    bulkState.submitting = true;
+    syncBulkSubmitState();
+    var isBundleImport = Boolean(bulkState.lastPayload && bulkState.lastPayload.bundle);
+    var submitPromise;
+    if (isBundleImport) {
+      var rawBundle = bulkState.lastPayload.bundle;
+      var selectedUrls = {};
+      var selectedSiteKeys = {};
+      selected.forEach(function (item) {
+        if (item.url) {
+          selectedUrls[String(item.url).trim().toLowerCase()] = true;
+        }
+        if (item.site && item.key) {
+          selectedSiteKeys[String(item.site).trim().toLowerCase() + "|" + String(item.key).trim().toLowerCase()] = true;
+        }
+      });
+      var filteredSources = Array.isArray(rawBundle.sources)
+        ? rawBundle.sources.filter(function (src) {
+          if (!src || typeof src !== "object") {
+            return false;
+          }
+          var srcUrl = src.url ? String(src.url).trim().toLowerCase() : "";
+          if (srcUrl && selectedUrls[srcUrl]) {
+            return true;
+          }
+          var srcSite = src.site ? String(src.site).trim().toLowerCase() : "";
+          var srcKey = src.key ? String(src.key).trim().toLowerCase() : "";
+          if (srcSite && srcKey && selectedSiteKeys[srcSite + "|" + srcKey]) {
+            return true;
+          }
+          return false;
+        })
+        : [];
+      var filteredBundle = {};
+      Object.keys(rawBundle).forEach(function (k) {
+        filteredBundle[k] = rawBundle[k];
+      });
+      filteredBundle.sources = filteredSources;
+      submitPromise = window.API.importListBundle({
+        bundle: filteredBundle,
+        parent_folder_id: folderId,
+        queue_now: queueNow
+      });
+    } else {
+      submitPromise = window.API.commitBulkSources({
+        items: items,
+        folder_id: folderId,
+        tag_list: tagList,
+        queue_now: queueNow
+      });
+    }
+    submitPromise.then(function (result) {
+      var counts = (result && result.counts) || {};
+      var createdCount = counts.created !== undefined ? counts.created : ((result && result.created && result.created.length) || 0);
+      var skippedCount = counts.skipped !== undefined ? counts.skipped : ((result && result.skipped && result.skipped.length) || 0);
+      var queuedCount = (result && result.queued) || 0;
+      var parts = ["추가 " + createdCount + "건"];
+      if ((counts.folders_created || 0) > 0) {
+        parts.push("폴더 " + counts.folders_created + "개");
+      }
+      if (skippedCount > 0) {
+        parts.push("스킵 " + skippedCount + "건");
+      }
+      if (queuedCount > 0) {
+        parts.push("수집 대기 " + queuedCount + "건");
+      }
+      showToast("일괄 추가 완료 · " + parts.join(" · "), "success");
+      closeBulkAdd();
+      if (window.DBExplorer) {
+        if (window.DBExplorer.reload) {
+          window.DBExplorer.reload();
+        } else if (window.DBExplorer.refresh) {
+          window.DBExplorer.refresh();
+        }
+      }
+      if (window.SourceConsole && window.SourceConsole.isOpen && window.SourceConsole.isOpen()) {
+        window.SourceConsole.refresh();
+      }
+      if (window.SiteSuggestions) {
+        window.SiteSuggestions.invalidate();
+      }
+    }).catch(function (error) {
+      showToast((error && error.message) || "일괄 추가에 실패했습니다.", "error");
+    }).finally(function () {
+      bulkState.submitting = false;
+      syncBulkSubmitState();
+    });
+  }
+
+  function bindBulkAddEvents() {
+    if (bulkState.bound) {
+      return;
+    }
+    var modal = byId("bulkAddModal");
+    if (!modal) {
+      return;
+    }
+    bulkState.bound = true;
+    var dropZone = byId("bulkAddDropZone");
+    var fileInput = byId("bulkAddFileInput");
+    var textEl = byId("bulkAddText");
+    var previewBtn = byId("bulkAddPreviewBtn");
+    var submitBtn = byId("bulkAddSubmit");
+    var cancelBtn = byId("bulkAddCancel");
+
+    if (dropZone && fileInput) {
+      dropZone.addEventListener("click", function (event) {
+        if (event.target === fileInput) {
+          return;
+        }
+        fileInput.value = "";
+        fileInput.click();
+      });
+      dropZone.addEventListener("keydown", function (event) {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          fileInput.value = "";
+          fileInput.click();
+        }
+      });
+      dropZone.addEventListener("dragover", function (event) {
+        event.preventDefault();
+        dropZone.classList.add("is-dragover");
+      });
+      dropZone.addEventListener("dragleave", function (event) {
+        if (event.target === dropZone || !dropZone.contains(event.relatedTarget)) {
+          dropZone.classList.remove("is-dragover");
+        }
+      });
+      dropZone.addEventListener("drop", function (event) {
+        event.preventDefault();
+        dropZone.classList.remove("is-dragover");
+        var files = event.dataTransfer && event.dataTransfer.files;
+        if (files && files.length) {
+          handleBulkFile(files[0]);
+        }
+      });
+      fileInput.addEventListener("change", function () {
+        if (fileInput.files && fileInput.files.length) {
+          handleBulkFile(fileInput.files[0]);
+        }
+      });
+    }
+    if (textEl) {
+      textEl.addEventListener("input", scheduleBulkTextPreview);
+    }
+    if (previewBtn) {
+      previewBtn.addEventListener("click", function () {
+        runBulkPreview(null);
+      });
+    }
+    if (submitBtn) {
+      submitBtn.addEventListener("click", submitBulkAdd);
+    }
+    if (cancelBtn) {
+      cancelBtn.addEventListener("click", closeBulkAdd);
+    }
+    modal.addEventListener("mousedown", function (event) {
+      if (event.target === modal) {
+        closeBulkAdd();
+      }
+    });
+  }
+
+  function openBulkAdd(defaultFolderId) {
+    var modal = byId("bulkAddModal");
+    if (!modal) {
+      return;
+    }
+    bindBulkAddEvents();
+    bulkState.lastPayload = null;
+    bulkState.previewSeq += 1;
+    bulkState.submitting = false;
+    var textEl = byId("bulkAddText");
+    if (textEl) {
+      textEl.value = "";
+    }
+    var fileInput = byId("bulkAddFileInput");
+    if (fileInput) {
+      fileInput.value = "";
+    }
+    var tagsEl = byId("bulkAddTags");
+    if (tagsEl) {
+      tagsEl.value = "";
+    }
+    var queueEl = byId("bulkAddQueueNow");
+    if (queueEl) {
+      queueEl.checked = false;
+    }
+    var dropZone = byId("bulkAddDropZone");
+    if (dropZone) {
+      dropZone.classList.remove("is-dragover");
+    }
+    resetBulkPreview();
+    showModal("bulkAddModal");
+    populateBulkFolders(defaultFolderId);
+  }
+
   function closeSiteKeys() {
     hideModal("siteKeysModal");
   }
@@ -2815,6 +3335,16 @@
     input.addEventListener("keydown", function (event) { handleTagKeydown(input, event); });
   }
 
+  function updateUrlOpenBtn() {
+    var btn = byId("entityUrlOpenBtn");
+    var field = byId("entityUrl");
+    if (!btn || !field) {
+      return;
+    }
+    var url = (field.value || "").trim();
+    btn.disabled = !/^https?:\/\//i.test(url);
+  }
+
   function init() {
     if (window.UrlSync) {
       window.UrlSync.bind({ url: "entityUrl", site: "entitySite", key: "entityKey" });
@@ -2829,7 +3359,18 @@
     var dcUrlField = byId("entityUrl");
     if (dcUrlField) {
       dcUrlField.addEventListener("input", function () {
+        updateUrlOpenBtn();
         window.setTimeout(updateDcFilterVisibility, 400);
+      });
+      dcUrlField.addEventListener("change", updateUrlOpenBtn);
+    }
+    var urlOpenBtn = byId("entityUrlOpenBtn");
+    if (urlOpenBtn) {
+      urlOpenBtn.addEventListener("click", function () {
+        var url = (byId("entityUrl").value || "").trim();
+        if (/^https?:\/\//i.test(url)) {
+          window.open(url, "_blank", "noopener,noreferrer");
+        }
       });
     }
     ["entityDcSubjects", "entityDcAuthors", "entityDcCommentExclude", "entityDcRecommend", "entityDcExtraPages"].forEach(function (id) {
@@ -2964,6 +3505,9 @@
       if (!byId("entityModal").classList.contains("hidden")) {
         closeEntity();
         closed = true;
+      } else if (byId("bulkAddModal") && !byId("bulkAddModal").classList.contains("hidden")) {
+        closeBulkAdd();
+        closed = true;
       } else if (!byId("colSelectModal").classList.contains("hidden")) {
         closeColumns();
         closed = true;
@@ -2996,6 +3540,7 @@
         closeSiteKeys();
       }
     });
+    bindBulkAddEvents();
   }
 
   window.Modals = {
@@ -3005,6 +3550,7 @@
     openBatchEdit: openBatchEdit,
     openColumns: openColumns,
     openSiteKeys: openSiteKeys,
+    openBulkAdd: openBulkAdd,
     close: closeEntity
   };
 })(window, document);

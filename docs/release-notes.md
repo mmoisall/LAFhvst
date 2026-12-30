@@ -1,3 +1,32 @@
+## 하이라이트 (v0.5.0)
+
+LAFhvst v0.5.0은 개인 수집가를 위한 로컬 백업·리스팅 관리 및 지인 간 결손 복구(Peer Sync) 워크플로를 더 쉽게 시작하고 공유할 수 있도록 정리한 릴리스입니다.
+
+### 초간편 일괄 리스팅 & 리스트 번들
+
+- **일괄 추가 모달 (`POST /api/sources/bulk/preview`, `POST /api/sources/bulk`)**: URL 목록, 브라우저 북마크 HTML, 리스트 번들 JSON을 붙여넣거나 드롭해 미리보기·중복 스킵 후 한 번에 등록할 수 있습니다.
+- **프라이버시 안전 리스트 번들 (`GET /api/lists/export`, `POST /api/lists/import`)**: `lafhvst-list-v1.json` 형식으로 폴더 트리와 소스 목록을 내보내고 가져옵니다. 프로파일·쿠키·인증 토큰·로컬 절대경로·설정·비공개 메모·오류 로그는 포함하지 않습니다.
+
+### 정규 소스 식별자 & Peer Sync 호환성
+
+- `core/source_identity.py`로 사이트 별칭·핸들/숫자 ID 정규화를 통합하고, 표시명 변경 시 디스크 폴더가 갈라지지 않는 불변 폴더 정책을 고정했습니다.
+- `core/peer_sync.py`가 정규 식별자 기준으로 소스를 매칭하도록 보강해, 번들로 가져온 소스도 추후 Peer Sync에서 바로 이어집니다. (DB 스키마 변경 0건)
+
+### 첫 실행 온보딩 · 공식 지원 사이트 · 실행 랜덤화
+
+- **10분 온보딩 체크리스트**: 빈 DB 상태에서 홈 상단에 닫기 가능한 4단계 안내 카드(저장 폴더 확인 · Core 프로파일 로그인(선택) · 일괄 추가 · 첫 수집 실행)를 표시합니다.
+- **공식 지원 사이트 명시**: Core 4(`twitter`, `pixiv`, `bluesky`, `e621`) + `dcinside`를 공식 지원으로 정리하고, 나머지 사이트는 `gallery-dl` 기본 통과(best-effort)로 안내합니다.
+- **프로필 실행 랜덤화**: 전역 기본값과 프로필/그룹별 주기 지터·실행 간 지연을 지원해 수집 스케줄을 안정적으로 분산할 수 있습니다.
+
+### English summary
+
+LAFhvst v0.5.0 streamlines local backup, listing management, and peer gap-recovery (Peer Sync) for personal collectors.
+
+- **Bulk listing import**: paste or drop URL lists, browser bookmarks HTML, or listing bundle JSON with preview and deduplication (`POST /api/sources/bulk/preview`, `POST /api/sources/bulk`).
+- **Privacy-safe listing bundles (`lafhvst-list-v1.json`)**: export and import folder trees and source lists (`GET /api/lists/export`, `POST /api/lists/import`) while excluding credentials, cookies, tokens, local absolute paths, config, private memos, and error logs.
+- **Canonical source identity & immutable folders**: unified canonical key normalization (`core/source_identity.py`) and stable folder naming upgraded Peer Sync matching without any DB schema changes.
+- **Onboarding, supported sites & execution randomization**: added a dismissible 4-step first-run onboarding checklist on an empty DB, documented official support for Core 4 (`twitter`, `pixiv`, `bluesky`, `e621`) + `dcinside` (other sites best-effort via `gallery-dl`), and added global/per-profile/group cycle jitter and inter-run delay.
+
 ## 하이라이트 (v0.4.2)
 
 ### 감시 브라우저 기동 크래시 수정

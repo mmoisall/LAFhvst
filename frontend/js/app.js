@@ -40,6 +40,22 @@
       if (egressRatio && settings.egressHeadroomRatio != null) {
         egressRatio.value = settings.egressHeadroomRatio;
       }
+      var runRandomEnabled = document.getElementById("profileRunRandomEnabledToggle");
+      if (runRandomEnabled) {
+        runRandomEnabled.checked = settings.profileRunRandomEnabled === true;
+      }
+      var cycleJitterPct = document.getElementById("profileCycleJitterPctInput");
+      if (cycleJitterPct && settings.profileCycleJitterPct != null) {
+        cycleJitterPct.value = settings.profileCycleJitterPct;
+      }
+      var runDelayMin = document.getElementById("profileRunDelayMinInput");
+      if (runDelayMin && settings.profileRunDelayMin != null) {
+        runDelayMin.value = settings.profileRunDelayMin;
+      }
+      var runDelayMax = document.getElementById("profileRunDelayMaxInput");
+      if (runDelayMax && settings.profileRunDelayMax != null) {
+        runDelayMax.value = settings.profileRunDelayMax;
+      }
       var twitterKeys = document.getElementById("twitterCanonicalKeysToggle");
       if (twitterKeys) {
         twitterKeys.checked = settings.twitterCanonicalKeys !== false;
@@ -389,6 +405,17 @@
       var value = el ? parseFloat(el.value) : NaN;
       return isNaN(value) ? fallback : Math.max(0, value);
     }
+    function clampedNumber(id, fallback, minVal, maxVal, isInt) {
+      var el = document.getElementById(id);
+      var raw = el ? (isInt ? parseInt(el.value, 10) : parseFloat(el.value)) : NaN;
+      var value = isNaN(raw) ? fallback : raw;
+      return Math.max(minVal, Math.min(maxVal, value));
+    }
+    var runDelayMin = clampedNumber("profileRunDelayMinInput", 5, 0, 600, false);
+    var runDelayMax = clampedNumber("profileRunDelayMaxInput", 30, 0, 600, false);
+    if (runDelayMax < runDelayMin) {
+      runDelayMax = runDelayMin;
+    }
     var argsRaw = document.getElementById("itemConfigArgs")
       ? document.getElementById("itemConfigArgs").value : "";
     var argsList = argsRaw.split(/[\n,]/).map(function (token) {
@@ -443,6 +470,12 @@
       egressHeadroomRatio: document.getElementById("egressHeadroomRatioInput")
         ? (parseFloat(document.getElementById("egressHeadroomRatioInput").value) || 0.9)
         : 0.9,
+      profileRunRandomEnabled: document.getElementById("profileRunRandomEnabledToggle")
+        ? document.getElementById("profileRunRandomEnabledToggle").checked
+        : false,
+      profileCycleJitterPct: clampedNumber("profileCycleJitterPctInput", 20, 0, 50, true),
+      profileRunDelayMin: runDelayMin,
+      profileRunDelayMax: runDelayMax,
       twitterCanonicalKeys: document.getElementById("twitterCanonicalKeysToggle")
         ? document.getElementById("twitterCanonicalKeysToggle").checked
         : true,

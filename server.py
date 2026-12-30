@@ -6,6 +6,7 @@ import json
 import mimetypes
 import os
 import platform
+import random
 import re
 import secrets
 import shutil
@@ -34,6 +35,7 @@ from core import (
     browse,
     browser_manager,
     browser_watcher,
+    bulk_listing,
     database,
     dcinside,
     discord_report,
@@ -42,6 +44,7 @@ from core import (
     favicons,
     friends,
     gdl_executor,
+    list_bundle,
     pixiv_auth,
     kde,
     metadata,
@@ -124,6 +127,10 @@ DEFAULT_SETTINGS = {
     # 이그레스 사전 게이트: 학습 상한의 비율을 넘으면 윈도우가 돌 때까지 새 수집을 멈춘다.
     "egressBudgetGate": True,
     "egressHeadroomRatio": 0.9,
+    "profileRunRandomEnabled": False,
+    "profileCycleJitterPct": 20,
+    "profileRunDelayMin": 5.0,
+    "profileRunDelayMax": 30.0,
     "watcherAutoStart": False,
     "watcherHeadless": True,
     "watcherSites": [],
@@ -457,6 +464,101 @@ def _normalize_egress_headroom(raw) -> float:
     return round(min(1.0, max(models.EGRESS_HEADROOM_RATIO_MIN, ratio)), 2)
 
 
+def _normalize_run_randomization_settings(settings: dict) -> None:
+    """Clamp global profile execution randomization settings in-place."""
+    settings["profileRunRandomEnabled"] = bool(settings.get("profileRunRandomEnabled", False))
+    settings["profileCycleJitterPct"] = models._clamp_int(
+        settings.get("profileCycleJitterPct", models.DEFAULT_CYCLE_JITTER_PCT),
+        models.RUN_RANDOM_JITTER_MIN,
+        models.RUN_RANDOM_JITTER_MAX,
+        models.DEFAULT_CYCLE_JITTER_PCT,
+    )
+    delay_min = models._safe_float(
+        settings.get("profileRunDelayMin", models.DEFAULT_RUN_DELAY_MIN),
+        models.RUN_RANDOM_DELAY_MIN,
+        models.RUN_RANDOM_DELAY_MAX,
+        models.DEFAULT_RUN_DELAY_MIN,
+    )
+    delay_max = models._safe_float(
+        settings.get("profileRunDelayMax", models.DEFAULT_RUN_DELAY_MAX),
+        models.RUN_RANDOM_DELAY_MIN,
+        models.RUN_RANDOM_DELAY_MAX,
+        models.DEFAULT_RUN_DELAY_MAX,
+    )
+    if delay_max < delay_min:
+        delay_max = delay_min
+    settings["profileRunDelayMin"] = delay_min
+    settings["profileRunDelayMax"] = delay_max
+
+
+_profile_run_slot_lock = threading.Lock()
+_profile_next_run_monotonic: dict[str, float] = {}
+MAX_RUN_DELAY_QUEUE_SECONDS = 1800.0
+
+
+def _reserve_profile_run_delay(
+    bucket_key: str,
+    delay_min: float,
+    delay_max: float,
+    now_mono: float | None = None,
+    rng=None,
+) -> float:
+    """Reserve a randomized start time for bucket_key and return seconds to wait."""
+    lo = max(models.RUN_RANDOM_DELAY_MIN, min(models.RUN_RANDOM_DELAY_MAX, float(delay_min or 0.0)))
+    hi = max(models.RUN_RANDOM_DELAY_MIN, min(models.RUN_RANDOM_DELAY_MAX, float(delay_max or 0.0)))
+    if hi < lo:
+        hi = lo
+    if hi <= 0.0:
+        return 0.0
+    now = time.monotonic() if now_mono is None else float(now_mono)
+    gap = (rng or random).uniform(lo, hi)
+    with _profile_run_slot_lock:
+        base = max(now, _profile_next_run_monotonic.get(bucket_key, 0.0))
+        scheduled_at = min(now + MAX_RUN_DELAY_QUEUE_SECONDS, base + gap)
+        _profile_next_run_monotonic[bucket_key] = scheduled_at
+    return max(0.0, scheduled_at - now)
+
+
+async def _wait_with_cancel(seconds: float, cancel_token: gdl_executor.CancelToken) -> bool:
+    """Sleep for `seconds` in <=0.5s slices; return False if cancelled."""
+    remaining = max(0.0, float(seconds or 0.0))
+    while remaining > 0.0:
+        if cancel_token.cancelled:
+            return False
+        step = min(0.5, remaining)
+        await asyncio.sleep(step)
+        remaining -= step
+    return not cancel_token.cancelled
+
+
+def _run_randomization_for_source(source: dict) -> tuple[str, dict]:
+    """Return (bucket_key, resolved_randomization) for a source dict."""
+    pid = source.get("effective_profile_id")
+    gid = source.get("effective_profile_group_id")
+    site_key = str(source.get("site") or "").strip().lower()
+    profile_raw = None
+    group_raw = None
+    if pid:
+        bucket_key = f"profile:{pid}"
+        session = get_session()
+        try:
+            prof = session.get(models.Profile, pid)
+            profile_raw = prof.run_randomization if prof is not None else None
+        finally:
+            session.close()
+    elif gid:
+        bucket_key = f"group:{gid}"
+        session = get_session()
+        try:
+            grp = session.get(models.ProfileGroup, gid)
+            group_raw = grp.run_randomization if grp is not None else None
+        finally:
+            session.close()
+    else:
+        bucket_key = f"site:{site_key}"
+    return bucket_key, models.resolve_run_randomization(profile_raw, group_raw, SETTINGS)
+
+
 def _site_limit(site: str) -> int:
     limits = _normalize_site_concurrency(SETTINGS.get("siteConcurrency"))
     return limits.get(str(site or "").strip().lower(), 0)
@@ -516,6 +618,34 @@ class SourcePayload(BaseModel):
     profile_group_id: int | None = None
     profile_id: int | None = None
     move_files: bool = False
+    on_duplicate: Literal["allow", "return_existing", "error"] = "allow"
+
+
+class BulkPreviewPayload(BaseModel):
+    text: str | None = None
+    bookmarks_html: str | None = None
+    bundle: dict | None = None
+
+
+class BulkCreateItem(BaseModel):
+    url: str
+    site: str | None = None
+    key: str | None = None
+    name: str | None = None
+    tag_list: list[str] | None = None
+
+
+class BulkCreatePayload(BaseModel):
+    items: list[BulkCreateItem]
+    folder_id: int | None = None
+    tag_list: list[str] = []
+    queue_now: bool = False
+
+
+class ListImportPayload(BaseModel):
+    bundle: dict
+    parent_folder_id: int | None = None
+    queue_now: bool = False
 
 
 class ArtistRegionPayload(BaseModel):
@@ -548,6 +678,7 @@ class ProfilePayload(BaseModel):
     cooldown_until: str | None = None
     group_ids: list[int] | None = None
     is_site_default: bool | None = None
+    run_randomization: dict | None = None
 
 
 class ProfileGroupPayload(BaseModel):
@@ -561,6 +692,7 @@ class ProfileGroupPayload(BaseModel):
     shared_limit: bool | None = None
     cooldown_until: str | None = None
     is_site_default: bool | None = None
+    run_randomization: dict | None = None
 
 
 class ProfileLaunchPayload(BaseModel):
@@ -881,6 +1013,7 @@ async def lifespan(_app: FastAPI):
     SETTINGS["egressHeadroomRatio"] = _normalize_egress_headroom(
         SETTINGS.get("egressHeadroomRatio")
     )
+    _normalize_run_randomization_settings(SETTINGS)
     if SETTINGS.get("twitterCanonicalKeys", True):
         try:
             await asyncio.to_thread(_normalize_twitter_sources_worker)
@@ -892,7 +1025,8 @@ async def lifespan(_app: FastAPI):
     except Exception:
         pass
     scheduler.start_scheduler(
-        _start_collection, lambda: SETTINGS, _alt_scheduler_tick, _peer_scheduler_tick,
+        lambda ids: _start_collection(ids, scheduled=True),
+        lambda: SETTINGS, _alt_scheduler_tick, _peer_scheduler_tick,
         _friend_scheduler_tick, _audit_tick, _discord_report_tick,
     )
     # SNI 기반 차단(예: gelbooru) 우회용 로컬 릴레이. 허용 목적지가 제한돼 있고
@@ -1017,6 +1151,7 @@ def write_settings(payload: dict, request: Request) -> dict:
     SETTINGS["egressHeadroomRatio"] = _normalize_egress_headroom(
         SETTINGS.get("egressHeadroomRatio")
     )
+    _normalize_run_randomization_settings(SETTINGS)
     models.update_app_settings({key: SETTINGS[key] for key in DEFAULT_SETTINGS})
     if SETTINGS.get("twitterCanonicalKeys", True):
         try:
@@ -3165,13 +3300,122 @@ def get_source(source_id: int) -> dict:
         session.close()
 
 
+@app.post("/api/sources/bulk/preview")
+def preview_bulk_sources(payload: BulkPreviewPayload) -> dict:
+    session = _session()
+    try:
+        return bulk_listing.preview_bulk_sources(
+            session,
+            text=payload.text,
+            bookmarks_html=payload.bookmarks_html,
+            bundle=payload.bundle,
+        )
+    finally:
+        session.close()
+
+
+@app.post("/api/sources/bulk", status_code=201)
+async def create_bulk_sources(payload: BulkCreatePayload, request: Request) -> dict:
+    _require_scope(request, "control")
+    session = _session()
+    try:
+        result = bulk_listing.commit_bulk_sources(
+            session,
+            payload.items,
+            folder_id=payload.folder_id,
+            tag_list=payload.tag_list,
+        )
+    finally:
+        session.close()
+    created = result["created"]
+    queued = 0
+    if payload.queue_now and created:
+        _start_collection([s["id"] for s in created])
+        queued = len(created)
+    result["queued"] = queued
+    return result
+
+
+@app.get("/api/lists/export")
+def export_list_bundle(folder_id: int | None = Query(default=None)):
+    session = _session()
+    try:
+        try:
+            bundle = list_bundle.export_listing_bundle(session, folder_id=folder_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        return JSONResponse(
+            content=bundle,
+            headers={
+                "Content-Disposition": 'attachment; filename="lafhvst-list-v1.json"'
+            },
+        )
+    finally:
+        session.close()
+
+
+@app.post("/api/lists/import", status_code=201)
+async def import_list_bundle(payload: ListImportPayload, request: Request) -> dict:
+    _require_scope(request, "control")
+    session = _session()
+    try:
+        try:
+            result = list_bundle.import_listing_bundle(
+                session,
+                payload.bundle,
+                parent_folder_id=payload.parent_folder_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        session.close()
+    created = result["created"]
+    queued = 0
+    if payload.queue_now and created:
+        _start_collection([s["id"] for s in created])
+        queued = len(created)
+    result["queued"] = queued
+    return result
+
+
 @app.post("/api/sources", status_code=201)
 def create_source(payload: SourcePayload) -> dict:
     session = _session()
     try:
-        source = models.create_source(session, payload.model_dump(exclude_unset=True))
+        data = payload.model_dump(exclude_unset=True)
+        on_duplicate = data.pop("on_duplicate", "allow")
+        existing = models.find_duplicate_source(
+            session,
+            site=data.get("site"),
+            key=data.get("key"),
+            url=data.get("url"),
+        )
+        if existing is not None:
+            dup_info = {
+                "id": existing["id"],
+                "site": existing.get("site") or "",
+                "name": existing.get("name") or existing.get("url") or "",
+            }
+            if on_duplicate == "error":
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "message": "이미 등록된 소스입니다: %s - %s"
+                        % (dup_info["site"], dup_info["name"]),
+                        "duplicate_of": dup_info,
+                    },
+                )
+            if on_duplicate == "return_existing":
+                existing["duplicate"] = True
+                return existing
+        else:
+            dup_info = None
+        source = models.create_source(session, data)
         _normalize_twitter_source_id(session, source["id"])
-        return models.source_to_dict(session, session.get(models.Source, source["id"]))
+        created = models.source_to_dict(session, session.get(models.Source, source["id"]))
+        if dup_info is not None:
+            created["duplicate_warning"] = dup_info
+        return created
     finally:
         session.close()
 
@@ -5625,7 +5869,7 @@ def _record_learning(source_id, found, mtime):
         session.close()
 
 
-def _start_collection(source_ids, overrides=None) -> dict:
+def _start_collection(source_ids, overrides=None, scheduled: bool = False) -> dict:
     unique: list[int] = []
     for source_id in source_ids:
         if source_id is None or source_id in unique:
@@ -5642,7 +5886,7 @@ def _start_collection(source_ids, overrides=None) -> dict:
         if source["id"] in _running:
             started.append({"id": source["id"], "name": source["name"], "already_running": True})
             continue
-        task = asyncio.create_task(_collect_source(source["id"], overrides))
+        task = asyncio.create_task(_collect_source(source["id"], overrides, scheduled=scheduled))
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)
         started.append({"id": source["id"], "name": source["name"], "already_running": False})
@@ -5843,7 +6087,9 @@ def _cooldown_wait_for_source(source: dict) -> float | None:
     return None
 
 
-async def _collect_source(source_id: int, overrides: dict | None = None) -> dict:
+async def _collect_source(
+    source_id: int, overrides: dict | None = None, scheduled: bool = False
+) -> dict:
     if source_id in _running:
         return {"id": source_id, "status": "running"}
     _running.add(source_id)
@@ -5874,6 +6120,21 @@ async def _collect_source(source_id: int, overrides: dict | None = None) -> dict
         if wait_seconds and wait_seconds > 0:
             return _deferred_result(source_id, "profile_cooldown", wait_seconds)
         _deferred.pop(source_id, None)
+
+        # Scheduled runs wait a randomized per-profile/group gap before taking any
+        # site/global concurrency slot so other sites are never blocked.
+        if scheduled:
+            bucket_key, rand_cfg = await asyncio.to_thread(
+                _run_randomization_for_source, source
+            )
+            if rand_cfg["enabled"] and rand_cfg["delay_max"] > 0:
+                delay_s = _reserve_profile_run_delay(
+                    bucket_key, rand_cfg["delay_min"], rand_cfg["delay_max"]
+                )
+                if delay_s > 0:
+                    ok = await _wait_with_cancel(delay_s, cancel_token)
+                    if not ok:
+                        return {"id": source_id, "status": "cancelled"}
 
         # 사이트 한도를 먼저 잡고 전체 슬롯을 잡는다. 사이트 포화로 기다리는 소스가
         # 전체 슬롯을 붙잡고 다른 사이트의 실행을 막는 일을 줄인다.

@@ -7,16 +7,31 @@
 
 ## English
 
-A social media archiving engine built on FastAPI + pywebview. It uses
+A local backup & listing management tool for personal collectors with peer gap-recovery (Peer Sync),
+built on FastAPI + pywebview. It uses
 [gallery-dl](https://github.com/mikf/gallery-dl) as a backend to periodically collect media from
 multiple sites, and manages the folder/source tree, profiles, scheduler, watcher, logs, and
 alternate-path sync from a single local web UI.
 
+### Supported Sites
+
+- **Official Core 4 + DCInside**: `twitter`, `pixiv`, `bluesky`, `e621`, and `dcinside`
+- **Other sites**: best-effort pass-through via `gallery-dl`
+
 ### Features
 
 - **Source / Folder management**: manage site+key sources and the folders that group them in a tree
+- **Bulk listing import**: add multiple sources at once from a URL list, browser bookmarks HTML, or
+  a listing bundle JSON with preview and deduplication
+- **Privacy-safe listing bundles (`lafhvst-list-v1.json`)**: export and import folder/source lists
+  without credentials, cookies, tokens, local absolute paths, config, private memos, or error logs
+- **Canonical source identity & immutable folders**: consistent source keys (including numeric IDs
+  and domain aliases) and stable folder naming for seamless Peer Sync matching
+- **First-run onboarding checklist**: dismissible 4-step checklist on the Home screen when the
+  database is empty (save folder check, optional Core profile login, bulk add, first run)
 - **Scheduler**: periodic runs, cycles, relearn-based upload-cycle estimation
-- **Profiles**: per-site login sessions (Playwright persistent context) and profile groups
+- **Profiles & execution randomization**: per-site login sessions (Playwright persistent context),
+  profile groups, and global/per-profile/group cycle jitter and inter-run delay
 - **Watcher**: periodically refreshes site sessions and collects events
 - **Reactive Rules**: keyword-pattern based auto-classification rules
 - **Alternate paths (alt/cmb)**: sync original folders via hardlink/copy, flat merge, prune
@@ -313,15 +328,25 @@ LAFhvst/
 
 ## 한국어
 
-FastAPI + pywebview 기반의 소셜 미디어 아카이빙 엔진. [gallery-dl](https://github.com/mikf/gallery-dl)을
+개인 수집가를 위한 로컬 백업·리스팅 관리 및 지인 간 결손 복구(Peer Sync) 도구 (FastAPI + pywebview).
+[gallery-dl](https://github.com/mikf/gallery-dl)을
 백엔드로 사용해 여러 사이트의 미디어를 주기적으로 수집하고, 폴더/소스 트리, 프로필, 스케줄러,
 감시(watcher), 로그, 대체경로 동기화를 하나의 로컬 웹 UI에서 관리한다.
+
+### 지원 사이트
+
+- **공식 지원 (Core 4 + DCInside)**: `twitter`, `pixiv`, `bluesky`, `e621`, `dcinside`
+- **그 외 사이트**: `gallery-dl` 기본 통과(best-effort)
 
 ### 주요 기능
 
 - **소스/폴더 관리**: 사이트·키 기반 소스와 이를 묶는 폴더를 트리로 관리
+- **일괄 리스팅 임포트**: URL 목록·브라우저 북마크 HTML·리스트 번들 JSON을 미리보기·중복 제거와 함께 일괄 등록
+- **프라이버시 안전 리스트 번들 (`lafhvst-list-v1.json`)**: 자격증명·쿠키·토큰·로컬 절대경로·설정·비공개 메모·오류 로그를 제외한 폴더/소스 목록 내보내기·가져오기
+- **정규 소스 식별자 및 불변 폴더 정책**: 숫자 ID·도메인 별칭까지 정규화하고 표시명 변경 시 폴더 분리를 방지해 Peer Sync 매칭 일관성 유지
+- **첫 실행 10분 온보딩 체크리스트**: 빈 DB 상태에서 홈 상단에 닫기 가능한 4단계 안내 카드 표시(저장 폴더 확인 · Core 프로파일 로그인(선택) · 일괄 추가 · 첫 수집 실행)
 - **스케줄러**: 주기 실행, 사이클, 재학습(relearn) 기반 업로드 주기 추정
-- **프로필**: 사이트별 로그인 세션(Playwright persistent context) 관리 및 프로필 그룹
+- **프로필 및 실행 랜덤화**: 사이트별 로그인 세션(Playwright persistent context), 프로필 그룹, 전역 기본값 및 프로필/그룹별 주기 지터·실행 간 지연
 - **Watcher**: 사이트 세션을 주기적으로 새로고침하며 이벤트 수집
 - **Reactive Rules**: 키워드 패턴 기반 자동 분류 규칙
 - **대체경로(alt/cmb)**: 원본 폴더를 하드링크/복사로 동기화, 평탄 병합, prune

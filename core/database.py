@@ -215,6 +215,7 @@ _MIGRATIONS = {
         "pace_override": "TEXT DEFAULT ''",
         "pace_updated_at": "DATETIME",
         "order_index": "INTEGER",
+        "run_randomization": "TEXT DEFAULT ''",
     },
     "profile_learning_events": {
         "actor": "VARCHAR(20) DEFAULT 'system'",
@@ -236,6 +237,7 @@ _MIGRATIONS = {
         "shared_limit": "BOOLEAN DEFAULT 1",
         "is_site_default": "BOOLEAN DEFAULT 0",
         "order_index": "INTEGER",
+        "run_randomization": "TEXT DEFAULT ''",
     },
     "reactive_rules": {
         "name": "VARCHAR(255) DEFAULT ''",

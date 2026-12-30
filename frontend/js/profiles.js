@@ -102,6 +102,114 @@
   }
 
   // 인증 문제(쿠키 누락 / pixiv 토큰 무효) → 카드 배지
+  function formatRunRandomDelay(value) {
+    var num = Number(value);
+    if (!isFinite(num)) {
+      return "";
+    }
+    return Math.abs(num - Math.round(num)) < 0.001 ? String(Math.round(num)) : num.toFixed(1);
+  }
+
+  function runRandomBadge(entity) {
+    var rr = entity && entity.run_randomization;
+    if (!rr || typeof rr !== "object") {
+      return "";
+    }
+    if (rr.mode === "disabled") {
+      return '<span class="stat-badge run-random-badge is-disabled" title="전역 설정과 무관하게 실행 랜덤화 비활성">랜덤 <b>끔</b></span>';
+    }
+    if (rr.mode !== "enabled") {
+      return "";
+    }
+    var parts = [];
+    if (rr.cycle_jitter_pct != null && rr.cycle_jitter_pct !== "") {
+      parts.push("±" + Math.max(0, Math.min(50, Math.round(Number(rr.cycle_jitter_pct)))) + "%");
+    }
+    var hasMin = rr.delay_min != null && rr.delay_min !== "";
+    var hasMax = rr.delay_max != null && rr.delay_max !== "";
+    if (hasMin || hasMax) {
+      var minText = hasMin ? formatRunRandomDelay(rr.delay_min) : "전역";
+      var maxText = hasMax ? formatRunRandomDelay(rr.delay_max) : "전역";
+      parts.push(minText + "-" + maxText + "s");
+    }
+    var text = parts.length ? parts.join(" · ") : "전역값";
+    return '<span class="stat-badge run-random-badge" title="개별 실행 랜덤화 설정">랜덤 <b>' +
+      escapeHtml(text) + "</b></span>";
+  }
+
+  function syncRunRandomFields(prefix) {
+    var modeEl = byId(prefix + "RunRandomMode");
+    var fieldsEl = byId(prefix + "RunRandomFields");
+    if (!modeEl || !fieldsEl) {
+      return;
+    }
+    fieldsEl.classList.toggle("hidden", modeEl.value !== "enabled");
+  }
+
+  function loadRunRandomForm(prefix, rr) {
+    var modeEl = byId(prefix + "RunRandomMode");
+    var jitterEl = byId(prefix + "CycleJitterPct");
+    var minEl = byId(prefix + "RunDelayMin");
+    var maxEl = byId(prefix + "RunDelayMax");
+    var mode = "inherit";
+    if (rr && typeof rr === "object" && (rr.mode === "enabled" || rr.mode === "disabled")) {
+      mode = rr.mode;
+    }
+    if (modeEl) {
+      modeEl.value = mode;
+    }
+    if (jitterEl) {
+      jitterEl.value = (rr && rr.cycle_jitter_pct != null) ? String(rr.cycle_jitter_pct) : "";
+    }
+    if (minEl) {
+      minEl.value = (rr && rr.delay_min != null) ? String(rr.delay_min) : "";
+    }
+    if (maxEl) {
+      maxEl.value = (rr && rr.delay_max != null) ? String(rr.delay_max) : "";
+    }
+    syncRunRandomFields(prefix);
+  }
+
+  function readRunRandomForm(prefix) {
+    var modeEl = byId(prefix + "RunRandomMode");
+    var mode = modeEl ? modeEl.value : "inherit";
+    if (mode === "disabled") {
+      return { mode: "disabled" };
+    }
+    if (mode !== "enabled") {
+      return { mode: "inherit" };
+    }
+    var result = { mode: "enabled" };
+    var jitterEl = byId(prefix + "CycleJitterPct");
+    var minEl = byId(prefix + "RunDelayMin");
+    var maxEl = byId(prefix + "RunDelayMax");
+    var jitterRaw = jitterEl ? jitterEl.value.trim() : "";
+    var minRaw = minEl ? minEl.value.trim() : "";
+    var maxRaw = maxEl ? maxEl.value.trim() : "";
+    if (jitterRaw !== "") {
+      var jitter = parseInt(jitterRaw, 10);
+      if (!isNaN(jitter)) {
+        result.cycle_jitter_pct = Math.max(0, Math.min(50, jitter));
+      }
+    }
+    if (minRaw !== "") {
+      var dMin = parseFloat(minRaw);
+      if (!isNaN(dMin)) {
+        result.delay_min = Math.max(0, Math.min(600, dMin));
+      }
+    }
+    if (maxRaw !== "") {
+      var dMax = parseFloat(maxRaw);
+      if (!isNaN(dMax)) {
+        result.delay_max = Math.max(0, Math.min(600, dMax));
+      }
+    }
+    if (result.delay_min != null && result.delay_max != null && result.delay_max < result.delay_min) {
+      result.delay_max = result.delay_min;
+    }
+    return result;
+  }
+
   function cookieBadge(profile) {
     var status = profile.cookie_status;
     if (!status || !status.problem) {
@@ -299,6 +407,7 @@
         '<span class="stat-badge" title="다음 요청까지의 학습 간격(무작위 범위)">간격 <b>' + escapeHtml(paceText) + "</b></span>" +
         '<span class="stat-badge" title="간격을 흔드는 랜덤 지연 폭">지터 <b>±' + jitterPct + "%</b></span>" +
         '<span class="stat-badge" title="쿨다운 패턴: 실측 회복 시간 평균">회복 <b>' + escapeHtml(recoveryText) + "</b></span>" +
+        runRandomBadge(profile) +
         overrideBadge +
       "</div>" +
       '<p class="muted profile-foot">연속 오류 ' + escapeHtml(profile.consecutive_errors) +
@@ -369,6 +478,7 @@
         '<span class="stat-badge">동시 <b>' + escapeHtml(group.concurrent_limit) + "</b></span>" +
         '<span class="stat-badge">pace <b>' + escapeHtml(group.pace_seconds) + "s</b></span>" +
         '<span class="stat-badge">' + (group.shared_limit ? "공유 한도" : "독립") + "</span>" +
+        runRandomBadge(group) +
         (egress
           ? '<span class="stat-badge" title="사이트 공유 한도 · 이그레스 ' +
             escapeHtml(egress.proxy || "직접 연결") + ' (설정된 프록시 없음 = 같은 IP)">' +
@@ -726,6 +836,7 @@
     byId("profileCooldownMinutes").value = profile ? profile.learned_cooldown_minutes : 15;
     byId("profilePaceSeconds").value = profile ? (profile.learned_pace_seconds || 0) : 0;
     byId("profilePaceJitter").value = profile ? (profile.learned_pace_jitter || 0.25) : 0.25;
+    loadRunRandomForm("profile", profile && profile.run_randomization);
     if (window.SiteSuggestions) {
       window.SiteSuggestions.ensure();
     }
@@ -757,7 +868,8 @@
       learned_capacity: parseInt(byId("profileCapacity").value, 10) || 500,
       learned_cooldown_minutes: parseInt(byId("profileCooldownMinutes").value, 10) || 15,
       learned_pace_seconds: parseFloat(byId("profilePaceSeconds").value) || 0,
-      learned_pace_jitter: parseFloat(byId("profilePaceJitter").value) || 0.25
+      learned_pace_jitter: parseFloat(byId("profilePaceJitter").value) || 0.25,
+      run_randomization: readRunRandomForm("profile")
     };
     var action = currentProfile
       ? window.API.updateProfile(currentProfile.id, payload)
@@ -815,6 +927,7 @@
     byId("groupConcurrent").value = group ? (group.concurrent_limit || 1) : 1;
     byId("groupPace").value = group ? (group.pace_seconds || 0) : 0;
     byId("groupShared").checked = group ? Boolean(group.shared_limit) : true;
+    loadRunRandomForm("group", group && group.run_randomization);
     if (window.SiteSuggestions) {
       window.SiteSuggestions.ensure();
     }
@@ -860,7 +973,8 @@
       profile_ids: ids,
       concurrent_limit: parseInt(byId("groupConcurrent").value, 10) || 1,
       pace_seconds: parseFloat(byId("groupPace").value) || 0,
-      shared_limit: byId("groupShared").checked
+      shared_limit: byId("groupShared").checked,
+      run_randomization: readRunRandomForm("group")
     };
     var action = currentGroup
       ? window.API.updateProfileGroup(currentGroup.id, payload)
@@ -1238,6 +1352,18 @@
     var contextInput = byId("profileContextDir");
     if (contextInput) {
       contextInput.addEventListener("input", renderSessionHint);
+    }
+    var profileRunRandomMode = byId("profileRunRandomMode");
+    if (profileRunRandomMode) {
+      profileRunRandomMode.addEventListener("change", function () {
+        syncRunRandomFields("profile");
+      });
+    }
+    var groupRunRandomMode = byId("groupRunRandomMode");
+    if (groupRunRandomMode) {
+      groupRunRandomMode.addEventListener("change", function () {
+        syncRunRandomFields("group");
+      });
     }
     byId("profileSave").addEventListener("click", saveProfile);
     byId("profileCancel").addEventListener("click", closeProfileModal);

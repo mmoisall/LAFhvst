@@ -26,7 +26,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, aliased, mapped_column, relationship
 
-from . import dcinside, kde, site_url, utils
+from . import dcinside, kde, site_url, source_identity, utils
 
 
 def _utcnow() -> datetime:
@@ -510,6 +510,8 @@ class Profile(Base):
     pace_override: Mapped[str] = mapped_column(Text, default="")
     pace_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     order_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Per-profile execution randomization settings JSON (empty/NULL inherits global defaults).
+    run_randomization: Mapped[str | None] = mapped_column(Text, default="")
 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
@@ -537,6 +539,8 @@ class ProfileGroup(Base):
     pace_seconds: Mapped[float] = mapped_column(Float, default=0.0)
     shared_limit: Mapped[bool] = mapped_column(Boolean, default=True)
     order_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Per-group execution randomization settings JSON (empty/NULL inherits global defaults).
+    run_randomization: Mapped[str | None] = mapped_column(Text, default="")
 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
@@ -1489,9 +1493,26 @@ def folder_to_dict(session, folder: Folder, counts: dict | None = None) -> dict:
 
 
 def _build_directory(source: Source, save_path) -> str:
+    effective_dir_key = (
+        source_identity.canonical_directory_key(
+            source.site,
+            key=source.key,
+            directory_key=source.directory_key,
+            url=source.url,
+        )
+        or source.key
+    )
     return utils.build_download_directory(
         save_path,
-        {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "folder_name": source.folder_name, "name": source.name or source.url, "url": source.url, "config": _load_json(source.config)},
+        {
+            "site": source.site,
+            "key": source.key,
+            "directory_key": effective_dir_key,
+            "folder_name": source.folder_name,
+            "name": source.name or source.url,
+            "url": source.url,
+            "config": _load_json(source.config),
+        },
     )
 
 
@@ -1527,7 +1548,21 @@ def source_to_dict(session, source: Source, cache: dict | None = None) -> dict:
         "folder_id": source.folder_id,
         "site": source.site,
         "key": source.key,
-        "directory_key": source.directory_key or source.key,
+        "directory_key": (
+            source_identity.canonical_directory_key(
+                source.site,
+                key=source.key,
+                directory_key=source.directory_key,
+                url=source.url,
+            )
+            or source.key
+        ),
+        "canonical_key": source_identity.canonical_key(
+            source.site,
+            key=source.key,
+            directory_key=source.directory_key,
+            url=source.url,
+        ),
         "folder_name": source.folder_name,
         "config": _load_json(source.config),
         "cyc_option": source.cyc_option or 0,
@@ -1920,18 +1955,75 @@ def _key_spec_payload(payload: dict, site=None) -> dict:
     return merged
 
 
+def find_duplicate_source(
+    session,
+    site: str | None,
+    key: str | None = None,
+    directory_key: str | None = None,
+    url: str | None = None,
+) -> dict | None:
+    """Return the first existing source matching the canonical identity, or ``None``."""
+    target_primary = source_identity.canonical_identity(
+        site, key=key, directory_key=directory_key, url=url
+    )
+    target_keys = source_identity.canonical_identities_for_match(
+        site, key=key, directory_key=directory_key, url=url
+    )
+    if not target_keys:
+        return None
+    rows = session.execute(select(Source).order_by(Source.id)).scalars().all()
+    fallback_match: Source | None = None
+    for row in rows:
+        row_primary = source_identity.canonical_identity(
+            row.site, key=row.key, directory_key=row.directory_key, url=row.url
+        )
+        if target_primary is not None and row_primary == target_primary:
+            return source_to_dict(session, row)
+        if fallback_match is None:
+            row_keys = source_identity.canonical_identities_for_match(
+                row.site, key=row.key, directory_key=row.directory_key, url=row.url
+            )
+            if target_keys & row_keys:
+                fallback_match = row
+    return source_to_dict(session, fallback_match) if fallback_match is not None else None
+
+
 def create_source(session, payload: dict) -> dict:
     from . import artists
 
     payload = _key_spec_payload(payload, payload.get("site"))
+    raw_url = (payload.get("url") or "").strip()
+    raw_site = payload.get("site")
+    raw_key = payload.get("key")
+    if raw_url and (not raw_site or not raw_key):
+        inferred_site, inferred_key = site_url.url_to_site_key(raw_url)
+        if not raw_site and inferred_site:
+            raw_site = inferred_site
+        if not raw_key and inferred_key:
+            raw_key = inferred_key
+    dir_key = (
+        source_identity.canonical_directory_key(
+            raw_site,
+            key=raw_key,
+            directory_key=payload.get("directory_key"),
+            url=raw_url,
+        )
+        or raw_key
+    )
+    explicit_folder_name = payload.get("folder_name")
+    if explicit_folder_name:
+        folder_name = str(explicit_folder_name).strip() or None
+    else:
+        folder_name = source_identity.immutable_folder_name(raw_site, dir_key)
     defaults = item_defaults()
     source = Source(
         name=(payload.get("name") or "").strip(),
-        url=(payload.get("url") or "").strip(),
+        url=raw_url,
         folder_id=payload.get("folder_id"),
-        site=payload.get("site"),
-        key=payload.get("key"),
-        directory_key=payload.get("directory_key") or payload.get("key"),
+        site=raw_site,
+        key=raw_key,
+        directory_key=dir_key,
+        folder_name=folder_name,
         config=_dump_json(_merge_config([defaults.get("config")], payload.get("config"))),
         cyc_option=int(payload.get("cyc_option") if payload.get("cyc_option") is not None else defaults.get("cyc_option") or 0),
         cyc=int(payload.get("cyc") or defaults.get("cyc") or 1),
@@ -1977,7 +2069,22 @@ def update_source(session, source_id, payload: dict) -> dict | None:
             {"site": source.site, "key": source.key, "directory_key": source.directory_key or source.key, "folder_name": source.folder_name, "name": source.name or source.url, "url": source.url},
         )
     if payload.get("name") is not None:
-        source.name = str(payload["name"]).strip()
+        new_name = str(payload["name"]).strip()
+        old_name = str(source.name or "").strip()
+        if new_name != old_name and not move_files and not source.folder_name:
+            norm_site = source_identity.canonical_site(source.site, source.url)
+            pre_source = {
+                "site": source.site,
+                "key": source.key,
+                "directory_key": source.directory_key or source.key,
+                "folder_name": source.folder_name,
+                "name": source.name or source.url,
+                "url": source.url,
+                "config": _load_json(source.config),
+            }
+            if norm_site not in ("twitter", "bluesky") and utils.short_directory_name(pre_source) is None:
+                source.folder_name = utils.download_directory_name(pre_source)
+        source.name = new_name
     if payload.get("url") is not None:
         source.url = str(payload["url"]).strip()
     if "folder_id" in payload:
@@ -2664,12 +2771,191 @@ def set_source_cycle(session, source_id, cycle) -> dict | None:
 # ---------------------------------------------------------------------------
 
 
+DEFAULT_CYCLE_JITTER_PCT = 20
+RUN_RANDOM_JITTER_MIN = 0
+RUN_RANDOM_JITTER_MAX = 50
+DEFAULT_RUN_DELAY_MIN = 5.0
+DEFAULT_RUN_DELAY_MAX = 30.0
+RUN_RANDOM_DELAY_MIN = 0.0
+RUN_RANDOM_DELAY_MAX = 600.0
+
+
 def _clamp_float(value, low, high) -> float:
     try:
         number = float(value)
     except (TypeError, ValueError):
         return float(low)
     return max(float(low), min(float(high), number))
+
+
+def _clamp_int(value, low: int, high: int, default: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return int(default)
+    return max(int(low), min(int(high), number))
+
+
+def _safe_float(value, low: float, high: float, default: float) -> float:
+    if value is None or value == "":
+        return float(default)
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    return max(float(low), min(float(high), number))
+
+
+def normalize_run_randomization(raw) -> dict | None:
+    """Normalize per-profile/group run_randomization payload to canonical dict or None."""
+    if raw is None or raw == "":
+        return None
+    data = raw
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(data, dict) or not data:
+        return None
+
+    raw_mode = data.get("mode")
+    mode = str(raw_mode).strip().lower() if raw_mode is not None else ""
+    if not mode:
+        if data.get("enabled") is True:
+            mode = "enabled"
+        elif data.get("enabled") is False:
+            mode = "disabled"
+        else:
+            mode = "inherit"
+
+    if mode == "disabled":
+        return {"mode": "disabled"}
+    if mode != "enabled":
+        return None
+
+    result: dict = {"mode": "enabled"}
+    jitter = data.get("cycle_jitter_pct")
+    if jitter is not None and jitter != "":
+        try:
+            result["cycle_jitter_pct"] = max(
+                RUN_RANDOM_JITTER_MIN, min(RUN_RANDOM_JITTER_MAX, int(jitter))
+            )
+        except (TypeError, ValueError):
+            pass
+
+    delay_min_val = None
+    delay_max_val = None
+    raw_min = data.get("delay_min")
+    if raw_min is not None and raw_min != "":
+        try:
+            delay_min_val = max(
+                RUN_RANDOM_DELAY_MIN, min(RUN_RANDOM_DELAY_MAX, float(raw_min))
+            )
+        except (TypeError, ValueError):
+            delay_min_val = None
+    raw_max = data.get("delay_max")
+    if raw_max is not None and raw_max != "":
+        try:
+            delay_max_val = max(
+                RUN_RANDOM_DELAY_MIN, min(RUN_RANDOM_DELAY_MAX, float(raw_max))
+            )
+        except (TypeError, ValueError):
+            delay_max_val = None
+
+    if delay_min_val is not None and delay_max_val is not None and delay_max_val < delay_min_val:
+        delay_max_val = delay_min_val
+    if delay_min_val is not None:
+        result["delay_min"] = delay_min_val
+    if delay_max_val is not None:
+        result["delay_max"] = delay_max_val
+    return result
+
+
+def parse_run_randomization(raw) -> dict | None:
+    """Safely parse stored run_randomization JSON string or dict."""
+    try:
+        return normalize_run_randomization(raw)
+    except Exception:
+        return None
+
+
+def serialize_run_randomization(raw) -> str:
+    """Serialize normalized run_randomization for DB storage ('' means inherit)."""
+    normalized = normalize_run_randomization(raw)
+    if normalized is None:
+        return ""
+    return json.dumps(normalized, ensure_ascii=False)
+
+
+def resolve_run_randomization(
+    profile_raw, group_raw, settings: dict | None = None
+) -> dict:
+    """Resolve effective execution randomization settings.
+
+    Precedence: profile explicit override > group explicit override > global settings.
+    """
+    cfg = settings if isinstance(settings, dict) else {}
+    global_enabled = bool(cfg.get("profileRunRandomEnabled", False))
+    global_jitter = _clamp_int(
+        cfg.get("profileCycleJitterPct", DEFAULT_CYCLE_JITTER_PCT),
+        RUN_RANDOM_JITTER_MIN,
+        RUN_RANDOM_JITTER_MAX,
+        DEFAULT_CYCLE_JITTER_PCT,
+    )
+    global_min = _safe_float(
+        cfg.get("profileRunDelayMin", DEFAULT_RUN_DELAY_MIN),
+        RUN_RANDOM_DELAY_MIN,
+        RUN_RANDOM_DELAY_MAX,
+        DEFAULT_RUN_DELAY_MIN,
+    )
+    global_max = _safe_float(
+        cfg.get("profileRunDelayMax", DEFAULT_RUN_DELAY_MAX),
+        RUN_RANDOM_DELAY_MIN,
+        RUN_RANDOM_DELAY_MAX,
+        DEFAULT_RUN_DELAY_MAX,
+    )
+    if global_max < global_min:
+        global_max = global_min
+
+    profile_cfg = parse_run_randomization(profile_raw)
+    group_cfg = parse_run_randomization(group_raw)
+
+    if profile_cfg is not None:
+        chosen, source = profile_cfg, "profile"
+    elif group_cfg is not None:
+        chosen, source = group_cfg, "group"
+    else:
+        return {
+            "enabled": global_enabled,
+            "source": "global",
+            "cycle_jitter_pct": global_jitter,
+            "delay_min": global_min,
+            "delay_max": global_max,
+        }
+
+    if chosen["mode"] == "disabled":
+        return {
+            "enabled": False,
+            "source": source,
+            "cycle_jitter_pct": global_jitter,
+            "delay_min": global_min,
+            "delay_max": global_max,
+        }
+
+    jitter = chosen["cycle_jitter_pct"] if "cycle_jitter_pct" in chosen else global_jitter
+    delay_min = chosen["delay_min"] if "delay_min" in chosen else global_min
+    delay_max = chosen["delay_max"] if "delay_max" in chosen else global_max
+    if delay_max < delay_min:
+        delay_max = delay_min
+
+    return {
+        "enabled": True,
+        "source": source,
+        "cycle_jitter_pct": int(jitter),
+        "delay_min": float(delay_min),
+        "delay_max": float(delay_max),
+    }
 
 
 def _cooldown_pattern(profile: Profile) -> dict:
@@ -2798,6 +3084,7 @@ def profile_to_dict(session, profile: Profile) -> dict:
         "window_started_at": _iso(profile.window_started_at),
         "group_ids": [group.id for group in profile.groups],
         "order_index": profile.order_index,
+        "run_randomization": parse_run_randomization(profile.run_randomization),
         "created_at": _iso(profile.created_at),
     }
     result.update(_pace_state(profile, now))
@@ -2860,6 +3147,7 @@ def create_profile(session, payload: dict) -> dict:
         learned_cooldown_minutes=int(
             payload.get("learned_cooldown_minutes") or DEFAULT_LEARNED_COOLDOWN_MINUTES
         ),
+        run_randomization=serialize_run_randomization(payload.get("run_randomization")),
     )
     session.add(profile)
     session.flush()
@@ -2958,6 +3246,8 @@ def update_profile(session, profile_id, payload: dict) -> dict | None:
         profile.cooldown_until = parse_dt(payload["cooldown_until"])
     if "group_ids" in payload:
         _assign_profile_groups(session, profile, payload["group_ids"])
+    if "run_randomization" in payload:
+        profile.run_randomization = serialize_run_randomization(payload["run_randomization"])
     if payload.get("is_site_default") is not None:
         _mark_site_default(session, profile, bool(payload["is_site_default"]))
     if "site" in payload or payload.get("context_dir") is not None:
@@ -3085,6 +3375,7 @@ def profile_group_to_dict(session, group: ProfileGroup) -> dict:
         "pace_seconds": round(float(group.pace_seconds or 0.0), 2),
         "shared_limit": bool(group.shared_limit) if group.shared_limit is not None else True,
         "order_index": group.order_index,
+        "run_randomization": parse_run_randomization(group.run_randomization),
         "created_at": _iso(group.created_at),
     }
 
@@ -3114,6 +3405,7 @@ def create_profile_group(session, payload: dict) -> dict:
         concurrent_limit=max(1, int(payload.get("concurrent_limit") or 1)),
         pace_seconds=max(0.0, float(payload.get("pace_seconds") or 0.0)),
         shared_limit=bool(payload.get("shared_limit", True)),
+        run_randomization=serialize_run_randomization(payload.get("run_randomization")),
     )
     if "cooldown_until" in payload:
         group.cooldown_until = parse_dt(payload.get("cooldown_until"))
@@ -3147,6 +3439,8 @@ def update_profile_group(session, group_id, payload: dict) -> dict | None:
         group.shared_limit = bool(payload["shared_limit"])
     if "cooldown_until" in payload:
         group.cooldown_until = parse_dt(payload.get("cooldown_until"))
+    if "run_randomization" in payload:
+        group.run_randomization = serialize_run_randomization(payload["run_randomization"])
     if "profile_ids" in payload:
         group.profiles = _load_profiles(session, payload["profile_ids"])
     if payload.get("is_site_default") is not None:

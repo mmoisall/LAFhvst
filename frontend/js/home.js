@@ -1380,9 +1380,41 @@
     banner.classList.remove("hidden");
   }
 
+  var ONBOARDING_DISMISSED_KEY = "lafhvst-onboarding-dismissed";
+
+  function isOnboardingDismissed() {
+    try {
+      return window.localStorage.getItem(ONBOARDING_DISMISSED_KEY) === "1";
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function renderOnboardingCard(live) {
+    var card = byId("homeOnboardingCard");
+    if (!card) {
+      return;
+    }
+    var total = Number(live && live.total_sources);
+    if (!isFinite(total)) {
+      total = state.sources ? state.sources.length : -1;
+    }
+    var shouldShow = total === 0 && !isOnboardingDismissed();
+    card.classList.toggle("hidden", !shouldShow);
+  }
+
+  function openTab(tab) {
+    if (window.Router && window.Router.go) {
+      window.Router.go(tab);
+    } else if (window.Nav && window.Nav.switchPage) {
+      window.Nav.switchPage(tab);
+    }
+  }
+
   function renderLive(live) {
     state.live = live;
     renderStoppedBanner(live);
+    renderOnboardingCard(live);
     renderMaster(live);
     renderQueue(live);
     renderSiteSlots(live);
@@ -1537,6 +1569,46 @@
         if (window.SourceStatusModal && window.SourceStatusModal.open) {
           window.SourceStatusModal.open("need");
         }
+      });
+    }
+    var onboardDismissBtn = byId("homeOnboardingDismissBtn");
+    if (onboardDismissBtn) {
+      onboardDismissBtn.addEventListener("click", function () {
+        try {
+          window.localStorage.setItem(ONBOARDING_DISMISSED_KEY, "1");
+        } catch (error) {
+          /* 저장 실패는 무시 */
+        }
+        var card = byId("homeOnboardingCard");
+        if (card) {
+          card.classList.add("hidden");
+        }
+      });
+    }
+    var onboardSettingsBtn = byId("onboardOpenSettingsBtn");
+    if (onboardSettingsBtn) {
+      onboardSettingsBtn.addEventListener("click", function () {
+        openTab("settings");
+      });
+    }
+    var onboardProfilesBtn = byId("onboardOpenProfilesBtn");
+    if (onboardProfilesBtn) {
+      onboardProfilesBtn.addEventListener("click", function () {
+        openTab("profiles");
+      });
+    }
+    var onboardBulkBtn = byId("onboardOpenBulkBtn");
+    if (onboardBulkBtn) {
+      onboardBulkBtn.addEventListener("click", function () {
+        if (window.Modals && window.Modals.openBulkAdd) {
+          window.Modals.openBulkAdd(null);
+        }
+      });
+    }
+    var onboardDbBtn = byId("onboardOpenDbBtn");
+    if (onboardDbBtn) {
+      onboardDbBtn.addEventListener("click", function () {
+        openTab("db");
       });
     }
     var quickBtn = byId("quickDownloadBtn");

@@ -172,9 +172,11 @@
     // 태그 facet. include 는 모두 있어야 하고(AND), exclude 는 하나라도 있으면 뺀다.
     // 이름·메모까지 걸리는 검색창과 달리 effective_tags(상속 포함)의 정확 일치다.
     tagFilter: { include: [], exclude: [] },
-    // 미확인 종료·소실 소스 평면 필터(전체 폴더 대상).
+    // 미확인 종료·소실 소스 및 사이트별 평면 필터(전체 폴더 대상).
     stoppedOnly: false,
-    allStoppedSources: []
+    allStoppedSources: [],
+    allSources: [],
+    siteFilter: ""
   };
 
   COLUMNS.forEach(function (column) { state.colWidths[column.key] = column.width; });
@@ -643,14 +645,45 @@
     btn.setAttribute("aria-pressed", state.stoppedOnly ? "true" : "false");
   }
 
+  function updateSiteFilterOptions() {
+    var select = byId("dbSiteFilter");
+    if (!select) {
+      return;
+    }
+    var counts = {};
+    state.allSources.forEach(function (item) {
+      var site = String(item.site || "").trim().toLowerCase();
+      if (!site) {
+        return;
+      }
+      counts[site] = (counts[site] || 0) + 1;
+    });
+    var sites = Object.keys(counts).sort();
+    var current = state.siteFilter || "";
+    var html = '<option value="">사이트 전체 (현재 폴더)</option>';
+    sites.forEach(function (site) {
+      var selected = site === current ? " selected" : "";
+      html += '<option value="' + escapeHtml(site) + '"' + selected + ">" +
+        escapeHtml(site) + " (" + counts[site] + ")</option>";
+    });
+    select.innerHTML = html;
+    if (current && !counts[current]) {
+      state.siteFilter = "";
+    }
+    select.value = state.siteFilter || "";
+    select.classList.toggle("is-active", Boolean(state.siteFilter));
+  }
+
   function loadStoppedCount(shouldRender) {
     if (!window.API || !window.API.getSources) {
       return Promise.resolve();
     }
     return window.API.getSources().then(function (sources) {
-      state.allStoppedSources = (sources || []).filter(isUnconfirmedStopped).map(function (item) {
+      state.allSources = (sources || []).map(function (item) {
         return Object.assign({}, item, { type: "source" });
       });
+      state.allStoppedSources = state.allSources.filter(isUnconfirmedStopped);
+      updateSiteFilterOptions();
       updateStoppedFilterChip();
       if (shouldRender) {
         render();
@@ -660,9 +693,20 @@
 
   function visibleItems() {
     var query = (byId("dbSearchInput").value || "").trim().toLowerCase();
-    var merged = state.stoppedOnly
-      ? state.allStoppedSources.slice()
-      : state.folders.concat(state.sources);
+    var merged;
+    if (state.stoppedOnly) {
+      merged = state.allStoppedSources.slice();
+    } else if (state.siteFilter) {
+      merged = state.allSources.slice();
+    } else {
+      merged = state.folders.concat(state.sources);
+    }
+    if (state.siteFilter) {
+      var targetSite = state.siteFilter.toLowerCase();
+      merged = merged.filter(function (item) {
+        return String(item.site || "").toLowerCase() === targetSite;
+      });
+    }
     if (state.tagFilter.include.length || state.tagFilter.exclude.length) {
       merged = merged.filter(matchesTagFilter);
     }
@@ -2015,7 +2059,7 @@
     var id = parseInt(parts[1], 10);
     var pool = parts[0] === "folder"
       ? state.folders
-      : (state.stoppedOnly ? state.allStoppedSources.concat(state.sources) : state.sources);
+      : ((state.stoppedOnly || state.siteFilter) ? state.allSources.concat(state.sources) : state.sources);
     return pool.filter(function (item) {
       return item.id === id;
     })[0] || null;
@@ -2035,7 +2079,16 @@
 
   function updateStatusBar() {
     if (state.stoppedOnly) {
-      byId("dbStatusCounts").textContent = "미확인 종료·소실 " + visibleItems().length + "건";
+      var stoppedLabel = state.siteFilter
+        ? "미확인 종료·소실 (" + state.siteFilter + ") " + visibleItems().length + "건"
+        : "미확인 종료·소실 " + visibleItems().length + "건";
+      byId("dbStatusCounts").textContent = stoppedLabel;
+      updateStoppedFilterChip();
+      return;
+    }
+    if (state.siteFilter) {
+      byId("dbStatusCounts").textContent =
+        state.siteFilter + " 전체 " + visibleItems().length + "건";
       updateStoppedFilterChip();
       return;
     }
@@ -3139,7 +3192,7 @@
       saveLastFolder();
       render();
       loadAuditCounts();
-      loadStoppedCount(state.stoppedOnly);
+      loadStoppedCount(state.stoppedOnly || Boolean(state.siteFilter));
     }).catch(function (error) {
       if (opts.silent) {
         throw error;
@@ -3610,6 +3663,38 @@
     byId("newSourceBtn").addEventListener("click", function () {
       window.Modals.openSource(null);
     });
+    var bulkAddBtn = byId("bulkAddBtn");
+    if (bulkAddBtn) {
+      bulkAddBtn.addEventListener("click", function () {
+        if (window.Modals && window.Modals.openBulkAdd) {
+          window.Modals.openBulkAdd(state.folderId);
+        }
+      });
+    }
+    var exportListBtn = byId("exportListBtn");
+    if (exportListBtn) {
+      exportListBtn.addEventListener("click", function () {
+        if (!window.API || !window.API.exportListBundle) {
+          return;
+        }
+        window.API.exportListBundle(state.folderId).then(function (bundle) {
+          var json = JSON.stringify(bundle || {}, null, 2);
+          var blob = new window.Blob([json], { type: "application/json;charset=utf-8" });
+          var url = window.URL.createObjectURL(blob);
+          var link = document.createElement("a");
+          link.href = url;
+          link.download = "lafhvst-list-v1.json";
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          window.URL.revokeObjectURL(url);
+          var count = bundle && Array.isArray(bundle.sources) ? bundle.sources.length : 0;
+          showToast("리스트 번들을 내보냈습니다 (" + count + "건).", "success");
+        }).catch(function (error) {
+          showToast((error && error.message) || "리스트 내보내기에 실패했습니다.", "error");
+        });
+      });
+    }
     byId("emptyNewFolderBtn").addEventListener("click", function () {
       window.Modals.openFolder(null);
     });
@@ -3660,6 +3745,19 @@
     bindContextMenu();
     bindItemDelegation();
     bindMouseNavigation();
+    var siteFilter = byId("dbSiteFilter");
+    if (siteFilter) {
+      siteFilter.addEventListener("change", function () {
+        state.siteFilter = (siteFilter.value || "").trim().toLowerCase();
+        siteFilter.classList.toggle("is-active", Boolean(state.siteFilter));
+        clearSelection();
+        if (state.siteFilter && !state.allSources.length) {
+          loadStoppedCount(true);
+        } else {
+          render();
+        }
+      });
+    }
     var stoppedFilterBtn = byId("dbStoppedFilterBtn");
     if (stoppedFilterBtn) {
       stoppedFilterBtn.addEventListener("click", function () {
@@ -4117,6 +4215,7 @@
   window.DBExplorer = {
     init: init,
     refresh: refresh,
+    reload: refresh,
     render: render,
     loadFolder: loadFolder,
     routeLoad: routeLoad,
