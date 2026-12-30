@@ -1,3 +1,14 @@
+## 하이라이트 (v0.4.2)
+
+### 감시 브라우저 기동 크래시 수정
+
+- `launch_ephemeral_browser()`가 컨텍스트 전용 옵션(`locale`, `timezone_id`, `user_agent`)을 `BrowserType.launch()`에 직접 넘겨 `watcher crashed: BrowserType.launch() got an unexpected keyword argument 'locale'` 에러로 크래시되던 문제를 수정했습니다.
+- 해당 옵션과 스텔스 초기화 스크립트를 `browser.new_context()` 단계로 옮겨 감시 브라우저가 정상 기동되도록 했습니다.
+
+### English summary
+
+- **Fix watcher browser crash**: moved context-only options (`locale`, `timezone_id`, `user_agent`) and the stealth init script out of `BrowserType.launch()` into `browser.new_context()`.
+
 ## 하이라이트 (v0.4.1)
 
 ### 서버 기동 타임아웃 수정

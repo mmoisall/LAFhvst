@@ -650,7 +650,10 @@ class BrowserWatcher:
         self._profiles[norm] = profile
 
         # 인메모리 컨텍스트 생성 (프로파일 프록시/UA 주입)
-        context_options: dict = {}
+        context_options: dict = {
+            "locale": "ko-KR",
+            "timezone_id": "Asia/Seoul",
+        }
         if profile and profile.get("proxy_url"):
             context_options["proxy"] = {"server": profile["proxy_url"]}
         # clearance UA 주입
@@ -662,10 +665,21 @@ class BrowserWatcher:
                 profile.get("context_dir") if profile else None,
                 profile.get("id") if profile else None,
             )
+        if not ua and self._headless:
+            major = browser_manager._installed_chrome_major() or "154"
+            ua = (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36" % major
+            )
         if ua:
             context_options["user_agent"] = ua
 
         context = await self._browser.new_context(**context_options)
+        if browser_manager._browser_settings().get("stealth"):
+            try:
+                await context.add_init_script(browser_manager._STEALTH_INIT_SCRIPT)
+            except Exception:
+                pass
         self._contexts[norm] = context
         context.on("close", self._make_close_handler(norm))
 

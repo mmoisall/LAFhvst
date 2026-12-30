@@ -1098,7 +1098,9 @@ async def inject_profile_cookies(
 
 async def launch_ephemeral_browser(playwright, headless: bool = True):
     """Launch a Chromium browser instance (not persistent context) using the same
-    channel preference and stealth/sandbox fallback as launch_context().
+    channel preference and sandbox fallback as launch_context().
+    Context-only options (locale, timezone_id, user_agent, stealth init script)
+    must be applied on browser.new_context().
     """
     settings = _browser_settings()
     candidates = _channel_candidates(settings["channel"])
@@ -1113,15 +1115,7 @@ async def launch_ephemeral_browser(playwright, headless: bool = True):
                 "--no-default-browser-check",
                 "--disable-infobars",
             ],
-            "locale": "ko-KR",
-            "timezone_id": "Asia/Seoul",
         }
-        if headless:
-            major = _installed_chrome_major() or "154"
-            options["user_agent"] = (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36" % major
-            )
         if channel:
             options["channel"] = channel
         try:
@@ -1138,10 +1132,5 @@ async def launch_ephemeral_browser(playwright, headless: bool = True):
                     continue
             else:
                 continue
-        if settings["stealth"]:
-            try:
-                await browser.add_init_script(_STEALTH_INIT_SCRIPT)
-            except Exception:
-                pass
         return browser
     raise last_error or RuntimeError("failed to launch browser")
