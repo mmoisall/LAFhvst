@@ -1,3 +1,14 @@
+## 하이라이트 (v0.4.1)
+
+### 서버 기동 타임아웃 수정
+
+- 기동 시 `cleanup_previous_browsers()`와 `watcherAutoStart` 브라우저 기동이 포트 바인딩 전(`lifespan`)을 막아 `LAFhvst server did not start on port 17363`으로 종료되던 문제를 수정했습니다.
+- 브라우저 정리·감시 기동을 백그라운드 태스크(`_startup_browser_services`)로 분리하고 `wait_for_server()` 기본 타임아웃을 30초로 늘려 서버가 빠르게 열리도록 했습니다.
+
+### English summary
+
+- **Fix startup timeout**: moved stale browser cleanup and `watcherAutoStart` launch into a background task so HTTP port binding is no longer blocked, and raised the default `wait_for_server()` timeout to 30s.
+
 ## 하이라이트 (v0.4.0)
 
 ### 탐색 피드 (`/browse`)

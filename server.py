@@ -826,6 +826,31 @@ async def _startup_update_check() -> None:
         pass
 
 
+async def _startup_browser_services() -> None:
+    """Clean up stale browser locks and auto-start the watcher without blocking HTTP bind."""
+    if browser_manager.is_available():
+        try:
+            await asyncio.to_thread(browser_manager.cleanup_previous_browsers)
+        except Exception:
+            pass
+    if SETTINGS.get("watcherAutoStart") and browser_watcher.is_available():
+        # 활성 반응형 규칙이 0건이면 감시 브라우저를 띄우지 않는다 (SPEC §3.3)
+        try:
+            has_rules = await asyncio.to_thread(browser_watcher.has_active_rules)
+        except Exception:
+            has_rules = False
+        if has_rules:
+            try:
+                await browser_watcher.start(
+                    headless=bool(SETTINGS.get("watcherHeadless", True)),
+                    sites=list(SETTINGS.get("watcherSites") or []) or None,
+                )
+            except Exception as exc:  # pragma: no cover - 환경 의존
+                error_logger.log(
+                    "ERROR", "watcher", "watcher start failed: " + str(exc), scope="watcher"
+                )
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
@@ -887,22 +912,7 @@ async def lifespan(_app: FastAPI):
             % (relay_url, ", ".join(dpi_relay.HOST_SUFFIXES)),
             scope="system",
         )
-    if browser_manager.is_available():
-        try:
-            await asyncio.to_thread(browser_manager.cleanup_previous_browsers)
-        except Exception:
-            pass
-    if SETTINGS.get("watcherAutoStart") and browser_watcher.is_available():
-        # 활성 반응형 규칙이 0건이면 감시 브라우저를 띄우지 않는다 (SPEC §3.3)
-        has_rules = await asyncio.to_thread(browser_watcher.has_active_rules)
-        if has_rules:
-            try:
-                await browser_watcher.start(
-                    headless=bool(SETTINGS.get("watcherHeadless", True)),
-                    sites=list(SETTINGS.get("watcherSites") or []) or None,
-                )
-            except Exception as exc:  # pragma: no cover - 환경 의존
-                error_logger.log("ERROR", "watcher", "watcher start failed: " + str(exc), scope="watcher")
+    asyncio.create_task(_startup_browser_services())
     asyncio.create_task(_startup_update_check())
     if SETTINGS.get("remoteEnabled") and SETTINGS.get("remoteAutoStart"):
         asyncio.create_task(_remote_autostart())
@@ -9111,7 +9121,7 @@ def browse_page_slash() -> Response:
 app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
 
 
-def wait_for_server(port: int, host: str = "127.0.0.1", timeout: float = 15.0) -> bool:
+def wait_for_server(port: int, host: str = "127.0.0.1", timeout: float = 30.0) -> bool:
     import time
 
     deadline = time.time() + timeout
